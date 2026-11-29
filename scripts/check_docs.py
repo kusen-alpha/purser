@@ -138,16 +138,23 @@ def code_events() -> set[str]:
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 func = node.func
-                if (
-                    isinstance(func, ast.Attribute)
-                    and func.attr == "publish"
-                    and node.args
-                ):
-                    arg = node.args[0]
-                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                        events.add(arg.value)
-                    elif isinstance(arg, ast.Name):
-                        names_used.add(arg.id)
+                event_arg = None
+                if isinstance(func, ast.Attribute) and node.args:
+                    if func.attr == "publish":
+                        event_arg = node.args[0]
+                    elif func.attr == "insert_durable_event" and len(node.args) > 2:
+                        event_arg = node.args[2]
+                    elif func.attr in {"_insert_event", "_insert_event_sync"} and len(node.args) > 1:
+                        event_arg = node.args[1]
+                elif isinstance(func, ast.Name) and node.args:
+                    if func.id == "insert_durable_event" and len(node.args) > 2:
+                        event_arg = node.args[2]
+                    elif func.id in {"_insert_event", "_insert_event_sync"} and len(node.args) > 1:
+                        event_arg = node.args[1]
+                if isinstance(event_arg, ast.Constant) and isinstance(event_arg.value, str):
+                    events.add(event_arg.value)
+                elif isinstance(event_arg, ast.Name):
+                    names_used.add(event_arg.id)
             elif isinstance(node, ast.Assign) and len(node.targets) == 1:
                 target = node.targets[0]
                 if isinstance(target, ast.Name):
@@ -155,9 +162,15 @@ def code_events() -> set[str]:
     for name, value in assignments:
         if name not in names_used:
             continue
-        for child in ast.walk(value):
+        pending = [value]
+        while pending:
+            child = pending.pop()
             if isinstance(child, ast.Constant) and isinstance(child.value, str):
                 events.add(child.value)
+            elif isinstance(child, ast.IfExp):
+                pending.extend((child.body, child.orelse))
+            elif isinstance(child, (ast.Tuple, ast.List, ast.Set)):
+                pending.extend(child.elts)
     return events
 
 
@@ -285,6 +298,9 @@ def check_links(
                 if target_rel not in docs_files:
                     errors.append(f"{rel}: missing page {target!r}")
                     continue
+                if is_excluded(target_rel, excludes):
+                    errors.append(f"{rel}: link {target!r} targets an excluded page")
+                    continue
             if has_fragment and fragment:
                 if fragment not in anchors.get(target_rel, set()):
                     errors.append(
@@ -299,7 +315,7 @@ def check_fences(docs_files: dict[str, Path], excludes: list[str]) -> list[str]:
         if is_excluded(rel, excludes):
             continue
         open_marker: str | None = None
-        for lineno, line in enumerate(read(path).splitlines(), 1):
+        for line in read(path).splitlines():
             match = FENCE_RE.match(line)
             if not match:
                 continue

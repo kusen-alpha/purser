@@ -160,11 +160,13 @@ def make_client():
             api_key: str | None = "admin-key",
             readonly_key: str | None = "ro-key",
             checker: ResourceAdapter | None = None,
+            loopback: bool = True,
         ):
             ps = Purser(maintenance_enabled=False)
             ps.register_adapter(checker or FakeChecker())
             app = create_app(ps, api_key=api_key, readonly_key=readonly_key)
-            return stack.enter_context(TestClient(app)), ps
+            client = ("127.0.0.1", 12345) if loopback else ("203.0.113.10", 12345)
+            return stack.enter_context(TestClient(app, client=client)), ps
 
         yield factory
 

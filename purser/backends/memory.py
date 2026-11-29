@@ -216,8 +216,9 @@ class MemoryStorage(StorageBackend):
             if required_tag is not None:
                 bucket = tag_index.get(required_tag, set())
                 eligible = set(bucket) if eligible is None else eligible & bucket
-                if eligible is None or not eligible:
-                    return []
+            assert eligible is not None
+            if not eligible:
+                return []
             pool_size = len(eligible)
             if pool_size <= limit:
                 ids = sorted(eligible)
@@ -368,6 +369,7 @@ class MemoryStorage(StorageBackend):
         expected_version: int,
         *,
         expect_state: ResourceState | None = None,
+        expect_unused: bool = False,
         patch: ResourcePatch,
     ) -> bool:
         resource = self._store(pool).get(rid)
@@ -376,6 +378,8 @@ class MemoryStorage(StorageBackend):
         if resource.version != expected_version:
             return False
         if expect_state is not None and resource.state != expect_state:
+            return False
+        if expect_unused and resource.slots.used_slots != 0:
             return False
         was_open = resource.allocatable
         old_state = resource.state

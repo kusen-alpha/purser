@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Body, Header, HTTPException, Request
 
 from purser.core.state import ResourceState
 from purser.errors import PurserError
 from purser.ui._helpers import (
+    ApiError,
     coerce,
     http_purser_error,
     optional_epoch,
@@ -30,6 +31,17 @@ def _state(s: str | None) -> set[ResourceState] | None:
 def build(ctx: UiContext) -> APIRouter:
     ps = ctx.ps
     router = APIRouter()
+
+    @router.get("/operations/{intent_id}", response_model=None)
+    async def get_operation(request: Request, intent_id: str) -> dict[str, Any]:
+        ctx.require(request, write=False)
+        for pool in ps.pools.values():
+            if pool.storage.control_plane_version < 2:
+                continue
+            intent = await pool.storage.control_store.get_intent(intent_id)
+            if intent is not None:
+                return cast(dict[str, Any], intent)
+        raise HTTPException(status_code=404, detail=f"operation {intent_id!r} not found")
 
     @router.get("/pools/{pool_name}/resources", response_model=None)
     async def list_resources(
@@ -101,10 +113,14 @@ def build(ctx: UiContext) -> APIRouter:
         pool = ctx.pool_of(pool_name)
         resource = await pool.get(rid)
         if resource is None:
-            raise HTTPException(status_code=404, detail=f"resource {rid!r} not found")
+            raise ApiError(
+                404, f"resource {rid!r} not found", code="resource_not_found"
+            )
         if include_secrets and role != "admin" and ctx.api_key is not None:
             raise HTTPException(status_code=403, detail="admin role required for secrets")
-        return resource_view(pool, resource, include_secrets=include_secrets, admin=role == "admin")
+        return resource_view(
+            pool, resource, include_secrets=include_secrets, admin=role == "admin"
+        )
 
     @router.post("/pools/{pool_name}/resources", response_model=None)
     async def import_resources(
@@ -132,6 +148,36 @@ def build(ctx: UiContext) -> APIRouter:
                 fail_fast=bool(body.get("fail_fast")),
                 import_validate=body.get("import_validate"),
                 batch_id=body.get("batch_id"),
+            )
+        except PurserError as exc:
+            raise http_purser_error(exc) from exc
+        result = report.to_dict()
+        if key:
+            await ps.idempotency.aput(key, result)
+        return result
+
+    @router.post("/pools/{pool_name}/generate", response_model=None)
+    async def generate_resources(
+        request: Request,
+        pool_name: str,
+        body: dict[str, Any] = Body(...),  # noqa: B008
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> dict[str, Any]:
+        operator, _ = ctx.require(request, write=True)
+        pool = ctx.pool_of(pool_name)
+        key = f"generate:{pool_name}:{idempotency_key}" if idempotency_key else None
+        if key:
+            cached = await ps.idempotency.aget(key)
+            if cached is not None:
+                return cached
+        specs = body.get("records") or body.get("specs") or []
+        if not isinstance(specs, list):
+            raise HTTPException(status_code=422, detail="records must be a list")
+        try:
+            report = await pool.generate(
+                specs,
+                source=body.get("source") or "builtin",
+                operator=operator,
             )
         except PurserError as exc:
             raise http_purser_error(exc) from exc
@@ -230,7 +276,9 @@ def build(ctx: UiContext) -> APIRouter:
         pool = ctx.pool_of(pool_name)
         resource = await pool.get(rid)
         if resource is None:
-            raise HTTPException(status_code=404, detail=f"resource {rid!r} not found")
+            raise ApiError(
+                404, f"resource {rid!r} not found", code="resource_not_found"
+            )
         if resource.slots.used_slots > 0:
             try:
                 await pool.admin.drain(rid, operator=operator, reason="api delete")

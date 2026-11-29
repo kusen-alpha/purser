@@ -13,22 +13,26 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import time
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
+    Awaitable,
     Callable,
     Iterable,
     Sequence,
 )
-from dataclasses import replace
+from dataclasses import fields as dataclass_fields, replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, overload
+from zoneinfo import ZoneInfo
 
 from purser.adapters.base import (
     ResourceAdapter,
 )
 from purser.authority import make_authority
 from purser.backends.base import Coordination, StorageBackend
+from purser.backends.mysql import MySqlStorage
+from purser.backends.sqlite import SqliteStorage
 from purser.binding import make_binding
 from purser.config import (
     IMMUTABLE_POOL_FIELDS,
@@ -36,7 +40,14 @@ from purser.config import (
     ImportValidate,
     PoolConfig,
 )
+from purser.control.config import (
+    ConfigPoller,
+    ConfigSnapshot,
+    ConfigStore,
+    validate_compatible_manifest,
+)
 from purser.core.allocator import Allocator, make_allocator
+from purser.core.events import EventBus
 from purser.core.health import ValidationGate
 from purser.core.lease import LeaseManager
 from purser.core.resource import (
@@ -56,6 +67,7 @@ from purser.core.views import (
     ValidateJobView,
 )
 from purser.errors import (
+    BackendUnavailable,
     ConfigError,
     IsolationConflict,
     PoolEmpty,
@@ -96,7 +108,7 @@ class ResourcePool:
     def kind(self) -> str:
         """Resource adapter kind served by this pool."""
 
-        return self.cfg.kind
+        return str(self.cfg.kind)
 
     @property
     def storage(self) -> StorageBackend:
@@ -131,6 +143,7 @@ class ResourcePool:
         # The profile is creation-time provenance only; ``cfg`` is the truth.
         self.profile = profile
         self.storage = storage
+        self.bus = EventBus(maxsize=cfg.event_queue_size, mirror=purser.bus)
         self._coordination = coordination
         self._authority = make_authority(
             name, cfg.storage, cfg.coordination, storage, coordination
@@ -151,9 +164,17 @@ class ResourcePool:
         self._validation_jobs = ValidationJobs()
         self._start_task: asyncio.Task[None] | None = None
         self._started = False
+        self._control_ready = False
+        self._config_version = 0
+        self._adapter_manifest_id: str | None = None
+        self._config_store: ConfigStore | None = None
+        self._config_poller: ConfigPoller | None = None
+        self._config_hint_task: asyncio.Task[None] | None = None
+        self._config_hint_stop: asyncio.Event | None = None
         self._ctx = PoolContext(
             name=name,
             purser=purser,
+            bus=self.bus,
             adapter=adapter,
             cfg=cfg,
             storage=storage,
@@ -165,6 +186,7 @@ class ResourcePool:
             allocator=self._allocator,
             profile=profile,
             guard_error=self._guard_error,
+            ensure_acquire_allowed=self._ensure_config_head,
         )
         self._state = StateOps(self._ctx)
         self._validation = ValidationService(
@@ -198,6 +220,7 @@ class ResourcePool:
             validate_now=self._validation.validate_now,
             validation_fail=self._validation.on_failure,
             serve_waiters=self._notify_waiters,
+            spawn=self._spawn,
         )
         self._maintenance = MaintenanceService(
             self._ctx,
@@ -280,6 +303,191 @@ class ResourcePool:
 
         await self._lifecycle.close()
 
+    @property
+    def config_store(self) -> ConfigStore:
+        """Durable config API for this pool; memory pools have no config plane."""
+
+        if not isinstance(self.storage, (SqliteStorage, MySqlStorage)):
+            raise ConfigError("config versions require SQLite or MySQL storage")
+        if self._config_store is None or self._config_store.storage is not self.storage:
+            self._config_store = ConfigStore(self.storage, self._coordination)
+        return self._config_store
+
+    async def _start_config_runtime(self) -> None:
+        """Load the database head before readiness, then poll and listen for hints."""
+
+        if self._config_poller is not None:
+            return
+        state = await self.storage.control_pool_state(self.name)
+        if int(state.get("protocol_version") or 1) < 2:
+            return
+        store = self.config_store
+        poller = ConfigPoller(
+            store,
+            self.name,
+            self.purser.instance_id,
+            applied_version=self._config_version,
+            adapter=self.adapter,
+        )
+        self._config_poller = poller
+        try:
+            # Startup is a synchronous apply barrier, not merely a wake-up: an
+            # incompatible or corrupt head prevents this instance becoming ready.
+            await poller.poll_and_apply(self._apply_config_snapshot)
+            poller.start(self._apply_config_snapshot)
+            self._config_hint_stop = asyncio.Event()
+            self._config_hint_task = asyncio.create_task(
+                self._config_hint_loop(), name=f"config-hints-{self.name}"
+            )
+        except BaseException:
+            await self._stop_config_runtime()
+            raise
+
+    async def _stop_config_runtime(self) -> None:
+        """Stop hint delivery before cancelling database work or closing storage."""
+
+        task, self._config_hint_task = self._config_hint_task, None
+        stop, self._config_hint_stop = self._config_hint_stop, None
+        if stop is not None:
+            stop.set()
+        if task is not None:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        poller, self._config_poller = self._config_poller, None
+        if poller is not None:
+            await poller.stop()
+
+    async def _config_hint_loop(self) -> None:
+        """Treat every Redis message only as a reason to re-read the database."""
+
+        stop = self._config_hint_stop
+        while stop is None or not stop.is_set():
+            try:
+                async for _hint in self._coordination.control_messages(
+                    self.name, "config", stop=stop
+                ):
+                    poller = self._config_poller
+                    if poller is not None:
+                        poller.wake()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Pub/Sub is an optimisation.  The poller's <=5s fallback stays
+                # alive while a broken subscription reconnects.
+                logger.warning(
+                    "config hint subscription failed for %s", self.name, exc_info=True
+                )
+                await asyncio.sleep(1.0)
+
+    async def _apply_config_snapshot(self, snapshot: ConfigSnapshot) -> None:
+        """Apply mutable knobs atomically in-process, then publish local identity."""
+
+        if snapshot.head["pool"] != self.name:
+            raise ConfigError("cannot apply a config snapshot for another pool")
+        config = snapshot.config
+        if config.kind != self.cfg.kind:
+            raise ConfigError("published config kind does not match the loaded pool")
+        if snapshot.manifest is None:
+            raise ConfigError("control-plane v2 config requires an adapter manifest")
+        validate_compatible_manifest(snapshot.manifest, self.adapter)
+        version = snapshot.current_version
+        manifest_id = snapshot.manifest.manifest_id
+        if version <= self._config_version:
+            # A database acknowledgement can fail after the local apply.  A
+            # retry may repair that acknowledgement, but must never reconfigure
+            # or roll the instance back to an older snapshot.
+            if version != self._config_version or manifest_id != self._adapter_manifest_id:
+                raise ConfigError("local config identity differs from the applied version")
+            return
+        local = self.cfg.to_dict()
+        incoming = config.to_dict()
+        for name in IMMUTABLE_POOL_FIELDS | {"kind"}:
+            if local.get(name) != incoming.get(name):
+                raise ConfigError(f"cannot change {name} at runtime")
+        updates = {
+            field.name: incoming[field.name]
+            for field in dataclass_fields(PoolConfig)
+            if field.name not in IMMUTABLE_POOL_FIELDS | {"kind"}
+            and local.get(field.name) != incoming[field.name]
+        }
+        if updates:
+            self.reconfigure(**updates)
+        self._config_version = version
+        self._adapter_manifest_id = manifest_id
+
+    async def publish_config(
+        self,
+        *,
+        created_by: str | None = None,
+        **updates: Any,
+    ) -> ConfigSnapshot:
+        """CAS-publish and apply a durable config version on a v2 pool.
+
+        Unlike :meth:`reconfigure`, this is the multi-instance API: callers get
+        a snapshot only after the database head and this instance agree.  A
+        concurrent publisher wins through the head's expected-version CAS.
+        """
+
+        if not await self._lease.control_enabled():
+            raise ConfigError("config publication requires control-plane v2")
+        immutable = IMMUTABLE_POOL_FIELDS & set(updates)
+        if immutable:
+            raise ConfigError(
+                "cannot change " + ", ".join(sorted(immutable)) + " at runtime"
+            )
+        desired = self.cfg.with_overrides(**updates)
+        if desired.kind != self.cfg.kind:
+            raise ConfigError("cannot change kind at runtime")
+        store = self.config_store
+        head = await store.head(self.name)
+        expected = int(head["current_version"]) if head is not None else 0
+        draft = await store.create_draft(
+            self.name,
+            desired,
+            created_by=created_by or self.purser.instance_id,
+            adapter=self.adapter,
+        )
+        await store.publish(
+            self.name,
+            draft.version,
+            expected_current_version=expected,
+            adapter=self.adapter,
+        )
+        poller = self._config_poller
+        if poller is None:
+            raise ConfigError("pool config runtime is not started")
+        applied = await poller.poll_and_apply(self._apply_config_snapshot)
+        if applied is not None:
+            return applied
+        current = await store.current(self.name)
+        if current is None:
+            raise ConfigError("published config head disappeared")
+        return current
+
+    async def _ensure_config_head(self) -> None:
+        """Fail closed when this instance's config/adapter identity lags the head."""
+
+        state = await self.storage.control_pool_state(self.name)
+        if int(state.get("protocol_version") or 1) < 2:
+            return
+        version = int(state.get("config_version") or 0)
+        manifest_id = state.get("adapter_manifest_id")
+        if version == self._config_version and manifest_id == self._adapter_manifest_id:
+            return
+        poller = self._config_poller
+        if poller is None:
+            raise ConfigError("control-plane v2 config runtime is not started")
+        # Try to catch up before rejecting.  The poller validates the immutable
+        # database snapshot and never trusts a notification payload.
+        await poller.poll_and_apply(self._apply_config_snapshot)
+        state = await self.storage.control_pool_state(self.name)
+        if (
+            int(state.get("protocol_version") or 1) < 2
+            or int(state.get("config_version") or 0) != self._config_version
+            or state.get("adapter_manifest_id") != self._adapter_manifest_id
+        ):
+            raise ConfigError("local config does not match the authoritative pool head")
+
     async def _drain(self) -> None:
         await self._maintenance.drain()
 
@@ -292,6 +500,9 @@ class ResourcePool:
     async def _reconcile_sweep(self) -> int:
         """Periodic, leader-elected counterpart of the start-time reconcile."""
 
+        pool_state = await self.storage.control_pool_state(self.name)
+        if int(pool_state.get("protocol_version") or 1) >= 2:
+            return await self._reconcile_leases(grace=min(self.cfg.lease_ttl, self._RECONCILE_GRACE))
         if not await self._coordination.try_leader(
             self.name, "reconcile", self._RECONCILE_LEADER_TTL
         ):
@@ -300,14 +511,16 @@ class ResourcePool:
         return await self._reconcile_leases(grace=grace)
 
     async def _reconcile_leases(self, *, grace: float = 0.0) -> int:
-        """F2: align slot usage with the currently live coordination leases.
+        """Align durable holdings and rebuild the coordination projection."""
 
-        Losing transient leases on an abnormal restart is acceptable; resource
-        master data stays untouched.  Orphaned slots, whether fully orphaned or
-        in excess of the surviving leases, are re-aligned to the live total so
-        a partial orphan cannot keep a resource busy forever.  ``grace``
-        skips resources touched within that window (see ``_RECONCILE_GRACE``).
-        """
+        pool_state = await self.storage.control_pool_state(self.name)
+        if int(pool_state.get("protocol_version") or 1) >= 2:
+            if self.cfg.fail_open:
+                raise ConfigError("control-plane v2 does not support fail_open")
+            from purser.control.reconciler import Reconciler
+
+            control = self._lease.control
+            return await Reconciler(self._ctx, control).reconcile(grace=grace)
         reset = 0
         states = set(ALLOCATABLE_STATES) | {ResourceState.FULL, ResourceState.DRAINING}
         async for resource in self.storage.scan(self.name, states=states):
@@ -344,7 +557,7 @@ class ResourcePool:
                         target,
                     )
                 reset += 1
-                self.purser.bus.publish(
+                self.bus.publish(
                     "lease_reconciled",
                     self.name,
                     rid=resource.id,
@@ -389,7 +602,7 @@ class ResourcePool:
 
     def _start_validate_job(
         self, job_id: str, rids: Sequence[str], operator: str
-    ) -> ValidateJobView:
+    ) -> ValidateJobView | Awaitable[ValidateJobView]:
         return self._validation.start_job(job_id, rids, operator)
 
     def validate_jobs(self) -> list[ValidateJobView]:
@@ -570,6 +783,7 @@ class ResourcePool:
         """
 
         await self._ensure_started("acquire")
+        await self._ensure_config_head()
         unknown = set(kwargs) - set(AcquireRequest.__dataclass_fields__)
         if unknown:
             fields = ", ".join(sorted(unknown))
@@ -585,9 +799,62 @@ class ResourcePool:
             raise ConfigError("use_limit must be >= 0")
         return await self._lease.acquire(request)
 
+    async def enable_control_plane(self, *, backfill: bool = False) -> int:
+        """Switch to v2 after writers stop, optionally importing exact legacy leases."""
+
+        if self.cfg.storage not in ("sqlite", "mysql") or self.cfg.coordination != "redis":
+            raise ConfigError("control-plane v2 requires SQLite/MySQL + Redis")
+        if self.cfg.fail_open:
+            raise ConfigError("control-plane v2 does not support fail_open")
+        if await self._lease.control_enabled():
+            await self._start_config_runtime()
+            return 2
+        legacy = await self._coordination.active(self.name)
+        if not backfill and (legacy or self._leases.active()):
+            raise ConfigError(
+                f"pool {self.name!r} must be drained before enabling control-plane v2"
+            )
+        leases = None
+        if backfill:
+            leases = [
+                {
+                    "pool": lease.pool,
+                    "rid": lease.rid,
+                    "token": lease.token,
+                    "consumer": lease.consumer,
+                    "slots": lease.slots,
+                    "started_at": lease.started_at,
+                    "expires_at": lease.expires_at,
+                    "heartbeat_at": lease.heartbeat_at,
+                    "priority": lease.priority,
+                    "use_limit": lease.use_limit,
+                    "used": lease.used,
+                    "target": lease.target,
+                    "trace_id": lease.trace_id,
+                    "outcome": (
+                        lease.outcome.value
+                        if isinstance(lease.outcome, UsageOutcome)
+                        else str(lease.outcome or "ok")
+                    ),
+                }
+                for lease in legacy
+            ]
+        version: int = await self._lease.control.store.enable_control_plane(
+            self.name, legacy_leases=leases
+        )
+        if backfill:
+            for lease in legacy:
+                self._leases.unregister(lease.token)
+                try:
+                    await self._coordination.unregister_lease(self.name, lease.token)
+                except BackendUnavailable:
+                    logger.warning("delayed legacy redis cleanup for token %s", lease.token)
+        await self._start_config_runtime()
+        return version
+
     async def _notify_waiters(self, limit: int = 64) -> int:
         """Serve this instance's waiter heap in priority order."""
-
+        await self._ensure_config_head()
         return await self._lease.serve_waiters(limit)
 
     async def _renew(self, lease: Lease, used: int | None = None) -> bool:
@@ -657,12 +924,12 @@ class ResourcePool:
 
     # -- misc --------------------------------------------------------------
 
-    @staticmethod
-    def _schedule_open(resource: Resource, now: float) -> bool:
+    def _schedule_open(self, resource: Resource, now: float) -> bool:
         if resource.schedule_window is None:
             return True
+        tzinfo = ZoneInfo(self.cfg.timezone)
+        current = datetime.fromtimestamp(now, tzinfo).strftime("%H:%M")
         start, end = resource.schedule_window
-        current = time.strftime("%H:%M", time.localtime(now))
         if start <= end:
             return bool(start <= current <= end)
         return bool(current >= start or current <= end)  # overnight window

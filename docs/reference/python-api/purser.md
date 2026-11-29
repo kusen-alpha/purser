@@ -2,7 +2,7 @@
 
 `Purser` 是进程级入口：持有池注册表、资源适配器注册表、事件总线、审计、指标与用量账本。一个进程通常只创建一个实例；需要同机多进程共享时使用 [LocalScheduler](../local-scheduler.md)。
 
-本页签名以嵌入式异步 `Purser` 为准。同步、线程和远程门面的能力差异见[同步 Purser](../../guides/sync-facade.md)。
+本页签名以嵌入式异步 `Purser` 为准。同步、线程和远程门面的能力差异见[同步 Purser](../../guides/sync-facade.md)。连接 `purser serve` 时使用 [HTTP 门面](../../guides/facades.md#http-facades)：`HttpPurser` 的池管理方法为 async，`SyncHttpPurser` 为阻塞方法；两者均不提供本地 `pools` 属性或 `register_adapter()`。
 
 ## 构造
 
@@ -21,7 +21,7 @@ Purser(
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `maintenance_enabled` | `bool` | `True` | 是否启动周期维护任务（配额重置、自动解封、陈旧资源回收等） |
-| `event_queue_size` | `int` | `10_000` | 事件分发队列与历史环形缓冲的容量 |
+| `event_queue_size` | `int` | `10_000` | 进程级全局事件镜像的队列与历史容量；各池独立容量由 `PoolConfig.event_queue_size` 控制 |
 | `usage_ledger_size` | `int` | `50_000` | 内存用量明细保留条数，超出后淘汰最旧记录；进程重启清空 |
 | `storage` | `"memory"` / `"sqlite"` / `"mysql"` | `"memory"` | 池的默认存储层 |
 | `coordination` | `"memory"` / `"redis"` | `"memory"` | 池的默认协调层 |
@@ -74,7 +74,7 @@ await ps.start()
 async def close(self) -> None: ...
 ```
 
-**返回与异常**：返回 `None`。会先关闭每个池，用 `PoolExhausted` 唤醒全部在途等待者，再停止事件总线并关闭审计。
+**返回与异常**：返回 `None`。会先关闭每个池，用 `PoolExhausted` 唤醒全部在途等待者，再停止池级与全局事件总线、关闭审计。通过 `redis_url` 内部创建的 Redis 幂等客户端也会关闭；调用方通过 `redis_client` 注入的客户端不会被关闭。
 
 **示例**
 
@@ -388,7 +388,7 @@ report = await ps.report_usage(
 )
 ```
 
-**注意**：历史来自有界内存账本，每次归还或强制撤销记一行，进程重启后清空；`active` 与 `pools` 是实时快照，不受账本容量影响。
+**注意**：默认运行时历史来自有界内存账本，每次归还或强制撤销记一行，进程重启后清空；启用控制面后历史来自 SQL usage facts/rollups。两类数据源下 `active` 与 `pools` 都是实时快照，不受历史账本容量影响。所选池为混合池时不静默混合数据源。
 
 ## 备份与恢复
 

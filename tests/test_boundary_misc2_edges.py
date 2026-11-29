@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timezone
 
 import pytest
 from conftest import seed
@@ -11,7 +12,6 @@ from purser.core.resource import AcquireRequest, Resource
 from purser.core.state import ResourceState
 from purser.crypto import SecretCodec
 from purser.errors import PoolExhausted
-from purser.facade import ResourcePool
 
 
 async def test_required_tag_hard_constraint(make_pool):
@@ -42,23 +42,30 @@ async def test_affinity_records_and_normalises(make_pool):
     await pool.release(lease)
 
 
-def test_schedule_open_windows(monkeypatch):
-    def with_time(hhmm: str):
-        monkeypatch.setattr(
-            "purser.pool.pool.time.strftime", lambda fmt, t=None: hhmm
-        )
+async def test_schedule_open_uses_pool_timezone(make_pool):
+    pool = make_pool(timezone="Asia/Shanghai")
+    resource = Resource(
+        id="r", kind="k", payload={}, schedule_window=("09:00", "17:00")
+    )
+    morning = datetime(2026, 1, 1, 1, tzinfo=timezone.utc).timestamp()
+    evening = datetime(2026, 1, 1, 10, tzinfo=timezone.utc).timestamp()
+    assert pool._schedule_open(resource, morning) is True
+    assert pool._schedule_open(resource, evening) is False
+    resource.schedule_window = None
+    assert pool._schedule_open(resource, evening) is True
 
-    with_time("03:00")
-    overnight = Resource(
+
+async def test_schedule_open_overnight_across_dst(make_pool):
+    pool = make_pool(timezone="America/New_York")
+    resource = Resource(
         id="r", kind="k", payload={}, schedule_window=("22:00", "06:00")
     )
-    assert ResourcePool._schedule_open(overnight, 0.0) is True  # night gap open
-    with_time("12:00")
-    assert ResourcePool._schedule_open(overnight, 0.0) is False
-    overnight.schedule_window = ("08:00", "18:00")
-    assert ResourcePool._schedule_open(overnight, 0.0) is True
-    overnight.schedule_window = None
-    assert ResourcePool._schedule_open(overnight, 0.0) is True
+    before_midnight = datetime(2026, 7, 1, 3, tzinfo=timezone.utc).timestamp()
+    at_end = datetime(2026, 7, 1, 10, tzinfo=timezone.utc).timestamp()
+    after_end = datetime(2026, 7, 1, 11, tzinfo=timezone.utc).timestamp()
+    assert pool._schedule_open(resource, before_midnight) is True
+    assert pool._schedule_open(resource, at_end) is True
+    assert pool._schedule_open(resource, after_end) is False
 
 
 async def test_pool_generate_builtin_path(make_pool):

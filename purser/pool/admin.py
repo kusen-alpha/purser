@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import uuid
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from purser.backends.base import ResourcePatch
+from purser.control.intent_service import IntentService
 from purser.core.health import HealthReport
 from purser.core.meta import ResourceMeta
 from purser.core.resource import (
@@ -54,6 +58,7 @@ class AdminService:
         validate_now: Callable[..., Awaitable[Any]],
         validation_fail: Callable[..., Awaitable[None]],
         serve_waiters: Callable[[], Awaitable[Any]],
+        spawn: Callable[[Awaitable[Any]], Any],
     ) -> None:
         self.ctx = ctx
         self.state = state
@@ -61,6 +66,88 @@ class AdminService:
         self._validate_now = validate_now
         self._validation_fail = validation_fail
         self._serve_waiters = serve_waiters
+        self._spawn = spawn
+
+    async def start_ban(
+        self,
+        rid: str,
+        *,
+        reason: str,
+        operator: str = "system",
+    ) -> str | None:
+        pool_state = await self.ctx.storage.control_pool_state(self.ctx.name)
+        if int(pool_state.get("protocol_version") or 1) < 2:
+            await self.ban(rid, reason=reason, operator=operator)
+            return None
+        await require_resource(self.ctx, rid)
+        request_json = json.dumps(
+            {"action": "ban", "rid": rid, "reason": reason, "operator": operator},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        now = _now()
+        intent = await self.ctx.storage.control_store.ensure_intent(
+            self.ctx.name,
+            "maintenance",
+            f"ban:{rid}:{uuid.uuid4().hex}",
+            IntentService._hash(request_json),
+            request_json,
+            str(self.ctx.purser.instance_id),
+            now,
+            now + 300.0,
+        )
+        self._spawn(
+            self._run_ban_intent(
+                str(intent["id"]),
+                rid,
+                reason=reason,
+                operator=operator,
+                owner_generation=int(intent["owner_generation"]),
+            )
+        )
+        return str(intent["id"])
+
+    async def _run_ban_intent(
+        self,
+        intent_id: str,
+        rid: str,
+        *,
+        reason: str,
+        operator: str,
+        owner_generation: int,
+    ) -> None:
+        store = self.ctx.storage.control_store
+        owner_id = str(self.ctx.purser.instance_id)
+        try:
+            await store.set_intent_status(
+                intent_id,
+                "dispatched",
+                owner_id,
+                owner_generation,
+                now=_now(),
+            )
+            await self.ban(rid, reason=reason, operator=operator)
+            await store.set_intent_status(
+                intent_id,
+                "succeeded",
+                owner_id,
+                owner_generation,
+                finished=True,
+                now=_now(),
+            )
+        except BaseException as exc:
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            await store.set_intent_status(
+                intent_id,
+                "failed",
+                owner_id,
+                owner_generation,
+                error=str(exc),
+                finished=True,
+                now=_now(),
+            )
+            logger.exception("background ban failed for %s", rid)
 
     async def ban(
         self, rid: str, *, reason: str, operator: str = "system"
@@ -68,6 +155,31 @@ class AdminService:
         resource = await require_resource(self.ctx, rid)
         if resource.state in (ResourceState.BANNED, ResourceState.ARCHIVED):
             raise BadState(f"resource {rid} is already {resource.state.value}")
+        pool_state = await self.ctx.storage.control_pool_state(self.ctx.name)
+        if int(pool_state.get("protocol_version") or 1) >= 2:
+            patch = ResourcePatch(
+                state=ResourceState.BANNED,
+                meta_patch={**resource.meta, "banned_at": _now(), "banned_reason": reason},
+            )
+            if not await self.state.apply_state(
+                rid, patch, expect_state=resource.state, reason="ban"
+            ):
+                raise VersionConflict(f"resource {rid} changed before ban")
+            control = IntentService(self.ctx)
+            for holding in await control.holdings(rid):
+                await self._force_revoke_control(
+                    rid,
+                    operator=operator,
+                    reason=reason,
+                    token=str(holding["token"]),
+                )
+            self.ctx.audit.record(
+                operator=operator, action="ban", pool=self.ctx.name, rid=rid, reason=reason
+            )
+            self.ctx.bus.publish(
+                "banned", self.ctx.name, rid=rid, data={"reason": reason}
+            )
+            return
         # Revoke every live lease first: forcing BANNED while slots are busy
         # would leave the state machine in a state a later release cannot leave.
         while True:
@@ -334,7 +446,7 @@ class AdminService:
             Event.ADMIN_SET_STATE,
             ctx=StateContext(target_state=target),
         )
-        await self.state.apply_state(
+        ok = await self.state.apply_state(
             rid,
             ResourcePatch(
                 state=target,
@@ -345,8 +457,11 @@ class AdminService:
                     "admin_operator": operator,
                 },
             ),
+            expect_unused=True,
             reason="admin_set_state",
         )
+        if not ok:
+            raise BadState(f"cannot force-set state while {rid} is busy or changed")
         self.ctx.audit.record(
             operator=operator,
             action="admin_set_state",
@@ -367,19 +482,22 @@ class AdminService:
     ) -> Lease:
         """Administrative kick: returns and releases the lease."""
 
+        pool_state = await self.ctx.storage.control_pool_state(self.ctx.name)
+        if int(pool_state.get("protocol_version") or 1) >= 2:
+            return await self._force_revoke_control(
+                rid, operator=operator, reason=reason, token=token
+            )
         leases = await self.ctx.coordination.leases_for(self.ctx.name, rid)
         if not leases:
             raise BadState(f"no active lease on {rid}")
-        lease = cast(
-            "Lease | None",
-            (
-                next((item for item in leases if item.token == token), None)
-                if token
-                else next(iter(leases))
-            ),
+        selected = (
+            next((item for item in leases if item.token == token), None)
+            if token
+            else next(iter(leases))
         )
-        if lease is None:
+        if selected is None:
             raise LeaseConflict(f"lease token {token} not found on {rid}")
+        lease: Lease = selected
         removed = await self.ctx.coordination.unregister_lease(
             self.ctx.name, lease.token
         )
@@ -389,6 +507,7 @@ class AdminService:
             raise LeaseConflict(
                 f"lease token {lease.token} is no longer active on {rid}"
             )
+        self.ctx.leases.mark_revoked(lease.token)
         self.ctx.leases.unregister(lease.token)
         result = await self.ctx.storage.transition_release(
             self.ctx.name, rid, lease.slots
@@ -424,6 +543,71 @@ class AdminService:
             pool=self.ctx.name,
             kind=self.ctx.cfg.kind,
             rid=rid,
+            consumer=lease.consumer,
+            target=lease.target,
+            outcome=UsageOutcome.PREEMPTED.value,
+            used=0,
+            slots=lease.slots,
+        )
+        await self._serve_waiters()
+        return lease
+
+    async def _force_revoke_control(
+        self,
+        rid: str,
+        *,
+        operator: str,
+        reason: str,
+        token: str | None,
+    ) -> Lease:
+        control = IntentService(self.ctx)
+        holdings = [
+            item
+            for item in await control.holdings(rid)
+            if item["status"] in {"prepared", "active", "releasing"}
+        ]
+        if not holdings:
+            raise BadState(f"no active lease on {rid}")
+        holding = next((item for item in holdings if item["token"] == token), None)
+        if holding is None:
+            if token:
+                raise LeaseConflict(f"lease token {token} not found on {rid}")
+            holding = holdings[0]
+        lease: Lease = await control.lease_for_holding(holding)
+        await control.release_holding(
+            lease, status="revoked", outcome=UsageOutcome.PREEMPTED
+        )
+        self.ctx.leases.mark_revoked(lease.token)
+        self.ctx.leases.unregister(lease.token)
+        if lease.consumer:
+            self._consumer_holds.get(lease.consumer, set()).discard(rid)
+            await self._kick_cooldown(rid, lease.consumer)
+        resource = await self.ctx.storage.get(self.ctx.name, rid)
+        if resource is not None:
+            try:
+                await self.ctx.adapter.on_revoke(resource, lease, reason)
+            except Exception as exc:
+                self.ctx.guard_error("on_revoke", exc)
+        self.ctx.audit.record(
+            operator=operator,
+            action="force_revoke",
+            pool=self.ctx.name,
+            rid=rid,
+            reason=reason,
+            detail={"token": lease.token, "consumer": lease.consumer},
+        )
+        self.ctx.bus.publish(
+            "lease_revoked",
+            self.ctx.name,
+            rid=rid,
+            data={"reason": reason},
+            trace_id=lease.trace_id,
+        )
+        self.ctx.purser.usage.record(
+            ts=_now(),
+            pool=self.ctx.name,
+            kind=self.ctx.cfg.kind,
+            rid=lease.rid,
             consumer=lease.consumer,
             target=lease.target,
             outcome=UsageOutcome.PREEMPTED.value,
@@ -558,7 +742,9 @@ class AdminService:
             clear_fields=frozenset(clear),
             **extra,
         )
-        await self.state.cas(rid, patch)
+        ok = await self.state.cas(rid, patch, expect_unused=True)
+        if not ok:
+            raise BadState("cannot update a resource with active leases")
         self.ctx.audit.record(
             operator=operator,
             action="update_resource",
@@ -872,6 +1058,20 @@ class PoolAdminView:
 
         await self._pool._admin.admin_set_state(
             rid, target=target, operator=operator, reason=reason
+        )
+
+    async def start_ban(
+        self,
+        rid: str,
+        *,
+        reason: str,
+        operator: str = "system",
+    ) -> str | None:
+        if not await self._pool._lease.control_enabled():
+            await self._pool._admin.ban(rid, reason=reason, operator=operator)
+            return None
+        return await self._pool._admin.start_ban(
+            rid, reason=reason, operator=operator
         )
 
     async def force_revoke(

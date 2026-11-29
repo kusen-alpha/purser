@@ -60,10 +60,10 @@ if __name__ == "__main__":
 
 ## 跨主机：服务多实例
 
-多实例部署见 [多实例部署](multi-instance.md)：每个实例连同一套 `sqlite` / `mysql` + `redis`，通过 REST API 或各实例自己的客户端共享同一资源集合。此时注意：
+多实例部署见 [多实例部署](multi-instance.md)：每个实例连同一套 `sqlite` / `mysql` + `redis`，通过 REST API 或各实例自己的客户端共享同一资源集合。仅配置后端不会自动启用控制面。此时注意：
 
-- `PURSER_REDIS_URL` 只提供连接串，**不会**自动切换协调层；必须同时设置 `PURSER_COORDINATION=redis`；
-- 协调层 Redis 必须按持久化组件部署（AOF），丢失在途租约会导致同一资源被并发使用；
+- `PURSER_REDIS_URL` 只提供连接串，**不会**自动切换协调层；必须同时设置 `PURSER_COORDINATION=redis`。这些配置也不会自动启用控制面；启用控制面仍需显式调用 `enable_control_plane()`，默认要求停写排空，迁移现存租约时必须显式使用 `backfill=True` 并保证精确一致。
+- 默认协调路径的 Redis 必须按持久化组件部署（AOF），丢失在途租约会导致同一资源被并发使用；启用控制面后以 SQL 为权威，Redis 投影可从 SQL 重建；
 - worker 与实例之间不传 purser 对象，只通过服务地址交互。
 
 ## 常见问题

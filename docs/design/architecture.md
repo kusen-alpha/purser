@@ -22,7 +22,7 @@ flowchart TB
         Q["隔离与退避 Quarantine"]
         S["周期任务 PeriodicScheduler"]
         AU["审计 AuditLog"]
-        E["事件总线 EventBus / 指标"]
+        E["池级 EventBus + 全局镜像 / 指标"]
         U["用量账本 UsageLedger"]
     end
 
@@ -68,7 +68,7 @@ flowchart TB
 | `Lease` | 一次租约：token + TTL + 心跳 + 槽位数 |
 | `StorageBackend` | 存储层接口 |
 | `Coordination` | 协调层接口 |
-| `EventBus` | 有界队列异步分发，慢订阅者丢弃 + 背压告警 |
+| `EventBus` | 每个池独立的有界队列与历史，容量来自 `PoolConfig.event_queue_size`；事件同步镜像到进程级 `Purser.bus`，慢订阅者丢弃并告警 |
 | `AuditLog` | append-only 审计 + SHA-256 哈希链 |
 | `UsageLedger` | 进程内有界用量明细，驱动报表 |
 
@@ -81,7 +81,7 @@ flowchart TB
 | 独立服务单实例 | `sqlite` / `mysql` | `memory` | REST + UI + CLI |
 | 多实例服务 | `sqlite` / `mysql` | `redis` | 团队共享资源池、横向扩容 |
 
-`SyncPurser` 独占一个事件循环线程，把 async 内核包装成阻塞 API；适合同步代码或线程池环境，但实例不可跨进程共享，也不可 pickle（`IsolationConflict`）。
+`SyncPurser` 独占一个事件循环线程，把 async 内核包装成阻塞 API；适合同步代码或线程池环境，但实例不可跨进程共享，也不可 pickle（`IsolationConflict`）。同步门面的 `subscribe()` / `history()` 面向进程级全局镜像；单池 SSE 与 REST 历史使用 `pool.bus`，两条总线的 `seq` 不可互换。
 
 ## 代码组织
 
@@ -90,4 +90,4 @@ flowchart TB
 - `backends/`：存储与协调实现；`adapters/`：资源插件；`local/`：同机 IPC 调度。
 - `config.py` 与 `config_schema.py`：`PoolConfig`、字段 schema 与场景预设。
 
-目录树与逐文件说明见[贡献指南](../contributing/index.md)。里程碑与 P2/P3 预留项记录在归档的 `docs/design/design-doc.md`（不发布到站点）。
+目录树与逐文件说明见[贡献指南](../contributing/index.md)。完整设计契约记录在归档的 `docs/design/design-doc.md`（不发布到站点）。

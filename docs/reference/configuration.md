@@ -57,8 +57,9 @@ cfg = PoolConfig.from_dict({"kind": "proxy", "profile": "basic", "lease_ttl": 12
 
 REST 与浏览器控制台使用同一份契约：`GET /config/schema` 返回字段、分组、可空性、可修改性和预设；
 `POST /pools` 接受 `profile` 与 `config`，`PATCH /pools/{pool}` 中字段缺省表示不变、`null` 表示清空
-（仅限可空字段）。创建后不可修改的字段为 `storage`、`coordination`、`secret_fields`、
-`event_queue_size` 与 `schema_version`。
+（仅限可空字段）。创建后不可修改的字段为 `storage`、`coordination`、`secret_fields` 与
+`event_queue_size`。池级 `event_queue_size` 控制该池独立的事件队列与历史容量；池事件还会同步镜像到
+进程级 `Purser.bus`，供跨池订阅使用。
 
 ### 调度与分配
 
@@ -144,9 +145,8 @@ REST 与浏览器控制台使用同一份契约：`GET /config/schema` 返回字
 | `storage` | `memory` | `memory` / `sqlite` / `mysql` |
 | `coordination` | `memory` | `memory` / `redis` |
 | `secret_fields` | `()` | 额外加密字段 |
-| `schema_version` | `1` | 配置模式版本 |
-| `event_queue_size` | `10000` | 事件队列容量 |
-| `timezone` | `Asia/Shanghai` | 周期任务时区 |
+| `event_queue_size` | `10000` | 该池事件分发队列与历史环形缓冲的容量 |
+| `timezone` | `Asia/Shanghai` | 周期任务与资源 `schedule_window` 使用的 IANA 时区；空值、非字符串或未知名称在配置时抛 `ConfigError`，不回退到主机时区 |
 | `scheduler_intervals` | `None` | 维护任务执行间隔覆盖，key 需来自 `MAINTENANCE_NAMES` |
 | `meta` | `{}` | 业务自定义元数据 |
 
@@ -157,13 +157,15 @@ REST 与浏览器控制台使用同一份契约：`GET /config/schema` 返回字
 | `preemptible` | `False` | 开启后，高优先级请求可抢占低优先级租约；`priority` 差值需达到 `preempt_threshold` |
 | `preempt_threshold` | `10` | `请求优先级 - 持有者优先级 >= 阈值` 才允许抢占；被抢占方进入 10 秒撤销冷却，事件 `lease_preempted` |
 | `drain_timeout` | `0.0` | `close()` 前等待在途租约归还的秒数；`0` 立即关闭，超时后强制回收 |
-| `fail_open` | `False` | 协调层 `BackendUnavailable` 时降级为本地模式（获取/归还/续约继续，记录 `fail_open_total`）；默认 fail-closed |
+| `fail_open` | `False` | 默认运行时可在协调层 `BackendUnavailable` 时降级为本地模式（获取/归还/续约继续，记录 `fail_open_total`）；默认 fail-closed。启用控制面后禁止开启 |
 
 ## 不可热更新项
 
 !!! warning "storage / coordination 只能在建池时确定"
 
-    `PATCH /pools/{pool}` 不能修改：`secret_fields`、`event_queue_size`、`schema_version`。`storage` / `coordination` 属于部署层，修改会返回 `422`；原样回传当前值则被忽略。需要换后端时重建资源池，见[多实例部署](../guides/multi-instance.md)。
+    `PATCH /pools/{pool}` 不能修改：`secret_fields`、`event_queue_size`。`storage` / `coordination` 属于部署层，修改会返回 `422`；原样回传当前值则被忽略。需要换后端时重建资源池，见[多实例部署](../guides/multi-instance.md)。
+
+    `PoolConfig` 不包含 `schema_version`；传入该字段会被视为未知配置。备份文档仍保留顶层 `schema_version`，用于备份格式版本，与池配置无关。
 
 ## 池注册文件
 

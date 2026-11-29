@@ -569,6 +569,58 @@ async def test_cancelled_waiter_is_skipped_when_capacity_frees():
         await ps.close()
 
 
+@pytest.mark.parametrize("coordination", ["memory", "redis"])
+async def test_fairness_concurrent_admission_is_atomic(coordination, monkeypatch):
+    kwargs = {}
+    client = None
+    if coordination == "redis":
+        client = fakeredis.aioredis.FakeRedis()
+        kwargs = {"coordination": "redis", "redis_client": client}
+    ps, _accounts, _proxies = await _harness(
+        bundle_fairness=BundleFairness(
+            max_total=1, wait=False, per_pool_headroom=0
+        ),
+        accounts_rows=[{"id": "a1"}, {"id": "a2"}],
+        **kwargs,
+    )
+    store = await ps._bundle_service.ensure_store()
+    real_active = store.active
+    both_checked = asyncio.Event()
+    calls = 0
+
+    async def synchronized_active(now):
+        nonlocal calls
+        result = await real_active(now)
+        calls += 1
+        if calls >= 2:
+            both_checked.set()
+        await both_checked.wait()
+        return result
+
+    monkeypatch.setattr(store, "active", synchronized_active)
+    try:
+        results = await asyncio.gather(
+            ps.acquire_bundle(_single("accounts")),
+            ps.acquire_bundle(
+                BundleRequest(
+                    slots=(BundleSlot(pool="accounts"),), consumer="c2"
+                )
+            ),
+            return_exceptions=True,
+        )
+        successes = [item for item in results if isinstance(item, BundleLease)]
+        failures = [item for item in results if isinstance(item, Exception)]
+        assert len(successes) == 1
+        assert len(failures) == 1
+        assert isinstance(failures[0], BundleQuotaExceeded)
+        assert "max_total" in str(failures[0])
+        await ps.release_bundle(successes[0])
+    finally:
+        await ps.close()
+        if client is not None:
+            await client.aclose()
+
+
 async def test_distributed_fairness_polls_and_wakes():
     ps, _accounts, _proxies = await _harness(
         bundle_fairness=BundleFairness(max_total=1),

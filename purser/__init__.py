@@ -101,6 +101,10 @@ from purser.errors import (
     BundleAcquireFailed,
     BundleQuotaExceeded,
     ConfigError,
+    ControlPlaneUnsupported,
+    FenceConflict,
+    IntentConflict,
+    IntentNotFound,
     InvalidTransition,
     IsolationConflict,
     LeaseConflict,
@@ -114,10 +118,13 @@ from purser.errors import (
     PoolExhausted,
     PoolExists,
     PoolNotFound,
+    ProtocolVersionMismatch,
     PurserError,
     QuotaExceeded,
+    ReadinessFailed,
     ResourceBusy,
     ResourceNotFound,
+    SchemaMismatch,
     VersionConflict,
     error_by_code,
     is_retryable,
@@ -127,6 +134,15 @@ from purser.facade import (
     ImportReport,
     Purser,
     ResourcePool,
+)
+from purser.http import (
+    HttpBundleLease,
+    HttpLease,
+    HttpPool,
+    HttpPurser,
+    SyncHttpLease,
+    SyncHttpPool,
+    SyncHttpPurser,
 )
 from purser.local import (
     LocalScheduler,
@@ -150,7 +166,7 @@ from purser.thread import ThreadPool, ThreadPurser
 
 EmbeddedPurser = Purser
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 __all__ = [
     # Core path: embedded async facade + multi-process connect().
@@ -172,6 +188,14 @@ __all__ = [
     "ImportReport",
     "PurserError",
     "is_retryable",
+    # HTTP facades (optional httpx dependency).
+    "HttpPurser",
+    "SyncHttpPurser",
+    "HttpPool",
+    "SyncHttpPool",
+    "HttpLease",
+    "SyncHttpLease",
+    "HttpBundleLease",
     # Sync facade.
     "SyncPurser",
     "SyncPool",
@@ -199,6 +223,13 @@ __all__ = [
     "CheckVerdict",
     # Error taxonomy.
     "ConfigError",
+    "ControlPlaneUnsupported",
+    "ProtocolVersionMismatch",
+    "SchemaMismatch",
+    "IntentConflict",
+    "IntentNotFound",
+    "FenceConflict",
+    "ReadinessFailed",
     "IsolationConflict",
     "NotStarted",
     "PoolNotFound",

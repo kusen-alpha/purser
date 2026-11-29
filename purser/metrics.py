@@ -37,10 +37,11 @@ class Metrics:
     def render_prometheus(self) -> str:
         lines = ["# HELP purser_metric Generic purser metric", "# TYPE purser_counter counter"]
         for name, value in self.counters.items():
-            lines.append(f"purser_{name.replace('-', '_')} {value}")
+            safe = name.replace("-", "_").replace(".", "_")
+            lines.append(f"purser_{safe} {value}")
         lines.append("# TYPE purser_histogram histogram")
         for name, values in self.histograms.items():
-            safe = name.replace("-", "_")
+            safe = name.replace("-", "_").replace(".", "_")
             lines.append(f"purser_{safe}_count {len(values)}")
             lines.append(f"purser_{safe}_sum {sum(values):.3f}")
         return "\n".join(lines)

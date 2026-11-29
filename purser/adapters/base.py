@@ -9,7 +9,7 @@ import warnings
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, fields
-from typing import Any, ClassVar, TypeVar
+from typing import Any, ClassVar, Literal, TypeVar
 
 from purser.core.health import HealthReport
 from purser.core.meta import ResourceMeta
@@ -61,6 +61,91 @@ class AdapterDefaults:
 
     max_slots: int | None = None
     secret_fields: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class AdapterManifest:
+    """Immutable adapter identity stored in ``adapter_manifests``.
+
+    ``artifact_hash`` and ``schema_hash`` are supplied by the adapter author;
+    deriving either from loaded Python objects would not be stable across
+    processes.  ``manifest_id`` is the deterministic identity referenced by a
+    config version and is not an extra database column.
+    """
+
+    kind: str
+    version: str
+    artifact_hash: str
+    schema_hash: str
+    protocol_version: int
+    capabilities: tuple[str, ...]
+    min_kernel: str
+    max_kernel: str
+    status: Literal["active", "retired"] = "active"
+    # Importable implementation identity.  It is persisted so another process
+    # can reject a manifest served by a different class before applying it.
+    class_path: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.capabilities, tuple):
+            raise ConfigError("manifest capabilities must be a tuple of strings")
+        # Capability order is not semantic; normalize it so manifest identity
+        # is stable across equivalent adapter declarations.
+        object.__setattr__(self, "capabilities", tuple(sorted(self.capabilities)))
+
+    @property
+    def manifest_id(self) -> str:
+        payload = {
+            "kind": self.kind,
+            "version": self.version,
+            "artifact_hash": self.artifact_hash,
+            "schema_hash": self.schema_hash,
+            "protocol_version": self.protocol_version,
+            "capabilities": list(self.capabilities),
+            "min_kernel": self.min_kernel,
+            "max_kernel": self.max_kernel,
+            "status": self.status,
+            "class_path": self.class_path,
+        }
+        canonical = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    @property
+    def capabilities_json(self) -> str:
+        return json.dumps(
+            list(self.capabilities), separators=(",", ":"), ensure_ascii=False
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ControlEvent:
+    """Durable v2 hook delivery.
+
+    Re-delivery uses the same ``event_id`` (idempotency) and carries the
+    resource allocation fence plus owner generation (fencing).  Adapters must
+    persist/deduplicate their own external side effects before acknowledging a
+    hook; the kernel cannot infer that guarantee from a no-op implementation.
+    """
+
+    event_id: str
+    pool: str
+    type: str
+    aggregate_version: int
+    resource_id: str | None
+    intent_id: str | None
+    fence: int
+    owner_generation: int
+    config_version: int
+    payload_json: str
+
+    @property
+    def payload(self) -> dict[str, Any]:
+        value = json.loads(self.payload_json)
+        if not isinstance(value, dict):
+            raise ConfigError("control event payload must be an object")
+        return value
 
 
 # Marker registry: decorated function -> Validator, consumed at class creation
@@ -138,10 +223,24 @@ class ResourceAdapter:
     """
 
     kind: str = ""
+    class_path: ClassVar[str] = "purser.adapters.base.ResourceAdapter"
     default_slots: int = 1
     resource_class: ClassVar[type[Resource]] = Resource
     secret_fields: tuple[str, ...] = ()
     _validators: ClassVar[dict[str, Validator]] = {}
+
+    # Control-plane v2 is opt-in.  Empty/default values intentionally fail
+    # local manifest validation rather than inventing an artifact identity.
+    adapter_version: ClassVar[str] = ""
+    artifact_hash: ClassVar[str] = ""
+    schema_hash: ClassVar[str] = ""
+    protocol_version: ClassVar[int] = 0
+    capabilities: ClassVar[tuple[str, ...]] = ()
+    min_kernel: ClassVar[str] = ""
+    max_kernel: ClassVar[str] = ""
+    manifest_status: ClassVar[Literal["active", "retired"]] = "active"
+    control_hooks_idempotent: ClassVar[bool] = False
+    control_hooks_fenced: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Derive ``secret_fields`` from declared ``PayloadField(secret=True)``.
@@ -151,6 +250,8 @@ class ResourceAdapter:
         """
 
         super().__init_subclass__(**kwargs)
+        if "class_path" not in cls.__dict__:
+            cls.class_path = f"{cls.__module__}.{cls.__qualname__}"
         cls._validators = _collect_validators(cls)
         if "secret_fields" in cls.__dict__:
             return
@@ -368,6 +469,35 @@ class ResourceAdapter:
 
     async def on_error(self, context: str, error: Exception) -> None:  # noqa: B027
         """Fires when a hook raises; never propagates into the kernel."""
+
+    async def on_control_event(self, event: ControlEvent) -> None:
+        """Handle one durable v2 event exactly once and within its fence.
+
+        V2 adapters must override this hook, deduplicate ``event.event_id``,
+        and reject stale ``fence`` / ``owner_generation`` values before any
+        external side effect.  They must also explicitly declare both local
+        guarantees; the default fails closed.
+        """
+
+        raise ConfigError(
+            f"resource adapter {self.kind!r} does not support control-plane v2 hooks"
+        )
+
+    def manifest(self) -> AdapterManifest:
+        """Build the declared manifest; validation is performed by control API."""
+
+        return AdapterManifest(
+            kind=self.kind,
+            version=self.adapter_version,
+            artifact_hash=self.artifact_hash,
+            schema_hash=self.schema_hash,
+            protocol_version=self.protocol_version,
+            capabilities=tuple(self.capabilities),
+            min_kernel=self.min_kernel,
+            max_kernel=self.max_kernel,
+            status=self.manifest_status,
+            class_path=self.class_path,
+        )
 
     def describe(self, resource: Resource) -> str:
         """Masked human-readable summary for UI/logs."""

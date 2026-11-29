@@ -1,10 +1,9 @@
 # purser 同步版 / 多线程 / 多进程支持可行性分析
 
-> 归档：本文记录当时的设计决策，路径与实现可能已变化；当前行为以源码与参考页为准。
+> 范围：同步门面、多线程、多进程与共享后端的当前实现、约束和验收边界。
 
-> 分析对象：当前工作树中的异步内核及其后端、公开 API 和测试，不以 Git HEAD 或历史测试总数代替现状。
-> 初始分析及主要探针验证：2026-11-07；文档修订：2026-11-08。
-> 状态：本文是可行性分析与实施建议。**同步门面已在 `purser/sync.py` 落地；单实例六组合已在真实 MySQL 8.4 与 Redis 7.2.4 上通过验收矩阵；V25/V26 及跨实例 V29/V32 竞态已修复；同进程/跨进程隔离守卫与存储↔协调双向绑定已落地；同步故障注入、长时压力与性能基准已补测；其余内核 P0 未修复。** 下文明确区分当前行为、实测反例和契约要求。
+> 分析对象：当前工作树中的异步内核及其后端、公开 API 和测试。
+> 状态：同步门面由 `purser/sync.py` 提供，支持六种存储与协调组合。实例隔离、存储与协调绑定、取消保护、Redis 原子删除及 SQL 并发归还重试均已实现。本文描述当前行为、不变量、已知约束与验收边界。
 
 ## 一、结论与 24 种部署组合
 
@@ -17,7 +16,7 @@
 3. **共享后端多进程**：每进程一个实例，共享同一资源集合的存储及协调状态。
 4. **独立后端多进程**：每进程管理独立分片，不提供跨分片共享调度；也称 silo / 静态分片。
 
-每种形态展开为三种存储 × 两种协调，共 24 个组合。下表中的“可设计”不是“当前已实现”，更不是生产验收通过。
+每种形态展开为三种存储 × 两种协调，共 24 个组合。下表的“支持（受约束）”表示当前门面可运行，不表示生产验收通过。
 
 必须分开考察三个维度：
 
@@ -31,14 +30,14 @@
 
 **结论：**
 
-- 同步版与共享门面多线程的六种组合，均具有工程可行性；门面已实现。同步单实例六个组合已在真实 MySQL 8.4 与 Redis 7.2.4 上通过验收矩阵；V25/V26/V29/V32 竞态已修复并回归。同步门面的跨实例共享后端（同进程双实例 + 双 OS 进程，SQLite/MySQL + Redis）已完成核心租约语义验收；通用等待者已通过 100 ms 存储轮询实现跨实例唤醒（V03 修复），其余内核 P0（取消补偿、管理并发、失联清理等）仍阻断生产就绪。
+- 同步版与共享门面多线程的六种组合均受支持；门面由 `purser/sync.py` 提供。同步单实例六个组合可在真实 MySQL 8.4 与 Redis 7.2.4 上运行；取消保护、Redis 原子删除及 SQL 并发归还重试已实现。同步门面的跨实例共享后端（同进程双实例 + 双 OS 进程，SQLite/MySQL + Redis）覆盖核心租约语义；通用等待者通过 100 ms 存储轮询实现跨实例唤醒。取消补偿、管理并发、失联清理等内核约束仍限制生产就绪，详见第五章。
 - 单 loop 表示 Python 回调在一个线程执行，**不表示整次 API 调用串行**。协程会在 `await` 处交错。
 - 共享后端多进程仍没有任何组合达到完整全局语义（0/6）；但 SQLite/MySQL + Redis 的核心租约语义（全局容量、可见性、撤销、陈旧归还、启动对账、TTL 回收、双进程竞争、通用/定向等待唤醒）已通过真进程验收，剩余缺口集中在推送通知（当前为轮询）、去重、维护接管与报表/事件作用域。
 - 中心调度服务（`purser serve`）单副本时，六种存储/协调组合从客户端视角均可共享，已用真实 uvicorn × 六组合验收（6/6）；共享边界移至服务进程。该结论不覆盖多副本、HA/leader election 或生产级运维，详见 §1.5.1。
 - 同机多进程/进程池另提供本地 IPC 调度（`purser.local`）：一个调度进程持有唯一 `SyncPurser`，worker 通过 `multiprocessing.connection`（Windows 命名管道 / POSIX UDS）以 JSON 协议接入，不经过 HTTP；数据面不按存储/协调后端分支，已用 `spawn` Process、`Pool`、`ProcessPoolExecutor`、worker 硬退出回收验收，并实测 memory/memory、SQLite + Redis、MySQL + Redis 三种组合，另三种组合未单独验证（§1.5.2）。该形态同样是单副本，多副本语义仍需共享后端。
 - 各进程独立创建 `Purser` 时，只有 SQLite/MySQL + Redis 能同时共享存储与协调；memory + Redis、SQLite/MySQL + memory 的同名池现由运行时守卫在第二个进程 `start()` 时抛 `IsolationConflict`，memory + memory 则本就是互不相交的独立集合（§1.5.3）。同一 durable 存储上的协调端身份另由存储内的 `pool_bindings` 持久固定，换协调类型或命名空间会在 `start()` 被拒绝；反方向（同一 Redis 命名空间被不同存储复用，含 memory 与 durable 的混合对）由 Redis 内的实时标记在重叠运行期间拒绝（§1.5.4）。
-- 独立后端六种组合均可设计，但只消除跨实例共享造成的部分问题。取消回滚、Redis 租约协议、同实例并发去重、生命周期等缺陷仍可能适用。
-- 推荐方向仍是**异步内核 + 显式同步门面**。先建立可信测试和基础租约协议，再验收同步完整适配及共享后端扩展。
+- 独立后端六种组合均可运行，但只消除跨实例共享造成的部分问题。取消回滚、Redis 租约协议、同实例并发去重、生命周期等约束仍可能适用。
+- 部署采用**异步内核 + 显式同步门面**。验收覆盖可信测试、基础租约协议、同步完整适配及共享后端扩展，具体边界见第八章。
 
 ### 1.2 同步版：单进程、单实例
 
@@ -46,12 +45,12 @@
 
 | 存储 | 协调 | 门面可行性 | 当前完整性 | 关键条件 |
 | --- | --- | --- | --- | --- |
-| memory | memory | 可设计 | 单实例验收通过（8 项） | 最轻；资源不持久化；不能直接跨线程暴露内部可变对象 |
-| memory | Redis | 可设计 | 单实例验收通过（8 项，Redis 7.2.4 实连） | 资源仍不共享、不持久化；注意残留租约及 Redis 协议缺陷 |
-| SQLite | memory | 可设计；优先考虑 | 单实例验收通过（8 项） | 必须提供 `sqlite_path`；适合单实例持久化，无外部服务 |
-| SQLite | Redis | 可设计 | 单实例验收通过（8 项，Redis 7.2.4 实连） | 增加协调依赖，但不会自动增强单实例全部语义 |
-| MySQL | memory | 可设计 | 单实例验收通过（8 项，MySQL 8.4 实连） | 连接在所属 loop 初始化；需要秘密字段的池须稳定密钥 |
-| MySQL | Redis | 可设计 | 单实例验收通过（8 项，MySQL 8.4 + Redis 7.2.4 实连） | 两类客户端统一所有权；共享后端扩展前仍需修基础协议 |
+| memory | memory | 支持（受约束） | 单实例验收通过（8 项） | 最轻；资源不持久化；不能直接跨线程暴露内部可变对象 |
+| memory | Redis | 支持（受约束） | 单实例验收通过（8 项，Redis 7.2.4 实连） | 资源仍不共享、不持久化；注意残留租约及 Redis 协议缺陷 |
+| SQLite | memory | 支持（受约束）；优先考虑 | 单实例验收通过（8 项） | 必须提供 `sqlite_path`；适合单实例持久化，无外部服务 |
+| SQLite | Redis | 支持（受约束） | 单实例验收通过（8 项，Redis 7.2.4 实连） | 增加协调依赖，但不会自动增强单实例全部语义 |
+| MySQL | memory | 支持（受约束） | 单实例验收通过（8 项，MySQL 8.4 实连） | 连接在所属 loop 初始化；需要秘密字段的池须稳定密钥 |
+| MySQL | Redis | 支持（受约束） | 单实例验收通过（8 项，MySQL 8.4 + Redis 7.2.4 实连） | 两类客户端统一所有权；共享后端扩展前仍需修基础协议 |
 
 验收矩阵见 [tests/test_sync_acceptance.py](../../tests/test_sync_acceptance.py)，覆盖公开方法面、生命周期与 CRUD、租约回写、迭代、事件、备份恢复、重启持久化、6 线程争用、等待与超时、关闭幂等及关闭竞争、管理操作。六个组合共 49 项通过（含 1 项公共 API 面检查）；MySQL 连接内网测试主机的 MySQL 8.4.0（root、空密码、专用库 `purser_sync_acceptance`），Redis 连接同一主机的 Redis 7.2.4（专用 DB 15）。既有 `tests/test_mysql.py` 5 项、真实 Redis 专项 9 项通过；[tests/test_sync_fault_stress.py](../../tests/test_sync_fault_stress.py) 6 项覆盖协调写失败回滚、协调删除失败保留租约、存储归还失败恢复 token、撤销/归还 60 轮竞争、8 线程 × 40 次长时压力与跨线程心跳；[tests/test_sync_cross_instance.py](../../tests/test_sync_cross_instance.py) 每个共享后端组合 7 项覆盖跨实例容量、可见性、撤销、陈旧归还、启动对账、定向等待、通用等待轮询唤醒、硬崩溃 TTL 回收与双进程竞争；[tests/test_sync_static_shards.py](../../tests/test_sync_static_shards.py) 以双 OS 进程覆盖五种静态分片形态的分片内单槽容量、跨分片隔离与重启语义（含 1 项重叠实例 xfail、1 项共享 Redis 池名反例断言）；[tests/test_service_central_matrix.py](../../tests/test_service_central_matrix.py) 以真实 uvicorn 子进程覆盖六组合的中心调度服务，6 项全通过（§1.5.1）；[tests/test_local_scheduler.py](../../tests/test_local_scheduler.py) 覆盖同机 IPC 调度，11 项全通过（§1.5.2）；[tests/test_cross_process_memory_guard.py](../../tests/test_cross_process_memory_guard.py) 覆盖 memory 半共享组合的跨进程拒绝与释放，9 项全通过（§1.5.3）；[tests/test_pool_binding.py](../../tests/test_pool_binding.py) 覆盖存储端与调度端的双向绑定，15 项全通过（§1.5.4）。异步共享后端双实例用例在配置真实 Redis 时直连网络，不再以 fakeredis 结论代替。启用真实服务后的全量为 1042 passed / 40 skipped / 1 xfailed。该矩阵不覆盖第五章仍存在的其他 P0、跨实例推送通知/去重等全局语义与生产容量；跨实例核心租约语义见 §1.5，静态分片见 §1.6，性能结果见 §7.4。
 
@@ -59,12 +58,12 @@
 
 | 存储 | 协调 | 门面可行性 | 当前完整性 | 关键条件 |
 | --- | --- | --- | --- | --- |
-| memory | memory | 可设计 | 门面已落地；争用/故障/长时压力通过；跨实例不适用（无共享平面） | 所有访问进入所属 loop；输入隔离、输出快照及租约代理必需 |
-| memory | Redis | 可设计 | 门面已落地；争用/故障/长时压力通过；跨实例受主数据不共享限制 | Redis 客户端归所属 loop；不改变主数据在内存的事实 |
-| SQLite | memory | 可设计；优先考虑 | 门面已落地；争用/故障/长时压力通过；跨实例受协调层不共享限制 | 单 loop 可并发等待 I/O；同步审计写仍可能阻塞该 loop |
-| SQLite | Redis | 可设计 | 门面已落地；争用/故障/长时压力通过；跨实例核心租约语义已验收（§1.5） | 需要线程安全的提交、关闭与包装缓存协议 |
-| MySQL | memory | 可设计 | 门面已落地；争用/故障/长时压力通过；跨实例受协调层不共享限制 | 优先传连接参数或所属 loop 内工厂，而不是外部已使用的连接 |
-| MySQL | Redis | 可设计 | 门面已落地；争用/故障/长时压力通过；跨实例核心租约语义已验收（§1.5） | I/O 可重叠；吞吐同时受 loop、连接池、后端及插件影响 |
+| memory | memory | 支持（受约束） | 门面已落地；争用/故障/长时压力通过；跨实例不适用（无共享平面） | 所有访问进入所属 loop；输入隔离、输出快照及租约代理必需 |
+| memory | Redis | 支持（受约束） | 门面已落地；争用/故障/长时压力通过；跨实例受主数据不共享限制 | Redis 客户端归所属 loop；不改变主数据在内存的事实 |
+| SQLite | memory | 支持（受约束）；推荐 | 门面已落地；争用/故障/长时压力通过；跨实例受协调层不共享限制 | 单 loop 可并发等待 I/O；同步审计写仍可能阻塞该 loop |
+| SQLite | Redis | 支持（受约束） | 门面已落地；争用/故障/长时压力通过；跨实例核心租约语义已验收（§1.5） | 需要线程安全的提交、关闭与包装缓存协议 |
+| MySQL | memory | 支持（受约束） | 门面已落地；争用/故障/长时压力通过；跨实例受协调层不共享限制 | 优先传连接参数或所属 loop 内工厂，而不是外部已使用的连接 |
+| MySQL | Redis | 支持（受约束） | 门面已落地；争用/故障/长时压力通过；跨实例核心租约语义已验收（§1.5） | I/O 可重叠；吞吐同时受 loop、连接池、后端及插件影响 |
 
 每线程各建一个 `Purser` 属于**多实例**，不是此表的共享门面模式。若这些实例共享后端，第五章问题即使在同一进程内也适用；当前实现直接拒绝这种半共享（§1.4.1）。
 
@@ -143,7 +142,7 @@
 
 “当前实现不是共享方案”限定于现有后端职责；并非断言未来不能增加数据库协调、外部调度服务等新架构。中心调度服务已在单副本形态落地并实测（§1.5.1）；同机多进程/进程池可使用本地 IPC 调度（§1.5.2），其数据面不按后端分支，已抽测 memory/memory、SQLite/Redis、MySQL/Redis 三种，其余三种为同一数据面的推断。数据库协调与其他协调后端仍未实现。
 
-跨实例专项 [tests/test_sync_cross_instance.py](../../tests/test_sync_cross_instance.py) 以两个独立 `SyncPurser`（各自事件循环线程）和两个 `spawn` OS 进程实连 SQLite/MySQL + Redis 7.2.4，覆盖：全局容量与无超卖、跨实例租约可见、`force_revoke`、陈旧归还 no-op、启动对账保留活跃租约、定向获取轮询唤醒、通用等待者轮询唤醒、硬崩溃后 TTL 回收与重启对账、双进程 12 轮竞争。两个共享后端组合均为 7 项全通过、无 xfail；通用等待者的最坏唤醒延迟由 100 ms 轮询间隔决定，不是推送。异步内核的同 loop 双实例用例（`test_edge_cases` / `test_chaos_storm`）现已直连真实 Redis，但仍是同 loop 双实例，只能佐证真实网络协议层行为，不能当作多进程结论；多进程结论以本专项与静态分片专项为准。该验收**不代表**跨实例事件、幂等去重、维护接管、配额/报表作用域等全局能力已实现。
+跨实例专项 [tests/test_sync_cross_instance.py](../../tests/test_sync_cross_instance.py) 以两个独立 `SyncPurser`（各自事件循环线程）和两个 `spawn` OS 进程实连 SQLite/MySQL + Redis 7.2.4，覆盖：全局容量与无超卖、跨实例租约可见、`force_revoke`、陈旧归还 no-op、启动对账保留活跃租约、定向获取轮询唤醒、通用等待者轮询唤醒、硬崩溃后 TTL 回收与重启对账、双进程 12 轮竞争。两个共享后端组合均为 7 项全通过、无 xfail；通用等待者的最坏唤醒延迟由 100 ms 轮询间隔决定，不是推送。异步内核的同 loop 双实例用例（`test_edge_cases` / `test_chaos_storm`）现已直连真实 Redis，但仍是同 loop 双实例，只能佐证真实网络协议层行为，不能当作多进程结论；多进程结论以本专项与静态分片专项为准。该验收**不代表**跨实例事件、维护接管、配额/报表作用域等全局能力已实现；幂等获取虽已有同 loop 双实例回归，但仍需多进程专项验收。
 
 即使业务不需要全局事件、等待或去重，也仍需先解决容量、取消、过期、撤销等基础问题；不能以“只用简单 acquire/release”为由跳过正确性验收。
 
@@ -170,7 +169,7 @@
 
 ### 1.5.2 本地 IPC 调度：同机多进程与进程池
 
-HTTP 只用于 UI/远程管理，不应成为同机 worker 的数据面。同机多进程的落地方案是 [purser/local](../../purser/local/scheduler.py)：`LocalScheduler` 启动一个独立调度进程，进程内持有唯一的 `SyncPurser`；worker 进程通过标准库 `multiprocessing.connection`（Windows 命名管道 / POSIX Unix domain socket）接入，消息为长度前缀 JSON（协议 v1），并带 32 字节随机 `authkey`。调度进程内不启动 HTTP 服务。
+HTTP 只用于 UI/远程管理，不应成为同机 worker 的数据面。同机多进程的落地方案是 [purser/local](../../purser/local/scheduler.py)：`LocalScheduler` 启动一个独立调度进程，进程内持有唯一的 `SyncPurser`；worker 进程通过标准库 `multiprocessing.connection`（Windows 命名管道 / POSIX Unix domain socket）接入，消息为带 32 字节随机 `authkey` 的长度前缀 JSON，单条消息上限 32 MiB。调度进程内不启动 HTTP 服务。
 
 | worker 接入方式 | 用法 |
 | --- | --- |
@@ -183,7 +182,7 @@ HTTP 只用于 UI/远程管理，不应成为同机 worker 的数据面。同机
 
 - 获取、容量、等待、续租、释放全部在调度进程内完成；数据面不按后端分支，已实测 memory/memory、SQLite + Redis、MySQL + Redis 三种组合，另三种组合未单独验证。
 - 幂等获取：同一 `idempotency_key` 返回同一 token 并置 `replayed=True`；进行中的同 key 请求合流，不重复占槽。
-- 幂等释放：token 墓碑（600 s）+ 服务端“token 已不存在即成功”的语义，与进程内 `release` 契约一致；`renew` 对失效 token 抛 `LeaseLostError`。
+- 幂等释放：token 墓碑（600 s）+ 服务端“token 已不存在即成功”的语义，与进程内 `release` 契约一致；`renew` 对失效 token 抛 `LeaseLost`。
 - 断连回收：租约按连接登记所有权；worker 进程崩溃或连接关闭后，调度进程立即归还其租约，不等待 TTL，也不会被调度进程心跳永久续租。
 - 错误映射：服务端的结构化错误码在客户端重建为对应的 `PurserError` 子类（`PoolExhausted`、`PoolNotFound`、`LeaseConflict` 等）；调度进程不可达或不响应分别抛 `SchedulerUnavailable` / `SchedulerTimeout`。
 - 连接是线程本地、进程本地的：客户端对象可以跨线程使用；`fork` 后通过 PID 检测惰性重连，连接对象从不跨进程 pickle。
@@ -247,12 +246,12 @@ HTTP 只用于 UI/远程管理，不应成为同机 worker 的数据面。同机
 
 | 存储 | 协调 | 分片内可行性 | 当前完整性 | 关键条件 |
 | --- | --- | --- | --- | --- |
-| memory | memory | 可设计 | 分片内继承单实例；双进程独立分片实测通过 | 每分片独立资源；重启需重建（实测新进程为空池） |
-| memory | Redis | 可设计 | 分片内继承单实例；独立池名双进程实测通过 | 租约命名空间按池名隔离；同名池第二进程启动即被拒绝（§1.5.3），不再进入可见/撤销阶段 |
-| SQLite | memory | 可设计；优先考虑 | 分片内继承单实例；独立文件双进程实测通过 | 同一分片新旧实例不能重叠运行；底层重复占槽缺陷仍有 xfail 复现（用豁免开关），生产路径由 §1.5.3 拒绝 |
-| SQLite | Redis | 可设计 | 分片内继承单实例；独立文件 + 独立池名双进程实测通过 | 独立存储不等于独立协调：同名池在重叠运行期间由 §1.5.4 反向标记拒绝（豁免开关下仍可复现启动对账污染）；幂等仍整库共享（V20） |
-| MySQL | memory | 可设计 | 分片内继承单实例；同库不同池名双进程实测通过 | 逻辑分片依赖池名隔离；同库同名池重叠启动由 §1.5.3 拒绝；仍共享 MySQL 实例与容量 |
-| MySQL | Redis | 可设计 | 分片内继承单实例；同库不同池名 + Redis 双进程实测通过 | 存储、租约、幂等、审计及控制面分别定义隔离范围 |
+| memory | memory | 支持（受约束） | 分片内继承单实例；双进程独立分片实测通过 | 每分片独立资源；重启需重建（实测新进程为空池） |
+| memory | Redis | 支持（受约束） | 分片内继承单实例；独立池名双进程实测通过 | 租约命名空间按池名隔离；同名池第二进程启动即被拒绝（§1.5.3），不再进入可见/撤销阶段 |
+| SQLite | memory | 支持（受约束）；优先考虑 | 分片内继承单实例；独立文件双进程实测通过 | 同一分片新旧实例不能重叠运行；底层重复占槽缺陷仍有 xfail 复现（用豁免开关），生产路径由 §1.5.3 拒绝 |
+| SQLite | Redis | 支持（受约束） | 分片内继承单实例；独立文件 + 独立池名双进程实测通过 | 独立存储不等于独立协调：同名池在重叠运行期间由 §1.5.4 反向标记拒绝（豁免开关下仍可复现启动对账污染）；幂等仍整库共享（V20） |
+| MySQL | memory | 支持（受约束） | 分片内继承单实例；同库不同池名双进程实测通过 | 逻辑分片依赖池名隔离；同库同名池重叠启动由 §1.5.3 拒绝；仍共享 MySQL 实例与容量 |
+| MySQL | Redis | 支持（受约束） | 分片内继承单实例；同库不同池名 + Redis 双进程实测通过 | 存储、租约、幂等、审计及控制面分别定义隔离范围 |
 
 静态分片专项 [tests/test_sync_static_shards.py](../../tests/test_sync_static_shards.py) 以两个 `spawn` OS 进程、每进程一个 `SyncPurser` 和独立分片实连服务：memory/memory、SQLite/memory、SQLite/Redis、MySQL/memory、MySQL/Redis 五形态均验证同一资源 id（`r0`、`r1`）在两个分片同时各持 1 槽、跨分片资源与租约不可见、释放后归零；SQLite/MySQL 分片重启后资源仍在且占用为 0，memory 分片重启后为空。MySQL 形态为同库不同池名的逻辑分片，SQLite 形态为独立文件。
 
@@ -313,9 +312,9 @@ used_slots == sum(slots of authoritative live leases)
 
 已创建的 Task、Future、正在使用的异步连接和被绑定的同步原语具有 loop 亲和性。后台心跳、事件分发与维护任务必须由所属 loop 管理：[租约心跳](../../purser/core/lease.py#L38)、[事件分发](../../purser/core/events.py#L123)。
 
-本轮 Python 3.11.9 实测：主线程没有 running loop 时构造 `Purser` 和未启动的池可以成功；随后在另一线程统一启动、关闭也能成功。故不能写成“只要主线程构造就必报错”。但把**已启动**实例交给另一 loop，或在没有 running loop 的线程为运行中实例建池，会遇到任务创建或跨 loop 关闭错误。
+当前 Python 3.11.9 实测：主线程没有 running loop 时构造 `Purser` 和未启动的池可以成功；随后在另一线程统一启动、关闭也能成功。故不能写成“只要主线程构造就必报错”。但把**已启动**实例交给另一 loop，或在没有 running loop 的线程为运行中实例建池，会遇到任务创建或跨 loop 关闭错误。
 
-不同 Python 版本的锁、信号量绑定时机可能不同；本轮只对部分受支持版本做了实机验证。统一在所属 loop 线程内构造、使用和关闭仍是合理的门面约束，它降低兼容风险，而不是依靠一个不成立的绝对报错论证。
+不同 Python 版本的锁、信号量绑定时机可能不同；当前只对部分受支持版本做了实机验证。统一在所属 loop 线程内构造、使用和关闭仍是合理的门面约束，它降低兼容风险，而不是依靠一个不成立的绝对报错论证。
 
 ### 2.4 生命周期及实例内状态
 
@@ -369,9 +368,9 @@ SyncPurser / SyncPool
 
 ### 3.3 Lease 不能简单整体 deepcopy
 
-`Lease` 是可变对象，包含 `used`、`outcome`、`expires_at`、`heartbeat_at`、`slots` 等字段：[定义](../../purser/core/resource.py#L183)。获取提交已经启动心跳，**原草案不是缺少心跳**；问题是调用方副本与心跳使用的原对象失联。
+`Lease` 是可变对象，包含 `used`、`outcome`、`expires_at`、`heartbeat_at`、`slots` 等字段：[定义](../../purser/core/resource.py#L183)。获取提交已经启动心跳；整体复制会切断调用方副本与心跳使用的权威对象之间的联系。
 
-实测原草案，`lease_ttl=0.15`、`heartbeat_interval=0.03`、`use_limit=1`，调用方设置 `lease.used=1` 后等待：
+对整体复制方式使用 `lease_ttl=0.15`、`heartbeat_interval=0.03`、`use_limit=1`，调用方设置 `lease.used=1` 后等待：
 
 ```text
 copy_expired=True, core_expired=False
@@ -410,9 +409,9 @@ copy_used=1, core_used=0
 | 关闭期限耗尽 | 检查线程实际是否退出；不能把 `join(timeout)` 返回当作已关闭 |
 | loop 线程内调用同步门面 | 在修改关闭状态、创建待提交协程等副作用之前拒绝，避免自等待和半关闭 |
 
-当前 `_ensure_started()` 只等待尚未结束的 `_start_task`，无法据此保证已失败任务会被重新抛出；`_started` 和 `_running` 又先于成功完成被置真：[池生命周期](../../purser/facade.py#L383)、[Purser 生命周期](../../purser/facade.py#L3424)。实测失败任务已经带有 `ValueError` 时，原草案仍能成功返回包装对象。
+当前 `_ensure_started()` 只等待尚未结束的 `_start_task`，无法据此保证已失败任务会被重新抛出；`_started` 和 `_running` 又先于成功完成被置真：[池生命周期](../../purser/facade.py#L383)、[Purser 生命周期](../../purser/facade.py#L3424)。失败任务已经带有 `ValueError` 时，仅等待未结束任务的门面实现仍能成功返回包装对象。
 
-原草案还有启动失败未调用内核 close、loop 内误调 close 先污染标志、executor 未结束时 close 返回但线程仍存活等问题。另一方面，当前池关闭会主动令普通 waiter 收到 `PoolExhausted`：[关闭](../../purser/facade.py#L424)。所以也不能反向夸大为“所有在途调用遇到 close 都必然永久阻塞”。
+启动与关闭路径还必须覆盖内核 close 清理、loop 内误调 close 的标志保护，以及 executor 未结束时线程退出确认。当前池关闭会主动令普通 waiter 收到 `PoolExhausted`：[关闭](../../purser/facade.py#L424)；不能据此推断所有在途调用遇到 close 都会永久阻塞。
 
 正常关闭应先在仍运行的 loop 上排空 / 取消业务任务并关闭资源，再完成异步生成器和 executor 清理、停止并关闭 loop，调用线程最终确认线程退出。具体超时预算、强制退出不可实现的边界及异常映射应写入 API 契约。仅把外层超时换成 `asyncio.wait_for` 不能修复内核的双回滚或遗留占用。
 
@@ -444,7 +443,7 @@ copy_used=1, core_used=0
 
 **事件：** 当前 `EventBus` 接受普通同步 listener，也会等待返回的协程；同步 listener 直接在 dispatch 所属 loop 执行，阻塞函数会卡住该 loop：[实现](../../purser/core/events.py#L149)。门面可把同步回调移到 executor，但应定义顺序、超时、丢弃策略、取消、取消订阅与重入规则。当前实现把回调交给固定大小 executor，事件快照在 loop 内构造，沿用总线的监听器超时与失败降级；`SyncSubscription.close()` 可重复调用，回调线程内的 `close()` 会在产生副作用前被拒绝。
 
-“loop await executor，executor 再调用门面”**不必然死锁**：await 会让出 loop，本轮 `listener → executor → SyncPool.stats()` 正常完成。真正危险的是 loop 线程直接调用阻塞门面，或形成闭合依赖环，例如回调等待某操作，而该操作又必须等待当前回调返回。实现可保守禁止某些回调重入，但要区分产品约束与普遍机制。
+“loop await executor，executor 再调用门面”**不必然死锁**：await 会让出 loop，当前 `listener → executor → SyncPool.stats()` 正常完成。真正危险的是 loop 线程直接调用阻塞门面，或形成闭合依赖环，例如回调等待某操作，而该操作又必须等待当前回调返回。实现可保守禁止某些回调重入，但要区分产品约束与普遍机制。
 
 **插件：** 不仅 `generate`、`validate`、`on_request_check`，还包括 `on_release`、`on_state_changed`、`on_error` 等钩子。异步钩子留在所属 loop；阻塞 I/O 应显式经 executor / `to_thread` 处理，不得在工作线程直接触碰 loop 内部状态。同步插件适配器是额外 API 设计，不是全量转发自然得到的能力。
 
@@ -461,7 +460,7 @@ copy_used=1, core_used=0
 | 另写同步内核 | 独立维护状态机和后端行为 | 不推荐；无必要扩大正确性验证面 |
 | 同类增加 `_sync` 方法 | 显式平行方法入口 | 可行，但本项目更适合用独立门面类型表达 loop 所有权 |
 
-本轮核对 synchronicity 主分支声明 Python >= 3.10，purser 现已将下限提升到 >= 3.10：[项目要求](../../pyproject.toml#L10)。若考虑引入，仍需按实际选择的发布版本重新核对，不能用库名推断兼容性。Python 3.10 起可直接使用 `asyncio.to_thread` 与 `loop.shutdown_default_executor`；能力检测跳过某 API 不等于清理已经完成。
+当前核对 synchronicity 主分支声明 Python >= 3.10，purser 现已将下限提升到 >= 3.10：[项目要求](../../pyproject.toml#L10)。若考虑引入，仍需按实际选择的发布版本重新核对，不能用库名推断兼容性。Python 3.10 起可直接使用 `asyncio.to_thread` 与 `loop.shutdown_default_executor`；能力检测跳过某 API 不等于清理已经完成。
 
 核对来源：[synchronicity](https://github.com/modal-labs/synchronicity)、[Playwright 同步上下文](https://github.com/microsoft/playwright-python/blob/main/playwright/sync_api/_context_manager.py)、[universalasync](https://github.com/bitcart/universalasync)、[unasync](https://github.com/python-trio/unasync)。这些对比用于说明机制，不作为 purser 正确性的证明。
 
@@ -493,9 +492,9 @@ copy_used=1, core_used=0
 - 同文件在主线程创建 SQLite 连接、子线程采样使用，并吞掉采样异常：[采样器](../../tests/test_multiprocess_stress.py#L98)。实测有效采样 0 次，`ProgrammingError` 被吞 96 次。
 - [多实例 chaos 用例](../../tests/test_chaos_storm.py#L194) 同样未启动实例；实测 56 次获取尝试、0 次成功，均被允许异常集合吞掉。
 - [真实 Redis 压测采样器](../../tests/test_redis_real.py#L400) 存在同类跨线程连接使用问题；它已经有 `sum(ok) > 0`，但未发生有效采样时 `max_seen <= 2` 不能证明峰值。
-- 原多进程测试**已有**最终 `used_slots == 0` 断言；该断言在零成功时也能通过，问题不是单纯缺少收尾断言。
+- 多进程测试**已有**最终 `used_slots == 0` 断言；该断言在零成功时也能通过，问题不是单纯缺少收尾断言。
 
-整改要求：正确启动；在采样线程内创建并关闭连接；显式记录成功次数、有效样本数和异常；不吞 `NotStarted` 等契约违例；同时使用确定性交错测试和真实服务测试。真实 Redis fixture 会清空其测试 DB，必须只连接明确专用环境。本轮没有执行该真实服务测试。
+整改要求：正确启动；在采样线程内创建并关闭连接；显式记录成功次数、有效样本数和异常；不吞 `NotStarted` 等契约违例；同时使用确定性交错测试和真实服务测试。真实 Redis fixture 会清空其测试 DB，必须只连接明确专用环境。当前没有执行该真实服务测试。
 
 #### P0-2：memory 协调看不到别的实例，启动对账会误清占用
 
@@ -517,7 +516,7 @@ copy_used=1, core_used=0
 
 通用候选过滤使用实例内 `_consumer_holds`；`mutex_group` 与亲和性也没有全局协调。定向路径会读取协调层，但采用“查询已有 → 再提交”，没有原子条件授予：[consumer 查询](../../purser/facade.py#L1465)。
 
-本轮区分了两类结果：
+当前区分了两类结果：
 
 - 顺序场景：另一实例的租约已经可见，Redis 定向获取能返回已有 token；通用获取仍可能新建。
 - 并发场景：暂停第一个获取于注册前，第二个同 consumer 请求通过查询并提交，最终 `distinct=true, used=2, live=2`。两个协程处于同一实例时也能复现。
@@ -577,15 +576,13 @@ used=2, live=3, max_slots=2
 | `force_revoke` | [facade.py:2504](../../purser/facade.py#L2504) | 读到旧租约后暂停，旧租约已释放且新租约已获取；恢复后忽略 unregister 返回空仍减槽，得到 `used=0, live=1` |
 | `update_resource` | [facade.py:2568](../../purser/facade.py#L2568) | 先检查空闲并生成含旧 concurrency 的 patch，再按新读版本 CAS；中间获取可被旧 patch 覆盖 |
 | 心跳失联处理 | [facade.py:2020](../../purser/facade.py#L2020)、[lease.py:48](../../purser/core/lease.py#L48) | 处理失联时 unregister 取消当前心跳任务自身，后续异步归还可被取消；实测占用仍为 1、租约及跟踪均已移除 |
-| `release` 与 `force_revoke` 竞争 | 真实 Redis 专项 [test_fault_tolerance.py:102](../../tests/test_fault_tolerance.py#L102)，原 40 次中 1 次失败（V26） | **已修复**：Redis 删除改为 [Lua 原子删除](../../purser/backends/coordination.py#L45)，`force_revoke` 只在删除成功时减槽，`release` 仅在存储仍计数该槽位时恢复 token；真实 Redis 15 轮内核回归、60 轮同步竞争均无幽灵租约 |
+| `release` 与 `force_revoke` 竞争 | 真实 Redis 专项 [test_fault_tolerance.py:102](../../tests/test_fault_tolerance.py#L102) | Redis 删除使用 [Lua 原子删除](../../purser/backends/coordination.py#L45)，`force_revoke` 只在删除成功时减槽，`release` 仅在存储仍计数该槽位时恢复 token；真实 Redis 15 轮内核回归、60 轮同步竞争均无幽灵租约 |
 
 因此“release 只依赖 token，任意复制 Lease 都安全”不准确；也不能以存储支持 CAS 为由推断管理操作和撤销安全。应使用权威记录驱动占用变化，条件删除成功者才取得归还权；管理 patch 需要与前置状态检查处于同一并发控制条件，失联清理不得在完成前取消自身。
 
-#### P0-9：取消等待者会取消共享建池启动任务（已修复）
+#### P0-9：取消等待者不能取消共享建池启动任务
 
-运行中的 `Purser.create_pool()` 把 `pool.start()` 包成共享 Task；原 `_ensure_started` 直接 `await` 该 Task：[建池](../../purser/facade.py#L3009)、[启动检查](../../purser/facade.py#L407)。Python 会将被等待 Task 的取消传播到上游，因此取消任意一个等待中的 `acquire` 会连带取消共享启动任务，其他等待者收到 `CancelledError`，对账中断。
-
-真实 Redis 的 `test_waiter_cancel_stress_no_invalid_state_and_no_leak[memory-redis]` 原稳定 5/5 失败，fakeredis 3/3 通过（V25）：网络 I/O 扩大了启动窗口。修复为 `_ensure_started` 对共享 Task 使用 `asyncio.shield`，等待者只取消自身；真实 Redis 15 轮全部通过，全量套件不再出现该失败。
+运行中的 `Purser.create_pool()` 把 `pool.start()` 包成共享 Task；`_ensure_started` 使用 `asyncio.shield` 等待该 Task：[建池](../../purser/facade.py#L3009)、[启动检查](../../purser/facade.py#L407)。取消某个等待中的 `acquire` 只取消自身，不会传播到共享启动任务；真实 Redis 15 轮测试通过，网络 I/O 扩大启动窗口时其他等待者仍可继续。
 
 ### 5.2 可用性、控制面与运维缺口
 
@@ -661,9 +658,9 @@ sum(消耗同一共享上游额度的容量分配) <= 该共享额度
 
 - SQLite 后端必须显式提供 `sqlite_path`；省略路径的推荐简写不能实际建池。
 - MySQL 池若使用秘密字段，缺少稳定密钥时会被配置检查拒绝。这是现有保护，不是已连接 MySQL 后才发现的问题。
-- SQLite 路径存在时，Purser 会先调用 sidecar key 加载，再把结果传给 codec；codec 只有 key 为 `None` 才读环境变量：[构造](../../purser/facade.py#L2906)、[codec](../../purser/crypto.py#L40)。本轮设置 `PURSER_SECRET_KEY` 后，新 SQLite 路径仍未使用该环境密钥。当前部署应明确提供稳定 `secret_key` 或先修正优先级，不能仅建议“配置环境变量即可”。
+- SQLite 路径存在时，Purser 会先调用 sidecar key 加载，再把结果传给 codec；codec 只有 key 为 `None` 才读环境变量：[构造](../../purser/facade.py#L2906)、[codec](../../purser/crypto.py#L40)。当前设置 `PURSER_SECRET_KEY` 后，新 SQLite 路径仍未使用该环境密钥。当前部署应明确提供稳定 `secret_key` 或先修正优先级，不能仅建议“配置环境变量即可”。
 - [密钥首次创建](../../purser/crypto.py#L135) 采用读取失败后生成并直接写文件，存在多创建者竞争。临时文件加覆盖式 rename 只防半文件，不保证所有进程取得相同密钥；需要不覆盖创建 / 互斥和完整读取协议，或统一注入。
-- `RedisIdempotencyStore.aclose()` 已存在，但 `Purser.close()` 未调用；协调层 Redis close 当前也没有完整释放协议。应区分自建和外部注入客户端，避免泄漏，也不能随意关闭其他使用者共享的客户端：[幂等关闭](../../purser/idempotency.py#L85)、[协调关闭](../../purser/backends/coordination.py#L248)。
+- 幂等 Redis 生命周期已明确：`Purser.close()` 只关闭由 `redis_url` 自建的幂等客户端；外部注入的 `redis_client` 仍由调用方负责关闭。协调层 Redis 当前没有完整释放协议，也不能据此关闭其他使用者共享的客户端：[幂等关闭](../../purser/idempotency.py#L85)、[协调关闭](../../purser/backends/coordination.py#L248)。
 
 以上有数据可读性和资源生命周期影响，不能全部推迟到性能优化阶段。
 
@@ -673,7 +670,7 @@ sum(消耗同一共享上游额度的容量分配) <= 该共享额度
 
 主要验证环境为 Windows、Python 3.11.9、项目 `.venv`。存储与协调分三档：临时 SQLite 与 fakeredis 2.40.0 用于同 loop 屏障与故障注入；异步共享后端双实例用例在配置 `PURSER_TEST_REDIS_URL` 时直连真实 Redis，否则跳过；真实 MySQL 8.4.0（专用库 `purser_sync_acceptance`，root/空密码）与真实 Redis 7.2.4（专用 DB 15，测试前后 flush 该库）用于同步门面单实例验收、跨实例专项、静态分片专项、中心调度服务六组合验收、`test_mysql.py` 与真实 Redis 专项。真实服务仅在本机内网实测，未覆盖网络分区、跨机延迟或共享库的长时间多写者压力。
 
-| 证据类别 | 本轮范围 | 可支持的结论 |
+| 证据类别 | 当前范围 | 可支持的结论 |
 | --- | --- | --- |
 | 源码核对 | 同步门面、租约、SQLite/MySQL、Redis、审计、密钥、测试 | 当前操作顺序与已实现边界；不是全部服务实测 |
 | 同 loop 多实例屏障 | SQLite + memory / fakeredis | 确定性验证跨平面和多实例交错；不能冒充真实网络多进程性能结果 |
@@ -685,9 +682,9 @@ sum(消耗同一共享上游额度的容量分配) <= 该共享额度
 | 同步故障/压力 | [test_sync_fault_stress.py](../../tests/test_sync_fault_stress.py)：协调写/删除失败、存储归还失败、撤销竞争、8×40 争用、跨线程心跳 | 故障不泄槽、失败归还可重试、竞争无幽灵租约、心跳跨线程有效；fakeredis 与真实 Redis 均通过 |
 | 真实 Redis 专项 | `test_redis_real.py` + `test_redis_more_edges.py` 共 9 项 | 跨实例可见性、撤销/陈旧归还、TTL 自愈、失败回滚；仍是单机 Redis |
 | 性能基准 | [benchmarks/sync_facade_bench.py](../../benchmarks/sync_facade_bench.py)，6 组合 × 8 线程 × 200 次 | 本机单实例相对吞吐与尾延迟；不是生产容量或跨进程结论 |
-| 真进程探针 | 原多进程 worker、4 写者审计 | 对应进程路径及审计持久化现象 |
-| 同步门面探针 | 后台 loop、线程池、故障注入 | 桥接正常路径及历史草案缺陷；不代表完整契约或生产验收 |
-| 现有测试 | hardening 回归 72 passed；文中点名的 10 个专项文件当前共收集 138 项（参数化后，无真实服务时部分跳过）；当前全套 1042 passed / 40 skipped / 1 xfailed（真实 MySQL 8.4 + Redis 7.2.4；收集 1083 项，与基线自洽） | 两组可能重叠，不相加为总数；绿色测试不能推翻反例 |
+| 真进程探针 | 多进程 worker、4 写者审计 | 对应进程路径及审计持久化现象 |
+| 同步门面探针 | 后台 loop、线程池、故障注入 | 桥接正常路径及已知缺陷；不代表完整契约或生产验收 |
+| 现有测试 | hardening 回归 72 passed；文中点名的 10 个专项文件当前共收集 138 项（参数化后，无真实服务时部分跳过）；当前全套 1042 passed / 40 skipped / 1 xfailed（真实 MySQL 8.4 + Redis 7.2.4；收集 1083 项） | 两组可能重叠，不相加为总数；绿色测试不能推翻反例 |
 | 尚未实测 | 其他操作系统及完整 Python 支持矩阵；共享后端的推送通知、幂等去重、维护接管与报表作用域；审计写阻塞与目标环境容量 | 后续验收必需项，不标成已通过 |
 
 ### 7.2 关键探针摘要
@@ -698,9 +695,9 @@ sum(消耗同一共享上游额度的容量分配) <= 该共享额度
 | --- | --- | --- |
 | V01 | SQLite 两连接、20 次并发占用、容量 2 | `successes=2, used=2`；单次存储原语有效 |
 | V02 | memory 协调，A 持有后 B 启动 | 占用由 1 变 0；最终 1 槽 2 租约 |
-| V03 | Redis 通用 waiter 已入队后另一实例释放 | **已修复**：同步门面等待者按 100 ms 轮询共享存储，自检到释放后自行分配；两个共享后端组合均通过，唤醒耗时断言 < 1.2 s。仍无推送通道，异步内核不适用 |
+| V03 | Redis 通用 waiter 已入队后另一实例释放 | 同步门面等待者按 100 ms 轮询共享存储，自检到释放后自行分配；两个共享后端组合均通过，唤醒耗时断言 < 1.2 s。仍无推送通道，异步内核不适用 |
 | V04 | 同 consumer 定向获取，暂停首个注册 | 两个不同 token；单实例两个协程亦可复现 |
-| V05 | 存储占用后暂停注册，让另一实例对账 | 原实现及模拟 scan-version CAS 均出现 2 槽 3 租约 |
+| V05 | 存储占用后暂停注册，让另一实例对账 | 当前实现及模拟 scan-version CAS 均出现 2 槽 3 租约 |
 | V06 | 协调删除后暂停存储归还，同时对账 | `used=0, live=1` |
 | V07 | 注册等待中取消第二次获取 | 双回滚；正常持有者仍活跃但计数为 0 |
 | V08 | 占用后的状态通知中取消 | `used=1, live=0, tracked=0` |
@@ -708,7 +705,7 @@ sum(消耗同一共享上游额度的容量分配) <= 该共享额度
 | V10 | 长短租约混用、续租与删除交错 | 长租约记录提前消失；已删除字段复活且索引不一致 |
 | V11 | stale revoke / 修改 Lease.slots 后归还 / 旧资源 patch | 均可导致其他有效持有者占用被扣除或覆盖 |
 | V12 | 心跳失联清理，阻塞后续存储归还 | 自取消导致 `used=1, live=0, tracked=0` |
-| V13 | 原门面 6 线程 × 40 次正常获取归还 | 240 次成功；仅证明正常桥接路径 |
+| V13 | 同步门面 6 线程 × 40 次正常获取归还 | 240 次成功；仅证明正常桥接路径 |
 | V14 | 复制 Lease 后修改 used、等待多个心跳 | 调用副本已过期而内核仍续租，used 未同步 |
 | V15 | 调用线程 deepcopy 时 loop 修改同一 dict | `RuntimeError: dictionary changed size during iteration` |
 | V16 | 获取已提交，返回值含不可 deepcopy 的锁 | 调用方失败，内核仍维持一份占用及心跳 |
@@ -719,20 +716,20 @@ sum(消耗同一共享上游额度的容量分配) <= 该共享额度
 | V21 | SQLite 设置环境密钥、新建路径 | 实际使用 sidecar key，未采用环境密钥 |
 | V22 | 每分片 3 资源、每资源 2 槽、2 分片 | 总容量 12，不能把两份池配置值相加当总容量 |
 | V23 | 同步门面基础套件：生命周期、租约回写、批量、迭代、事件、多线程、关闭竞争、交付失败补偿 | 17 项通过；覆盖正常与门面生命周期路径，不代替内核故障注入 |
-| V24 | 同步单实例验收矩阵：6 存储/协调组合 × 公开方法面、CRUD、租约、迭代、事件、备份恢复、重启、6 线程争用、超时、关闭、管理操作 | 49 项通过；六个组合均连真实服务（MySQL 8.4.0、Redis 7.2.4）；既有异步 MySQL 5 项、真实 Redis 专项 9 项通过；当时全量 963 passed / 37 skipped（加入跨实例专项后为 975 / 37 / 2 xfailed）；不覆盖其他内核 P0 与生产容量 |
-| V25 | 真实 Redis 上取消获取等待者，同时有多个等待者在建池启动期间 | **已修复**：`_ensure_started` 使用 `asyncio.shield` 保护共享启动任务；真实 Redis 15 轮全部通过，全量套件不再出现该失败 |
-| V26 | 真实 Redis 上 `force_revoke` 与 `release` 并发 | **已修复**：Redis `unregister_lease` 改为 Lua 原子删除；`force_revoke` 删除失败即放弃减槽；`release` 仅在存储仍计数槽位时恢复 token。真实 Redis 15 轮内核回归、60 轮同步竞争无幽灵租约 |
+| V24 | 同步单实例验收矩阵：6 存储/协调组合 × 公开方法面、CRUD、租约、迭代、事件、备份恢复、重启、6 线程争用、超时、关闭、管理操作 | 49 项通过；六个组合均连真实服务（MySQL 8.4.0、Redis 7.2.4）；异步 MySQL 5 项、真实 Redis 专项 9 项通过；不覆盖其他内核 P0 与生产容量 |
+| V25 | 真实 Redis 上取消获取等待者，同时有多个等待者在建池启动期间 | `_ensure_started` 使用 `asyncio.shield` 保护共享启动任务；真实 Redis 15 轮全部通过 |
+| V26 | 真实 Redis 上 `force_revoke` 与 `release` 并发 | Redis `unregister_lease` 使用 Lua 原子删除；`force_revoke` 删除失败即放弃减槽；`release` 仅在存储仍计数槽位时恢复 token。真实 Redis 15 轮内核回归、60 轮同步竞争无幽灵租约 |
 | V27 | 同步门面故障注入与长时压力：协调写失败、协调删除失败、存储归还失败、60 轮撤销/归还竞争、8 线程 × 40 次、1.5 秒跨线程心跳 | 6/6 通过；fakeredis 与真实 Redis 各 5 轮一致；失败不泄槽、token 可重试归还、无幽灵租约、无超卖。协调写失败当前可能表现为 `PoolExhausted`，错误映射仍需改进 |
 | V28 | 同步门面性能基准：8 线程 × 200 次获取/归还，4 资源 × 4 槽，真实 MySQL/Redis | memory/memory 3003 ops/s；memory/redis 967 ops/s；sqlite/memory 213 ops/s；sqlite/redis 195 ops/s；mysql/memory 59 ops/s；mysql/redis 62 ops/s；详见 §7.4 |
-| V29 | 跨实例并发归还：两个实例各自释放同一资源的有效租约（MySQL） | **已修复**：MySQL `transition_release` 版本 CAS 失败原直接返回 `ok=False`，合法归还会被误报 `LeaseConflict`；现带抖动重试 10 次。SQLite 同步对齐为 10 次带抖动（V32）。双实例 × 6 线程 × 15 轮重复通过，修复前可稳定复现 |
-| V30 | 同步门面跨实例验收：容量/可见性/撤销/陈旧归还/启动对账/定向等待/通用等待轮询/硬崩溃 TTL 回收/双进程 12 轮竞争 | SQLite+Redis 与 MySQL+Redis 各 7 项全通过、无 xfail；V03 由 100 ms 轮询修复；Redis DB 15 测试前后为空，专项池通过 `delete_pool(force=True)` 清理 |
+| V29 | 跨实例并发归还：两个实例各自释放同一资源的有效租约（MySQL） | MySQL `transition_release` 版本 CAS 失败时带抖动重试 10 次；SQLite 同步使用相同重试预算（V32）。双实例 × 6 线程 × 15 轮重复通过 |
+| V30 | 同步门面跨实例验收：容量/可见性/撤销/陈旧归还/启动对账/定向等待/通用等待轮询/硬崩溃 TTL 回收/双进程 12 轮竞争 | SQLite+Redis 与 MySQL+Redis 各 7 项全通过、无 xfail；通用等待者使用 100 ms 轮询；Redis DB 15 测试前后为空，专项池通过 `delete_pool(force=True)` 清理 |
 | V31 | 同步门面静态分片验收：五形态 × 双 OS 进程，每进程独立分片、同一资源 id 并发持锁 | 五形态均通过分片内单槽容量、跨分片资源/租约不可见、释放归零；SQLite/MySQL 重启保留资源且占用 0，memory 重启为空；同一 SQLite 分片重叠实例重复占槽 xfail（V02/P0-2）；私有分片共用 Redis 池名会被启动对账污染（反例断言）；MySQL `static-*` 行与 Redis DB 15 清理后为空 |
-| V32 | 全量套件下 SQLite 跨实例并发归还 | 原 3 次、无抖动重试在 6 线程 × 15 轮满负载下偶发 `LeaseConflict`；对齐 MySQL 为 10 次带抖动后，专项 5/5 与全量 983 passed 复测通过 |
+| V32 | 全量套件下 SQLite 跨实例并发归还 | 6 线程 × 15 轮满负载下使用 10 次带抖动重试，专项 5/5 通过 |
 | V33 | 中心调度服务六组合验收：真实 uvicorn 子进程分别以 memory/memory、memory/redis、sqlite/memory、sqlite/redis、mysql/memory、mysql/redis 启动，客户端只发 HTTP | 六组合各 1 项全部通过（6 passed，11.84 s）：`/service` 报告所选组合，建池/导入、`Idempotency-Key` 获取与重放同 token、容量满返回 409、第二客户端等待被释放唤醒、事件历史可查、释放后占用归零。结论仅限单副本；多副本回到 §1.5 的共享语义，且 API 可用不等于生产就绪 |
 
 ### 7.3 两个自包含的确定性复现
 
-下面脚本可从项目根目录用项目 Python 运行；依赖项目及开发环境中的 fakeredis，只使用自动清理的临时目录和 FakeRedis，不访问真实服务。它故意断言**当前错误现象**以复现 V02、V05；将来修复源码后，断言应改成目标不变量，不能保留这些错误行为作为产品契约。
+下面脚本可从项目根目录用项目 Python 运行；依赖项目及开发环境中的 fakeredis，只使用自动清理的临时目录和 FakeRedis，不访问真实服务。它故意断言**当前错误现象**以复现 V02、V05；这些错误行为不是产品契约，修复后应把断言改成目标不变量。
 
 使用私有方法替换只为制造稳定屏障，不是公开 API 示例。每个用例设外层超时，结束时取消未完成任务并关闭测试实例与客户端。
 
@@ -872,7 +869,7 @@ memory reconcile: used=1, live=2, max=1
 redis reconcile: used=2, live=3, max=2
 ```
 
-其他故障注入可按 7.2 和第五章给出的暂停位置转为独立回归：用事件屏障确认到达交错点，不依赖固定 sleep 猜测时序；每个测试同时核验权威租约、存储占用、本地跟踪、心跳任务及清理结果。临时探针和其本机路径不是长期测试资产，进入修复阶段后应将这些场景收录为正式测试。
+其他故障注入可按 7.2 和第五章给出的暂停位置转为独立回归：用事件屏障确认到达交错点，不依赖固定 sleep 猜测时序；每个测试同时核验权威租约、存储占用、本地跟踪、心跳任务及清理结果。临时探针和其本机路径不是长期测试资产，这些场景应收录为正式测试。
 
 ### 7.4 同步门面性能基准
 
@@ -897,27 +894,25 @@ python benchmarks/sync_facade_bench.py --threads 8 --ops 200
 
 结论边界：内存组合反映桥接与调度开销上限；SQLite 受本机磁盘与串行写锁影响；MySQL 组合受内网往返和数据库事务影响，约 60 ops/s，不能外推为生产容量。该基准没有覆盖跨进程、故障恢复期、长稳内存增长或审计写阻塞；这些仍需按目标环境单独压测。
 
-## 八、实施顺序与验收门禁
+## 八、运行边界与验收门禁
 
-### 8.1 建议路线
+### 8.1 各部署形态的验收范围
 
-本轮移除固定行数和人日承诺：全量门面涉及 51 个方法外的公开对象与实时租约契约，共享后端还涉及故障协议，不能用转发函数数量估算整体可靠性工程。先完成契约和失败路径拆分，再按可验收工作包估时。
+同步门面涉及公开方法、实时租约、数据所有权与关闭生命周期；共享后端还涉及故障协议。验收必须同时覆盖正常路径、确定性交错和故障注入，不能用转发函数数量或单次成功调用推断可靠性。
 
-| 阶段 | 工作范围 | 出口条件 |
+| 验收域 | 工作范围 | 出口条件 |
 | --- | --- | --- |
-| Phase 0：可信测试 | 修复未启动 worker、零成功通过、无效采样；加入确定性交错与故障注入 | 测试确实发放租约、确实采样；已知反例可稳定复现，错误不被吞掉 |
-| Phase 1：基础正确性 | 取消与补偿、权威归还、同实例并发去重、Redis 原子性/TTL、对账一致性、管理竞争；启动/关闭与稳定密钥 | 该阶段适用的不变量与 P0 目标行为测试通过；全局等待、去重等语义另按 Phase 3 验收 |
-| Phase 2：同步完整适配（单实例六组合验收通过） | 第三章的输入输出、SyncLease、交付补偿、51 方法和公开对象、事件、迭代、生命周期 | 单实例矩阵、故障注入、长时压力与性能基准已完成（MySQL 8.4 + Redis 7.2.4 实连）；跨实例核心租约语义已验证；其余内核 P0、跨实例通知/去重/维护接管与目标环境容量尚待补齐 |
-| Phase 3：共享调度与控制面 | 跨实例通知和重扫、跨实例去重/互斥协议、崩溃回收、维护接管、任务/配置/事件/报表作用域 | 明确承诺的全局语义通过真多进程及真服务测试 |
-| Phase 4：性能与运行验收 | 审计吞吐和视图、锁等待、容量、长时间运行、故障恢复、可观测性 | 满足目标负载和恢复时间；各部署组合有独立结果和限制说明 |
+| 测试有效性 | worker 实际启动、实际获取与采样；确定性交错与故障注入 | 成功次数、错误分类和退出状态均有断言，已知反例可稳定复现 |
+| 基础正确性 | 取消与补偿、权威归还、同实例并发去重、Redis 原子性/TTL、对账一致性、管理竞争、启动/关闭与稳定密钥 | 对应不变量与 P0 目标行为测试通过；共享后端另按全局语义验收 |
+| 同步完整适配 | 输入输出、`SyncLease`、交付补偿、公开方法和对象、事件、迭代、生命周期 | 单实例矩阵、故障注入、长时压力与性能基准具备独立结果；已知 P0 与跨实例限制明确标注 |
+| 共享调度与控制面 | 跨实例通知和重扫、跨实例去重/互斥协议、崩溃回收、维护接管、任务/配置/事件/报表作用域 | 已承诺的全局语义通过真多进程及真服务测试，未承诺能力不标为通过 |
+| 性能与运行 | 审计吞吐和视图、锁等待、容量、长时间运行、故障恢复、可观测性 | 满足目标负载和恢复时间；各部署组合有独立结果和限制说明 |
 
-阶段表示依赖顺序，不要求机械串行：同步契约可以提前设计，审计视图与密钥问题也可并行修复。但不能先发布“完整同步等价”再补交付失败和生命周期；也不能在基础租约协议未成立时把后台 GC 当成生产可靠性补丁。
+独立后端只承担其承诺的调度功能，但仍必须通过适用的正确性、同步和运行验收。共享后端不能因核心租约语义通过就标为全功能，必须按最终承诺清单验收。
 
-独立后端无需承担未承诺的全局调度功能，但仍必须通过其适用的 Phase 0、1、2 和运行验收。共享后端不能因若干阶段完成就自动标成全功能，必须按最终承诺清单验收。
+中心调度服务（E）只承诺单副本六组合。服务级 TLS、鉴权轮换、限流、客户端断线重试与对账、服务重启恢复和故障切换需独立验收；多副本必须按共享后端语义另行验证，不能用 HTTP API 可用代替运行就绪。
 
-若采用中心调度服务（E）作为交付形态，单副本六组合的可用性验收已完成（§1.5.1）；仍需新增服务级工作包：TLS/鉴权轮换/限流、客户端断线重试与对账、服务重启恢复、故障切换演练以及跨副本语义（若要多副本）。这些属于 Phase 4 与运维验收，不能用“HTTP API 已可用”代替。
-
-若交付形态是同机多进程/进程池，优先采用本地 IPC 调度（§1.5.2），不需要 HTTP 服务；消息大小已有 32 MiB 上限（[protocol.py](../../purser/local/protocol.py)），但仍需补齐调度进程重启后的 worker 重连/重新建池、调度进程单点故障演练、慢消费者与背压保护，以及跨主机部署方案。IPC 只消除“把 HTTP 当作进程间数据面”的问题，不替代内核 P0 修复或共享后端多副本语义。
+同机多进程/进程池使用本地 IPC 调度（§1.5.2），不需要 HTTP 服务。消息上限为 32 MiB（[protocol.py](../../purser/local/protocol.py)）；调度进程重启后的 worker 重连/重新建池、单点故障、慢消费者与背压保护仍需专项验证。IPC 不替代内核正确性或共享后端多副本语义。
 
 ### 8.2 验收清单
 

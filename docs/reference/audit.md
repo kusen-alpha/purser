@@ -63,9 +63,12 @@ print(ps.audit.verify())   # False 表示链被修改
 REST：
 
 ```bash
-curl "http://127.0.0.1:8000/audit?limit=200&action=ban&pool=proxies"
-curl "http://127.0.0.1:8000/audit?before_seq=500&limit=200"
-curl "http://127.0.0.1:8000/audit/verify"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+  "http://127.0.0.1:8000/audit?limit=200&action=ban&pool=proxies"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+  "http://127.0.0.1:8000/audit?before_seq=500&limit=200"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+  http://127.0.0.1:8000/audit/verify
 ```
 
 `GET /audit` 参数：`after_seq`（严格更新）、`before_seq`（严格更旧，向前翻页）、`limit`（1–1000）、`tail`、`pool`、`action`、`rid`、`operator`。返回：

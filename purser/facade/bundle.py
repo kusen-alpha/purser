@@ -62,13 +62,17 @@ class BundleService:
         return req
 
     def _register_bundle(
-        self, req: BundleRequest, acquired: list[tuple[str, Lease]]
+        self,
+        req: BundleRequest,
+        acquired: list[tuple[str, Lease]],
+        _marker_owner: str | None,
     ) -> BundleLease:
         bundle_id = req.bundle_id or f"bundle-{uuid.uuid4().hex[:12]}"
         bundle = BundleLease(
             bundle_id=bundle_id,
             consumer=req.consumer,
             members={name: lease for name, lease in acquired},
+            _marker_owner=_marker_owner,
         )
         self.ps._bundles[bundle_id] = bundle
         return bundle
@@ -198,10 +202,46 @@ class BundleService:
             waiter.event.set()
             return
 
-    async def _fairness_gate(self, req: BundleRequest, store: BundleStore) -> None:
+    async def _settle_admission(
+        self,
+        task: asyncio.Task[Any],
+        store: BundleStore,
+        bundle_id: str,
+        owner: str,
+        *,
+        fairness: bool,
+    ) -> Any:
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            result = (await asyncio.gather(task, return_exceptions=True))[0]
+            admitted = (
+                result is None if fairness else isinstance(result, str)
+            )
+            if admitted:
+                try:
+                    await asyncio.shield(
+                        store.release(bundle_id, owner=owner)
+                    )
+                except Exception:
+                    logger.exception(
+                        "failed to release cancelled bundle marker %s",
+                        bundle_id,
+                    )
+            raise
+
+    async def _fairness_gate(
+        self,
+        req: BundleRequest,
+        store: BundleStore,
+        owner: str,
+    ) -> None:
         fairness = self.ps.bundle_fairness
         if fairness is None:
             return
+        existing = await store.get(req.bundle_id or "")
+        if existing is not None and existing.active(_now()):
+            raise ConfigError(f"bundle id {req.bundle_id!r} is already in use")
         loop = asyncio.get_running_loop()
         deadline = (
             loop.time() + fairness.timeout if fairness.timeout is not None else None
@@ -220,7 +260,34 @@ class BundleService:
                     req, total, by_consumer, by_pool, idle
                 )
                 if reason is None:
-                    return
+                    admission_task = asyncio.create_task(
+                        store.try_admit(
+                            req.bundle_id or "",
+                            req.consumer,
+                            tuple(sorted(slot.pool for slot in req.slots)),
+                            self.ps.fairness_ttl,
+                            owner=owner,
+                            max_total=fairness.max_total,
+                            max_per_consumer=fairness.max_per_consumer,
+                            pool_limits={
+                                pool: max(0, count - fairness.per_pool_headroom)
+                                for pool, count in idle.items()
+                            },
+                        )
+                    )
+                    reason = await self._settle_admission(
+                        admission_task,
+                        store,
+                        req.bundle_id or "",
+                        owner,
+                        fairness=True,
+                    )
+                    if reason is None:
+                        return
+                    if reason == "duplicate":
+                        raise ConfigError(
+                            f"bundle id {req.bundle_id!r} is already in use"
+                        )
                 if not fairness.wait:
                     raise BundleQuotaExceeded(
                         f"bundle fairness limit: {reason}"
@@ -333,11 +400,30 @@ class BundleService:
             if self.ps.bundle_fairness is not None
             else self.ps.reservation_ttl
         )
+        admitted = False
+        _marker_owner = uuid.uuid4().hex
         try:
             if self.ps.bundle_fairness is not None and store is not None:
-                await self._fairness_gate(req, store)
-            if store is not None:
-                await store.admit(bundle_id, req.consumer, pools, marker_ttl)
+                await self._fairness_gate(req, store, _marker_owner)
+                admitted = True
+            elif store is not None:
+                admission_task = asyncio.create_task(
+                    store.admit(
+                        bundle_id,
+                        req.consumer,
+                        pools,
+                        marker_ttl,
+                        owner=_marker_owner,
+                    )
+                )
+                await self._settle_admission(
+                    admission_task,
+                    store,
+                    bundle_id,
+                    _marker_owner,
+                    fairness=False,
+                )
+                admitted = True
             last_error: Exception | None = None
             for attempt in range(req.max_retries + 1):
                 slots = await self._order_bundle_slots(
@@ -346,7 +432,11 @@ class BundleService:
                 acquired: list[tuple[str, Lease]] = []
                 try:
                     if store is not None:
-                        await store.begin_members(bundle_id, self.ps.reservation_ttl)
+                        await store.begin_members(
+                            bundle_id,
+                            self.ps.reservation_ttl,
+                            owner=_marker_owner,
+                        )
                     for slot in slots:
                         pool = self.ps.get_pool(slot.pool)
                         areq = (
@@ -399,10 +489,13 @@ class BundleService:
                                     rid=lease.rid,
                                     token=lease.token,
                                 ),
+                                owner=_marker_owner,
                             )
                     if store is not None:
-                        await store.confirm(bundle_id, marker_ttl)
-                    return self._register_bundle(req, acquired)
+                        await store.confirm(
+                            bundle_id, marker_ttl, owner=_marker_owner
+                        )
+                    return self._register_bundle(req, acquired, _marker_owner)
                 except asyncio.CancelledError:
                     await self._release_bundle_members(acquired)
                     raise
@@ -411,8 +504,10 @@ class BundleService:
                     last_error = exc
                     if req.mode == "best_effort" and acquired:
                         if store is not None:
-                            await store.confirm(bundle_id, marker_ttl)
-                        return self._register_bundle(req, acquired)
+                            await store.confirm(
+                                bundle_id, marker_ttl, owner=_marker_owner
+                            )
+                        return self._register_bundle(req, acquired, _marker_owner)
                     transient = isinstance(
                         exc, (PoolEmpty, PoolExhausted, ResourceBusy)
                     )
@@ -429,8 +524,14 @@ class BundleService:
                 f"bundle {req.bundle_id or '-'} could not be completed: {last_error}"
             ) from last_error
         except BaseException:
-            if store is not None:
-                await store.release(bundle_id)
+            if admitted and store is not None:
+                try:
+                    await store.release(bundle_id, owner=_marker_owner)
+                except ConfigError:
+                    logger.warning(
+                        "bundle marker generation changed during cleanup: %s",
+                        bundle_id,
+                    )
             if self.ps.bundle_fairness is not None:
                 self._fairness_release_notify()
             raise
@@ -457,9 +558,30 @@ class BundleService:
             )
         self.ps._bundles.pop(bundle.bundle_id, None)
         if self.ps._bundle_store is not None:
-            await self.ps._bundle_store.release(bundle.bundle_id)
+            try:
+                await self.ps._bundle_store.release(
+                    bundle.bundle_id, owner=bundle._marker_owner
+                )
+            except ConfigError:
+                logger.warning(
+                    "bundle marker generation changed before release: %s",
+                    bundle.bundle_id,
+                )
             if self.ps.bundle_fairness is not None:
                 self._fairness_release_notify()
+
+    async def _refresh_bundle_marker(
+        self,
+        store: BundleStore,
+        bundle_id: str,
+        owner: str | None,
+        ttl: float,
+    ) -> bool:
+        try:
+            await store.refresh(bundle_id, ttl, owner=owner)
+        except ConfigError:
+            return False
+        return True
 
     async def gc(self) -> dict[str, int]:
         """Keep live bundle markers fresh, then sweep expired reservations."""
@@ -476,8 +598,10 @@ class BundleService:
         # Bundles this process still holds must never drop out of the active
         # set, otherwise fairness under-counts long-held combinations.
         for bundle in list(self.ps._bundles.values()):
-            await store.refresh(bundle.bundle_id, ttl)
-            revived += 1
+            if await self._refresh_bundle_marker(
+                store, bundle.bundle_id, bundle._marker_owner, ttl
+            ):
+                revived += 1
         revoked = 0
         pruned = 0
         for res in await store.expired(_now()):
@@ -489,9 +613,11 @@ class BundleService:
                 and res.members
                 and await self._bundle_members_alive(res)
             ):
-                await store.refresh(res.bundle_id, ttl)
-                revived += 1
-                continue
+                if await self._refresh_bundle_marker(
+                    store, res.bundle_id, res.owner or None, ttl
+                ):
+                    revived += 1
+                    continue
             if res.status == "assembling":
                 for member in res.members.values():
                     pool = self.ps._pools.get(member.pool)
@@ -508,7 +634,10 @@ class BundleService:
                     except Exception as exc:
                         logger.warning("bundle lease force-revoke failed: %s", exc)
                         continue
-            await store.release(res.bundle_id)
+            try:
+                await store.release(res.bundle_id, owner=res.owner or None)
+            except ConfigError:
+                continue
             pruned += 1
         if self.ps.bundle_fairness is not None:
             self._fairness_release_notify()

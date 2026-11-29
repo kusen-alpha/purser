@@ -550,7 +550,7 @@
       <div id="reportBody" style="max-height:460px;overflow:auto"></div>
     </div>
     <div class="dialog-f">
-      <span class="muted" style="margin-right:auto">数据来自内存用量账本（有界，重启清空）</span>
+      <span class="muted" id="reportSource" style="margin-right:auto">数据来自内存用量账本（有界，重启清空）</span>
       <button onclick="closeModal('reportModal')">关闭</button>
     </div>
   </div>
@@ -679,8 +679,11 @@ async function api(path, opts={}){
   if(!res.ok){
     let data = {};
     try{ data = await res.json(); }catch(e){}
-    const err = new Error(data.detail || res.statusText || ("HTTP " + res.status));
+    const err = new Error(
+      typeof data.detail === "string" ? data.detail : (res.statusText || ("HTTP " + res.status))
+    );
     err.status = res.status;
+    err.detail = data.detail;
     throw err;
   }
   if(res.status === 204) return null;
@@ -942,7 +945,12 @@ async function loadReport(){
         `异常 ${esc(abnormal)} · 平均健康 ${p.avg_health === null || p.avg_health === undefined ? "-" : esc(p.avg_health)}</td></tr>`;
     }).join("");
     document.getElementById("reportMeta").textContent =
-      `最新 ${win.newest ? esc(fmtTime(win.newest)) : "-"} · 保留 ${esc(win.retained || 0)}/${esc(win.capacity || 0)}`;
+      `最新 ${win.newest ? esc(fmtTime(win.newest)) : "-"} · 保留 ${esc(win.retained || 0)}` +
+      (win.capacity === null || win.capacity === undefined ? "" : `/${esc(win.capacity)}`) +
+      ` · 水位 ${d.watermark === null || d.watermark === undefined ? "-" : esc(fmtDate(d.watermark))}`;
+    document.getElementById("reportSource").textContent = d.source === "database"
+      ? `数据来自数据库用量事实 / 活跃 holdings${d.pending_facts ? ` · 待聚合 ${esc(d.pending_facts)}` : ""}`
+      : "数据来自内存用量账本（有界，重启清空）";
     body.innerHTML =
       `<table class="kvtable"><tbody>` +
       `<tr><td class="k">释放次数</td><td>${esc(t.releases || 0)}</td></tr>` +
@@ -963,7 +971,7 @@ async function loadReport(){
 
 let currentJobId = null;
 let jobTimer = null;
-const JOB_STATUS = {running:"运行中", cancelling:"取消中", cancelled:"已取消", completed:"已完成"};
+const JOB_STATUS = {queued:"排队中", running:"运行中", cancelling:"取消中", cancelled:"已取消", completed:"已完成", failed:"已失败"};
 async function openValidateJob(jobId){
   currentJobId = jobId;
   document.getElementById("jobMeta").textContent = jobId;
@@ -995,7 +1003,7 @@ async function loadValidateJob(){
       `<tr><td class="k">创建 / 更新</td><td>${esc(fmtTime(job.created_at))} / ${esc(fmtTime(job.updated_at))}</td></tr>` +
       `</tbody></table>` +
       (errors ? `<div class="block-h" style="margin-top:8px">最近错误</div>${errors}` : "");
-    const canCancel = job.status === "running" || job.status === "cancelling";
+    const canCancel = ["queued", "running", "cancelling"].includes(job.status);
     document.getElementById("jobCancelBtn").style.display = canCancel ? "" : "none";
   }catch(e){
     document.getElementById("jobBody").innerHTML = `<div class="muted">${esc(e.message)}</div>`;
@@ -2577,6 +2585,14 @@ async function saveEdit(){
   }catch(e){ flash(e.message); }
 }
 
+function resetAfterEventGap(name, detail){
+  stopEventStream();
+  clearEvents();
+  evCursor = Number(detail && detail.resume_from !== undefined ? detail.resume_from : 0);
+  flash("事件游标已断档（410），已从数据库保留窗口重新回放", "err");
+  document.getElementById("evState").textContent = "断档后重新回放…";
+  startEventPolling(name);
+}
 function connectEvents(name){
   stopEventStream();
   const status = document.getElementById("evState");
@@ -2602,6 +2618,10 @@ function connectEvents(name){
       scheduleReload();
     }catch(e){}
   };
+  es.addEventListener("cursor_gap", (m) => {
+    if(ev !== es) return;
+    try{ resetAfterEventGap(name, JSON.parse(m.data)); }catch(e){}
+  });
   es.onerror = () => {
     if(ev !== es) return;
     es.close();
@@ -2617,7 +2637,7 @@ function stopEventStream(){
 }
 function startEventPolling(name){
   if(evPollTimer) clearInterval(evPollTimer);
-  evPollTimer = setInterval(() => { pollEvents(name); }, 1500);
+  evPollTimer = setInterval(() => { pollEvents(name); }, 500);
   pollEvents(name);
 }
 let evLoading = false;
@@ -2646,7 +2666,11 @@ async function pollEvents(name, force){
     if(currentPool === name) status.textContent = evPaused ? "已暂停" : "轮询";
   }catch(e){
     const status = document.getElementById("evState");
-    if(currentPool === name) status.textContent = "轮询失败：" + e.message;
+    if(e.status === 410){
+      resetAfterEventGap(name, e.detail);
+    }else if(currentPool === name){
+      status.textContent = "轮询失败：" + e.message;
+    }
   }finally{
     evLoading = false;
   }
@@ -2693,8 +2717,9 @@ function addEvent(item){
   div.title = JSON.stringify(item.data || {});
   div.innerHTML =
     `<i class="dot" style="width:7px;height:7px;border-radius:50%;background:${color};display:inline-block;flex:0 0 auto"></i>` +
-    `<b>${esc(type)}</b><span>${esc(item.rid || "")}</span>` +
-    `<span class="t">${esc(fmtTime(item.ts))}</span>`;
+    `<b>${esc(type)}</b><span>#${esc(item.seq || "-")} ${esc(item.event_id || "")}</span>` +
+    `<span>${esc(item.rid || "")}</span>` +
+    `<span class="t">${esc(fmtTime(item.created_at !== undefined ? item.created_at : item.ts))}</span>`;
   list.prepend(div);
   while(list.children.length > 200) list.lastElementChild.remove();
 }

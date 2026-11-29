@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import random
 from abc import ABC, abstractmethod
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -17,6 +18,22 @@ from purser.errors import ConfigError
 
 def _clamp01(value: float) -> float:
     return max(0.0, min(1.0, value))
+
+
+def normalized_affinity_scores(
+    history: Mapping[str, float], candidates: Iterable[Resource]
+) -> dict[str, float]:
+    """Normalize shared or local affinity history for allocator scoring.
+
+    Normalization uses the whole history, not just this candidate batch, so a
+    batch sampled from a large pool does not inflate its relative affinities.
+    Scores are ranking hints only; callers must still perform durable admission.
+    """
+
+    if not history:
+        return {}
+    max_score = max(history.values()) or 1.0
+    return {resource.id: history.get(resource.id, 0.0) / max_score for resource in candidates}
 
 
 @dataclass(slots=True)
@@ -262,5 +279,6 @@ __all__ = [
     "StaticPriorityAllocator",
     "allocator_names",
     "make_allocator",
+    "normalized_affinity_scores",
     "register_allocator",
 ]

@@ -24,6 +24,7 @@ class StateOps:
         patch: ResourcePatch,
         *,
         expect_state: ResourceState | None = None,
+        expect_unused: bool = False,
         attempts: int = 3,
         reason: str = "op",
     ) -> bool:
@@ -39,6 +40,7 @@ class StateOps:
                 rid,
                 resource.version,
                 expect_state=expect_state or resource.state,
+                expect_unused=expect_unused,
                 patch=patch,
             )
             if ok:
@@ -76,10 +78,16 @@ class StateOps:
         patch: ResourcePatch,
         *,
         expect_state: ResourceState | None = None,
+        expect_unused: bool = False,
         attempts: int = 3,
     ) -> bool:
         return await self.apply_state(
-            rid, patch, expect_state=expect_state, attempts=attempts, reason="op"
+            rid,
+            patch,
+            expect_state=expect_state,
+            expect_unused=expect_unused,
+            attempts=attempts,
+            reason="op",
         )
 
     def record_site_failure(

@@ -8,7 +8,7 @@ of the pool.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -35,7 +35,7 @@ def coordination_degraded(ctx: PoolContext, action: str, error: Exception) -> bo
         error,
     )
     ctx.purser.metrics.inc(f"pool.{ctx.name}.fail_open_total")
-    ctx.purser.bus.publish(
+    ctx.bus.publish(
         "coordination_degraded", ctx.name, data={"action": action}
     )
     return True
@@ -54,6 +54,7 @@ class PoolContext:
 
     name: str
     purser: Any
+    bus: Any
     adapter: Any
     cfg: Any
     storage: Any
@@ -65,10 +66,7 @@ class PoolContext:
     allocator: Any
     profile: str | None
     guard_error: Callable[[str, Exception], None]
-
-    @property
-    def bus(self) -> Any:
-        return self.purser.bus
+    ensure_acquire_allowed: Callable[[], Awaitable[None]] | None = None
 
     @property
     def audit(self) -> Any:

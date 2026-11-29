@@ -192,7 +192,7 @@ print((await ps.report_usage(group_by="consumer"))["totals"])
 purser status
 purser ls proxies --state quarantined
 purser events proxies
-curl "http://127.0.0.1:8000/reports/usage?group_by=consumer"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" "http://127.0.0.1:8000/reports/usage?group_by=consumer"
 ```
 
 ## 6. aiohttp 写法

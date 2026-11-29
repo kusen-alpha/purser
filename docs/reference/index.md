@@ -21,7 +21,7 @@
 | [内置资源适配器](resource-adapters.md) | `ProxyAdapter` / `AccountAdapter` 的字段、并发与验活 |
 | [LocalScheduler](local-scheduler.md) | 同机多进程调度的 API、协议与环境变量 |
 | [错误处理](errors.md) | 异常清单与 REST 状态码 |
-| [错误码](error-codes.md) | 26 个错误码的类、可重试性与 REST 映射 |
+| [错误码](error-codes.md) | 33 个错误码的类、可重试性与 REST 映射 |
 | [状态机](state-machine.md) | 12 个状态、事件与转移表 |
 | [事件目录](events.md) | 事件信封、订阅方式、全部事件与载荷 |
 | [指标目录](metrics.md) | `/metrics` 与 `/metrics/snapshot`、内置计数器、告警思路 |

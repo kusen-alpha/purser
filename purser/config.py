@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import enum
+import hashlib
+import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from purser.allocator_registry import (
     ALLOCATOR_NAMES as _ALLOCATORS,
@@ -94,7 +97,7 @@ class Weights:
 # shape of a live pool.  They may be supplied at create time, but a PATCH may
 # only repeat the current value (stats() round-trips include them).
 IMMUTABLE_POOL_FIELDS: frozenset[str] = frozenset(
-    {"storage", "coordination", "secret_fields", "event_queue_size", "schema_version"}
+    {"storage", "coordination", "secret_fields", "event_queue_size"}
 )
 
 # Named starting points for the common deployment shapes.  A profile is only a
@@ -208,7 +211,6 @@ class PoolConfig:
     import_validate: ImportValidate = ImportValidate.AUTO
     secret_fields: tuple[str, ...] = ()
     timezone: str = "Asia/Shanghai"
-    schema_version: int = 1
 
     affinity_weight: float = 0.0
     preemptible: bool = False
@@ -231,6 +233,12 @@ class PoolConfig:
     def __post_init__(self) -> None:
         if not self.kind:
             raise ConfigError("pool kind must not be empty")
+        if not isinstance(self.timezone, str) or not self.timezone:
+            raise ConfigError("timezone must be a non-empty IANA name")
+        try:
+            ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ConfigError(f"unknown IANA timezone {self.timezone!r}") from exc
         self.storage = _coerce_kind(StorageKind, self.storage, "storage")
         self.coordination = _coerce_kind(
             CoordinationKind, self.coordination, "coordination"
@@ -352,8 +360,6 @@ class PoolConfig:
             not math.isfinite(self.expired_retention) or self.expired_retention < 0
         ):
             raise ConfigError("expired_retention must be a finite number >= 0")
-        if self.schema_version != 1:
-            raise ConfigError(f"unsupported schema_version {self.schema_version!r}")
         if not isinstance(self.preempt_threshold, int) or isinstance(
             self.preempt_threshold, bool
         ):
@@ -456,6 +462,61 @@ class PoolConfig:
             f: getattr(self.weights, f) for f in Weights.__dataclass_fields__
         }
         return data
+
+
+def serialize_pool_config(config: PoolConfig) -> str:
+    """Return the canonical, JSON-safe snapshot stored in a config version.
+
+    Hashing is deliberately separate from :meth:`PoolConfig.to_dict`: tuples
+    become JSON arrays, mappings retain deterministic key order, and values
+    such as NaN or arbitrary objects are rejected instead of being stringified.
+    """
+
+    if not isinstance(config, PoolConfig):
+        raise ConfigError("config must be a PoolConfig")
+    try:
+        return json.dumps(
+            config.to_dict(),
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"pool config is not JSON serializable: {exc}") from exc
+
+
+def pool_config_hash(config: PoolConfig) -> str:
+    """SHA-256 of the canonical config snapshot (including ``kind``)."""
+
+    return hashlib.sha256(serialize_pool_config(config).encode("utf-8")).hexdigest()
+
+
+def deserialize_pool_config(
+    config_json: str, *, expected_hash: str | None = None
+) -> PoolConfig:
+    """Load and validate one immutable config snapshot.
+
+    A persisted hash is mandatory for control-plane reads; callers loading an
+    untrusted registry may omit it, but control versions may not.
+    """
+
+    if not isinstance(config_json, str):
+        raise ConfigError("config_json must be a string")
+    try:
+        raw = json.loads(config_json)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid config JSON: {exc}") from exc
+    if not isinstance(raw, Mapping):
+        raise ConfigError("config JSON must contain an object")
+    kind = raw.get("kind")
+    if not isinstance(kind, str) or not kind:
+        raise ConfigError("config JSON requires a non-empty kind")
+    config = PoolConfig.from_dict(raw)
+    actual = pool_config_hash(config)
+    if expected_hash is not None and actual != expected_hash:
+        raise ConfigError("config hash does not match the stored snapshot")
+    return config
 
 
 def _kind_for(value: Any) -> str:

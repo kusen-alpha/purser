@@ -163,6 +163,8 @@ ps = Purser(
 
 开启后成员按 `(pool, rid)` 确定性全序获取（从结构上消除 ABBA 死锁），每获取一个成员写入书签，全部到位 `confirm`；编排进程崩溃时 `bundle_gc` 按书签过期间隔回收 `assembling` 残留，已提交且成员租约仍存活的组合会被保活，不会误撤销。
 
+每次 reservation 准入都会绑定一个获取代际 owner。marker 过期后即使复用同一 `bundle_id`，旧请求的成员写入、确认、保活和释放也不能修改或删除新代际；远程 admission 已提交时取消获取，会清理该请求自己的 marker。
+
 ## 跨池公平配额（高级，默认关闭）
 
 限制“一次最多几套”“每个任务组最多几套”，并给稀缺池留空位：
@@ -181,7 +183,7 @@ ps = Purser(
 )
 ```
 
-准入在**获取任何成员之前**执行；超额抛 `BundleQuotaExceeded` 或排队。`BundleRequest(priority=...)` 决定实例内先唤醒谁。账号多、代理少时，`per_pool_headroom` 保证纯代理请求始终有资源可用，组合不会把稀缺池堵死。
+准入在**获取任何成员之前**执行；公平配额检查与 marker 占位在 Memory 锁、Redis Lua 中原子完成，避免并发请求同时通过检查而超配。超额抛 `BundleQuotaExceeded` 或排队。`BundleRequest(priority=...)` 决定实例内先唤醒谁。账号多、代理少时，`per_pool_headroom` 保证纯代理请求始终有资源可用，组合不会把稀缺池堵死。
 
 ## REST 调用
 
@@ -189,6 +191,7 @@ ps = Purser(
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools/accounts/leases \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H 'X-Operator: ops' \
   -d '{
     "consumer": "worker-1",

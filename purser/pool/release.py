@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from purser.backends.base import ResourcePatch
 from purser.core.resource import (
@@ -17,8 +17,10 @@ from purser.errors import (
     BackendUnavailable,
     ConfigError,
     LeaseConflict,
+    LeaseExpired,
     LeaseLimitReached,
     LeaseLost,
+    LeaseRevoked,
 )
 from purser.facade._helpers import _now, coerce_usage_outcome
 from purser.pool.context import coordination_degraded
@@ -49,12 +51,18 @@ class ReleaseService:
         return self.leases._degraded_tokens
 
     async def serve_waiters(self, limit: int = 64) -> int:
+        # Queued allocations bypass ResourcePool.acquire(), so enforce the
+        # same DB-head/adapter admission gate before every serving batch.
+        if self.ctx.ensure_acquire_allowed is not None:
+            await self.ctx.ensure_acquire_allowed()
         return await self.leases.serve_waiters(limit)
 
     def _degraded(self, action: str, error: Exception) -> bool:
         return coordination_degraded(self.ctx, action, error)
 
     async def renew(self, lease: Lease, used: int | None = None) -> bool:
+        if self.ctx.leases.is_revoked(lease.token):
+            raise LeaseRevoked(f"lease {lease.token} was revoked")
         if used is not None:
             if used < 0:
                 raise ConfigError("used must be >= 0")
@@ -72,6 +80,16 @@ class ReleaseService:
                     f"lease {lease.token} reached max_lease_duration="
                     f"{self.ctx.cfg.max_lease_duration}"
                 )
+        if lease.expired():
+            raise LeaseExpired(f"lease {lease.token} expired at {lease.expires_at}")
+        if await self.leases.control_enabled():
+            if not await self.leases.control.renew(lease, used):
+                raise LeaseLost(f"lease {lease.token} could not be renewed")
+            try:
+                await self.ctx.adapter.on_renew(lease.resource, lease)
+            except Exception as exc:
+                self.ctx.guard_error("on_renew", exc)
+            return True
         expires_at = _now() + self.ctx.cfg.lease_ttl
         if self.ctx.cfg.max_lease_duration is not None:
             expires_at = min(expires_at, lease.started_at + self.ctx.cfg.max_lease_duration)
@@ -107,9 +125,13 @@ class ReleaseService:
             raise ConfigError("used must be >= 0")
         if latency_ms is not None and latency_ms < 0:
             raise ConfigError("latency_ms must be >= 0")
-        outcome = coerce_usage_outcome(outcome)
+        outcome = cast(UsageOutcome, coerce_usage_outcome(outcome))
         if lease.token in self._stateless_leases:
             return await self._release_stateless(
+                lease, outcome, used, latency_ms=latency_ms
+            )
+        if await self.leases.control_enabled():
+            return await self._release_control(
                 lease, outcome, used, latency_ms=latency_ms
             )
         before = await self.ctx.storage.get(self.ctx.name, lease.rid)
@@ -119,18 +141,48 @@ class ReleaseService:
                 await self.ctx.adapter.before_release(before, lease)
             except Exception as exc:
                 self.ctx.guard_error("before_release", exc)
-        if lease.token in self._degraded_tokens:
-            self._degraded_tokens.discard(lease.token)
-            removed: Lease | None = lease
-        else:
-            try:
-                removed = await self.ctx.coordination.unregister_lease(
-                    self.ctx.name, lease.token
-                )
-            except BackendUnavailable as exc:
-                if not self._degraded("unregister_lease", exc):
+        # A waiter must not observe the gap between coordination removal and
+        # the durable slot return, otherwise a lower-priority waiter can take
+        # the slot while the higher-priority head is still being served.
+        async with self.leases._serve_lock:
+            if lease.token in self._degraded_tokens:
+                self._degraded_tokens.discard(lease.token)
+                removed: Lease | None = lease
+            else:
+                try:
+                    removed = await self.ctx.coordination.unregister_lease(
+                        self.ctx.name, lease.token
+                    )
+                except BackendUnavailable as exc:
+                    if not self._degraded("unregister_lease", exc):
+                        raise
+                    removed = lease
+            if removed is not None:
+                try:
+                    result = await self.ctx.storage.transition_release(
+                        self.ctx.name, lease.rid, lease.slots
+                    )
+                except BaseException:
+                    # The token is already gone from coordination.  Put it back when
+                    # storage still counts our slots, otherwise the retry path would
+                    # see no token and leave the slot orphaned until reconcile.
+                    try:
+                        await self._restore_release_claim(lease, removed)
+                    except BaseException:
+                        logger.exception(
+                            "failed to restore lease %s after storage release error",
+                            lease.token,
+                        )
                     raise
-                removed = lease
+                if not result.ok:
+                    # Put the token back only if the resource still counts our slots.
+                    # If used_slots already dropped to zero, a concurrent revoke or
+                    # reconcile returned them; re-registering would leave a ghost lease
+                    # in ``active()`` that the storage plane no longer backs.
+                    await self._restore_release_claim(lease, removed)
+                    raise LeaseConflict(
+                        f"token {lease.token} could not return {lease.rid} slots"
+                    )
         if removed is None:
             # A revoke, expiry, concurrent retry or coordination wipe already
             # removed our token.  Never decrement storage here: the busy slot
@@ -146,31 +198,6 @@ class ReleaseService:
             self.ctx.purser.metrics.inc(f"pool.{self.ctx.name}.release_total")
             await self.serve_waiters()
             return True
-        try:
-            result = await self.ctx.storage.transition_release(
-                self.ctx.name, lease.rid, lease.slots
-            )
-        except BaseException:
-            # The token is already gone from coordination.  Put it back when
-            # storage still counts our slots, otherwise the retry path would
-            # see no token and leave the slot orphaned until reconcile.
-            try:
-                await self._restore_release_claim(lease, removed)
-            except BaseException:
-                logger.exception(
-                    "failed to restore lease %s after storage release error",
-                    lease.token,
-                )
-            raise
-        if not result.ok:
-            # Put the token back only if the resource still counts our slots.
-            # If used_slots already dropped to zero, a concurrent revoke or
-            # reconcile returned them; re-registering would leave a ghost lease
-            # in ``active()`` that the storage plane no longer backs.
-            await self._restore_release_claim(lease, removed)
-            raise LeaseConflict(
-                f"token {lease.token} could not return {lease.rid} slots"
-            )
         self.ctx.leases.unregister(lease.token)
         if lease.consumer:
             self.consumer_holds.get(lease.consumer, set()).discard(lease.rid)
@@ -180,7 +207,7 @@ class ReleaseService:
             )
         outcome = outcome or lease.outcome or UsageOutcome.OK
         lease.outcome = outcome
-        self.ctx.purser.bus.publish(
+        self.ctx.bus.publish(
             "lease_released",
             self.ctx.name,
             rid=lease.rid,
@@ -188,6 +215,66 @@ class ReleaseService:
                 "outcome": outcome.value,
                 "consumer": lease.consumer,
             },
+            trace_id=lease.trace_id,
+        )
+        await self.usage.apply_outcome(
+            lease.rid, outcome, used, lease, latency_ms=latency_ms
+        )
+        self.ctx.purser.usage.record(
+            ts=_now(),
+            pool=self.ctx.name,
+            kind=self.ctx.cfg.kind,
+            rid=lease.rid,
+            consumer=lease.consumer,
+            target=lease.target,
+            outcome=outcome.value,
+            used=used if used is not None else (lease.used or 1),
+            slots=lease.slots,
+        )
+        await self.serve_waiters()
+        self.ctx.purser.metrics.inc(f"pool.{self.ctx.name}.release_total")
+        return True
+
+    async def _release_control(
+        self,
+        lease: Lease,
+        outcome: UsageOutcome,
+        used: int | None,
+        *,
+        latency_ms: float | None,
+    ) -> bool:
+        outcome = outcome or lease.outcome or UsageOutcome.OK
+        before = await self.ctx.storage.get(self.ctx.name, lease.rid)
+        before_state = before.state if before is not None else None
+        if before is not None:
+            try:
+                await self.ctx.adapter.before_release(before, lease)
+            except Exception as exc:
+                self.ctx.guard_error("before_release", exc)
+        result = await self.leases.control.release_holding(
+            lease, outcome=outcome, used=used
+        )
+        self.ctx.leases.unregister(lease.token)
+        if lease.consumer:
+            self.consumer_holds.get(lease.consumer, set()).discard(lease.rid)
+        if result.get("already_terminal"):
+            await self.serve_waiters()
+            return True
+        resource = result.get("resource")
+        if (
+            before_state is not None
+            and isinstance(resource, Resource)
+            and before_state != resource.state
+        ):
+            await self.state.notify_state_changed(
+                lease.rid, before_state, resource.state, "release"
+            )
+        lease.outcome = outcome
+        self.ctx.bus.publish(
+            "lease_released",
+            self.ctx.name,
+            rid=lease.rid,
+            data={"outcome": outcome.value, "consumer": lease.consumer},
             trace_id=lease.trace_id,
         )
         await self.usage.apply_outcome(
@@ -227,7 +314,7 @@ class ReleaseService:
                 self.ctx.guard_error("before_release", exc)
         outcome = outcome or lease.outcome or UsageOutcome.OK
         lease.outcome = outcome
-        self.ctx.purser.bus.publish(
+        self.ctx.bus.publish(
             "lease_released",
             self.ctx.name,
             rid=lease.rid,
@@ -287,13 +374,21 @@ class ReleaseService:
 
         if not consumer:
             raise ConfigError("consumer must be non-empty")
-        outcome = coerce_usage_outcome(outcome) or UsageOutcome.OK
+        outcome = cast(UsageOutcome, coerce_usage_outcome(outcome)) or UsageOutcome.OK
         released: list[Lease] = []
-        for lease in await self.ctx.coordination.active(self.ctx.name):
-            if lease.consumer != consumer:
-                continue
-            await self.release(lease, outcome=outcome)
-            released.append(lease)
+        if await self.leases.control_enabled():
+            for holding in await self.leases.control.holdings():
+                if holding.get("consumer") != consumer:
+                    continue
+                lease = await self.leases.control.lease_for_holding(holding)
+                await self.release(lease, outcome=outcome)
+                released.append(lease)
+        else:
+            for lease in await self.ctx.coordination.active(self.ctx.name):
+                if lease.consumer != consumer:
+                    continue
+                await self.release(lease, outcome=outcome)
+                released.append(lease)
         if released:
             self.ctx.purser.audit.record(
                 operator=operator,
@@ -311,6 +406,29 @@ class ReleaseService:
     async def on_expired(self, lease: Lease) -> None:
         """Watchdog path: a lease passed its deadline while still held."""
 
+        if await self.leases.control_enabled():
+            holding = await self.leases.control.store.get_holding(
+                self.ctx.name, lease.token
+            )
+            if holding is not None and holding["status"] in {
+                "prepared", "active", "releasing"
+            }:
+                current = await self.leases.control.lease_for_holding(holding)
+                await self.leases.control.release_holding(
+                    current, status="expired", outcome=UsageOutcome.TIMEOUT
+                )
+            self.ctx.leases.unregister(lease.token)
+            if lease.consumer:
+                self.consumer_holds.get(lease.consumer, set()).discard(lease.rid)
+            self.ctx.bus.publish(
+                "lease_expired",
+                self.ctx.name,
+                rid=lease.rid,
+                data={"consumer": lease.consumer},
+                trace_id=lease.trace_id,
+            )
+            await self.serve_waiters()
+            return
         if lease.token in self._degraded_tokens:
             self._degraded_tokens.discard(lease.token)
             removed: Lease | None = lease
@@ -325,7 +443,7 @@ class ReleaseService:
             # The token was already gone (revoked elsewhere or Redis TTL fired).
             # Its slots may now belong to a fresh holder, so never decrement
             # storage here; reconcile on the next start() cleans up orphans.
-            self.ctx.purser.bus.publish(
+            self.ctx.bus.publish(
                 "lease_lost",
                 self.ctx.name,
                 rid=lease.rid,
@@ -339,7 +457,7 @@ class ReleaseService:
             self.ctx.name, lease.rid, lease.slots
         )
         if result.ok:
-            self.ctx.purser.bus.publish(
+            self.ctx.bus.publish(
                 "lease_expired",
                 self.ctx.name,
                 rid=lease.rid,
@@ -347,7 +465,7 @@ class ReleaseService:
                 trace_id=lease.trace_id,
             )
         else:
-            self.ctx.purser.bus.publish(
+            self.ctx.bus.publish(
                 "lease_lost",
                 self.ctx.name,
                 rid=lease.rid,
@@ -357,6 +475,30 @@ class ReleaseService:
         await self.serve_waiters()
 
     async def on_lost(self, lease: Lease) -> None:
+        if await self.leases.control_enabled():
+            holding = await self.leases.control.store.get_holding(
+                self.ctx.name, lease.token
+            )
+            if holding is not None and holding["status"] in {
+                "prepared", "active", "releasing"
+            }:
+                current = await self.leases.control.lease_for_holding(holding)
+                await self.leases.control.release_holding(
+                    current, status="revoked", outcome=UsageOutcome.PREEMPTED
+                )
+            self.ctx.leases.unregister(lease.token)
+            if lease.consumer:
+                self.consumer_holds.get(lease.consumer, set()).discard(lease.rid)
+            self.ctx.bus.publish(
+                "lease_lost",
+                self.ctx.name,
+                rid=lease.rid,
+                data={"reason": "heartbeat rejected"},
+                trace_id=lease.trace_id,
+            )
+            self.ctx.purser.metrics.inc(f"pool.{self.ctx.name}.lease_lost_total")
+            await self.serve_waiters()
+            return
         # The heartbeat gave up on this lease (e.g. use_limit reached or the
         # coordination token vanished).  Stop tracking it in the manager and
         # return the slots if we still own the token; a token that is already
@@ -376,7 +518,7 @@ class ReleaseService:
             await self.ctx.storage.transition_release(
                 self.ctx.name, lease.rid, lease.slots
             )
-        self.ctx.purser.bus.publish(
+        self.ctx.bus.publish(
             "lease_lost",
             self.ctx.name,
             rid=lease.rid,
@@ -417,4 +559,4 @@ class ReleaseService:
             meta_patch={**resource.meta, "expired_at": _now()},
         )
         await self.state.apply_state(resource.id, patch, expect_state=resource.state, reason="expired")
-        self.ctx.purser.bus.publish("expired", self.ctx.name, rid=resource.id)
+        self.ctx.bus.publish("expired", self.ctx.name, rid=resource.id)

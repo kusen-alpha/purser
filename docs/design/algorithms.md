@@ -17,14 +17,16 @@
 
 默认权重见 `Weights`：`health=1.0`、`age=0.15`、`load=0.30`、`preference=0.0`、`affinity=0.0`、`jitter=0.05`。
 
-失败路径：空池立即 `PoolEmpty`；有资源但忙则进公平队列，超时 `PoolExhausted`（消息携带各状态数量）。
+失败路径：空池立即 `PoolEmpty`；定向资源配额耗尽，或池内可分配资源全部为 `QUOTA_EXHAUSTED` 时立即 `QuotaExceeded`；其余有资源但暂时不可满足的情况进入公平队列，超时 `PoolExhausted`（消息携带各状态数量）。
 
 ## 2. 租约：token + 心跳 + 回收器
 
 - 每次获取生成唯一 `token`；归还必须 token 匹配（`LeaseConflict`）。
-- 心跳默认按 `lease_ttl/3` 续约；后端拒绝续约立即发布 `lease_lost`。
+- 心跳默认按 `lease_ttl/3` 续约；后端拒绝续约抛 `LeaseLost` 并发布 `lease_lost`。
 - reaper（租约回收器）回收过期租约；`max_lease_duration` 到达后拒续，心跳停跳后由 reaper 回收。
-- `force_revoke` 带 `operator` + `reason`，写审计并发事件。
+- `force_revoke` 带 `operator` + `reason`，写审计并发事件；本实例后续续约抛 `LeaseRevoked`。
+- 续约异常优先级固定为：本地撤销 `LeaseRevoked` → `use_limit` / `max_lease_duration` 限额 `LeaseLimitReached` → 普通过期 `LeaseExpired` → 协调端记录消失 `LeaseLost`。
+- 撤销判定依赖有界本地 token 墓碑；跨实例撤销或墓碑淘汰后，可能只能表现为 `LeaseLost`。
 - 迟到 release（token 已不在协调端）幂等，绝不触碰新持有者的槽位。
 
 不变量：**任何时刻资源已占槽位 ≤ `max_slots`，且 ≥ 0**。归还、强制撤销、过期回收都必须走同一条槽位回退路径。

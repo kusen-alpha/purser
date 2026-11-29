@@ -1,6 +1,6 @@
 # ResourcePool
 
-`ResourcePool` 由 [`Purser`](purser.md) 创建，承载资源主数据、槽位与租约。池配置字段见[配置](../configuration.md)；本页只描述方法契约。签名以嵌入式异步 `ResourcePool` 为准。
+`ResourcePool` 由 [`Purser`](purser.md) 创建，承载资源主数据、槽位与租约。`pool.bus` 是该池独立的事件队列与历史，容量来自 `PoolConfig.event_queue_size`，并同步镜像到 `ps.bus`。池配置字段见[配置](../configuration.md)；本页只描述方法契约。签名以嵌入式异步 `ResourcePool` 为准。
 
 ## 生命周期
 
@@ -16,7 +16,7 @@ async def start(self) -> None: ...
 def started(self) -> bool: ...
 ```
 
-**返回与异常**：`start()` 返回 `None`；`started` 返回池运行时是否已启动且尚未关闭。启动会执行一次租约对账，把存储侧槽位对齐到协调端真实存活租约。
+**返回与异常**：`start()` 返回 `None`；`started` 返回池运行时是否已启动且尚未关闭。默认运行时启动从协调端存活租约重设存储占用；启用控制面后从 SQL holdings 恢复占用中投影，并由无主 `Reconciler` 修复过期 holding/intent 和 Redis 投影。
 
 ### `close()` {#pool-close}
 
@@ -25,6 +25,16 @@ def started(self) -> bool: ...
 **签名**：`async def close() -> None`
 
 **返回与异常**：返回 `None`。用 `PoolExhausted` 唤醒全部在途等待者；关闭后池不能再分配资源。`Purser.close()` 会依次关闭其所有池。
+
+### `enable_control_plane()` {#enable-control-plane}
+
+**用途**：在完成全实例停写、摘流量与租约排空后，把已持久化池从默认运行时单向切换到控制面。
+
+**签名**：`async def enable_control_plane(*, backfill: bool = False) -> int`
+
+**返回与异常**：成功返回 `2`。只接受 `sqlite/mysql + redis`，拒绝 `fail_open=True` 与非空 durable/本地/协调租约或 pending intent。默认还要求 SQL 槽位为空；`backfill=True` 时允许已有 Redis 租约与 SQL `used_slots` 精确一致，并在一个切换事务中导入 holding。任一校验失败抛 `ConfigError`，后端不支持抛 `ControlPlaneUnsupported`。
+
+**注意**：配置 Redis URL 不会自动启用；没有隐式 Redis 租约回填，也没有运行时自动回退到默认运行时。回滚必须停写并恢复切换前备份。完整步骤见[多实例部署](../../guides/multi-instance.md)与 [ControlPlane](../control-plane.md)。
 
 ## 导入与生成
 
@@ -366,9 +376,9 @@ updated = await pool.admin.update_resource(
 | `quarantine_gc` | 隔离到期的资源回 `IDLE`（或按策略回 `VALIDATING`） |
 | `archive_gc` | 归档超过 `archive_retention` 的资源安全擦除 payload 后删除 |
 | `expire_gc` | 过期超过 `expired_retention` 的 `SUSPENDED` 资源归档；默认关闭 |
-| `reconcile` | 领导者选举后执行一次槽位对账 |
+| `reconcile` | 默认运行时先 `try_leader` 再执行槽位对账；启用控制面后无 leader，直接执行 SQL 不变量/过期 intent/Redis 投影修复 |
 
-`maintenance_enabled=True` 时这些扫描由后台周期任务自动执行；`admin.run_maintenance()` 用于手动触发或测试。
+`maintenance_enabled=True` 时这些扫描由后台周期任务自动执行；`admin.run_maintenance()` 用于手动触发或测试。启用控制面的池还会自动启动 durable validation、事件唤醒、报表聚合与保留清理 worker，其生命周期随池关闭而结束。
 
 ## 验活任务
 
@@ -378,7 +388,7 @@ updated = await pool.admin.update_resource(
 | `validate_job` | <code>def validate_job(job_id: str) -> ValidateJobView&#124;None</code> | 不存在时返回 `None` |
 | `cancel_validate_job` | <code>def cancel_validate_job(job_id: str) -> ValidateJobCancelView&#124;None</code> | 停止未开始条目；在途探测允许完成；未知 job 返回 `None`，已结束 job 返回 `cancelled=False` |
 
-显式 `import_validate="batch"`（或默认 `auto` 超过 10 条）创建的任务以 `batch_id` 为 job id；状态为 `running` / `cancelling` / `completed` / `cancelled`。终态任务只保留最近 100 个。
+显式 `import_validate="batch"`（或默认 `auto` 超过 10 条）创建的任务以 `batch_id` 为 job id。默认运行时创建进程内验活任务，状态为 `running` / `cancelling` / `completed` / `cancelled`，重启清空；启用控制面后创建 SQL durable job，状态还包含 `queued` / `failed`，可由其他实例接管。默认运行时的终态任务只保留最近 100 个。
 
 `ValidateJobView` 字段：`id` / `pool` / `status` / `total` / `done` / `alive` / `failed` / `skipped` / `errors` / `created_at` / `updated_at` / `operator` / `pending`；取消视图额外带 `cancelled`。
 
@@ -392,4 +402,6 @@ updated = await pool.admin.update_resource(
 
 **参数**：`updates` 为可运行时修改的池配置字段。
 
-**返回与异常**：返回新的 `PoolConfig`。`storage` / `coordination` / `secret_fields` / `event_queue_size` / `schema_version` 等不可变字段传入时抛 `ConfigError`；非法值同样抛 `ConfigError`。
+**返回与异常**：返回新的 `PoolConfig`。`storage` / `coordination` / `secret_fields` / `event_queue_size` 等不可变字段传入时抛 `ConfigError`；非法值同样抛 `ConfigError`。`PoolConfig` 不接受 `schema_version`。
+
+**范围**：`reconfigure()` 只更新当前进程。启用控制面后，跨实例配置变更使用 `await pool.publish_config(...)`，由数据库 head 与配置运行时同步到所有兼容实例。

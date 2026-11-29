@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,6 +16,7 @@ class IdempotencyStore:
 
     ttl: float = 600.0
     _items: dict[str, tuple[float, dict[str, Any]]] = field(default_factory=dict)
+    _claims: dict[str, tuple[float, str]] = field(default_factory=dict)
 
     def get(self, key: str) -> dict[str, Any] | None:
         item = self._items.get(key)
@@ -34,6 +36,44 @@ class IdempotencyStore:
 
     async def aput(self, key: str, result: dict[str, Any]) -> None:
         self.put(key, result)
+
+    async def aclaim(self, key: str) -> str | None:
+        now = time.time()
+        claim = self._claims.get(key)
+        if claim is not None and claim[0] > now:
+            return None
+        owner = uuid.uuid4().hex
+        self._claims[key] = (now + self.ttl, owner)
+        return owner
+
+    async def arelease_claim(self, key: str, owner: str) -> bool:
+        claim = self._claims.get(key)
+        if claim is None or claim[1] != owner:
+            return False
+        self._claims.pop(key, None)
+        return True
+
+    async def arefresh_claim(self, key: str, owner: str, ttl: float) -> bool:
+        claim = self._claims.get(key)
+        if claim is None or claim[1] != owner:
+            return False
+        self._claims[key] = (time.time() + ttl, owner)
+        return True
+
+
+_RELEASE_CLAIM_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
+_REFRESH_CLAIM_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
+return 0
+"""
 
 
 class RedisIdempotencyStore:
@@ -73,6 +113,40 @@ class RedisIdempotencyStore:
         client = await self._redis()
         await client.set(
             self._prefix + key, json.dumps(result), ex=max(1, int(self.ttl))
+        )
+
+    async def aclaim(self, key: str) -> str | None:
+        client = await self._redis()
+        owner = uuid.uuid4().hex
+        acquired = await client.set(
+            self._prefix + "claim:" + key,
+            owner,
+            nx=True,
+            ex=max(1, int(self.ttl)),
+        )
+        return owner if acquired else None
+
+    async def arelease_claim(self, key: str, owner: str) -> bool:
+        client = await self._redis()
+        return bool(
+            await client.eval(
+                _RELEASE_CLAIM_LUA,
+                1,
+                self._prefix + "claim:" + key,
+                owner,
+            )
+        )
+
+    async def arefresh_claim(self, key: str, owner: str, ttl: float) -> bool:
+        client = await self._redis()
+        return bool(
+            await client.eval(
+                _REFRESH_CLAIM_LUA,
+                1,
+                self._prefix + "claim:" + key,
+                owner,
+                max(1, int(ttl * 1000)),
+            )
         )
 
     async def aclose(self) -> None:

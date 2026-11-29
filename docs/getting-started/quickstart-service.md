@@ -18,12 +18,13 @@ export PURSER_API_KEY=admin-secret        # 请求头：Authorization: Bearer ad
 export PURSER_READONLY_KEY=reader-secret  # 同一请求头，只读角色
 ```
 
-配置密钥后，读写都需带 `Authorization: Bearer <key>`；写操作要求 admin 角色。**两个密钥都不配置时服务完全开放，匿名请求按 admin 处理**。
+配置密钥后，读写都需带 `Authorization: Bearer <key>`；写操作要求 admin 角色。**两个密钥都不配置时，仅回环连接对端可以匿名 admin 访问**；非回环连接返回 `401`，无效 token 也不会回退匿名。生产部署请始终配置 admin key。
 
 ## 2. 建池
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name": "proxies", "kind": "proxy"}'
 ```
@@ -45,6 +46,7 @@ REST 方式：
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools/proxies/resources \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"records": [{"host": "1.2.3.4", "port": 8080}]}'
 ```
@@ -62,15 +64,35 @@ purser release proxies <token> --outcome ok --used 1
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools/proxies/leases \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"consumer": "demo", "timeout": 10}'
 
 curl -X DELETE http://127.0.0.1:8000/pools/proxies/leases/<token> \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"outcome": "ok", "used": 1}'
 ```
 
-## 5. 观察
+## 5. Python HTTP 客户端
+
+```bash
+pip install 'purser[http]'
+```
+
+```python
+from purser import HttpPurser
+
+async with HttpPurser("http://127.0.0.1:8000", api_key="admin-secret") as ps:
+    pool = await ps.ensure_pool("proxies", "proxy")
+    await pool.import_resources([{"host": "1.2.3.4", "port": 8080}])
+    async with pool.lease(consumer="demo") as lease:
+        print(lease.payload)
+```
+
+同步程序使用 `SyncHttpPurser`。HTTP 门面不会在客户端注册适配器，也不会启动或关闭远端池；完整差异见[门面族](../guides/facades.md#http-facades)。
+
+## 6. 观察
 
 ```bash
 purser status
@@ -81,7 +103,8 @@ purser events proxies            # SSE 事件流
 报表与备份：
 
 ```bash
-curl "http://127.0.0.1:8000/reports/usage?group_by=consumer"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+  "http://127.0.0.1:8000/reports/usage?group_by=consumer"
 curl -H "Authorization: Bearer $PURSER_API_KEY" http://127.0.0.1:8000/backup
 ```
 

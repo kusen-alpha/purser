@@ -195,7 +195,7 @@ async def test_rest_acquire_probe_passthrough():
     await pool.import_resources(
         [{"id": "r1"}], import_validate="on_import"
     )
-    with TestClient(create_app(ps)) as client:
+    with TestClient(create_app(ps), client=("127.0.0.1", 12345)) as client:
         resp = client.post(
             "/pools/px/leases",
             json={"probe": "http://target.example:80"},

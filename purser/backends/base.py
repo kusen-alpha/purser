@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import random
 import time
 from abc import ABC, abstractmethod
@@ -117,6 +118,43 @@ class TransitionResult:
 class StorageBackend(ABC):
     """Authoritative, durable resource store.  No leases live here."""
 
+    @property
+    def control_plane_version(self) -> int:
+        return 0
+
+    @property
+    def control_store(self) -> Any:
+        from purser.errors import ControlPlaneUnsupported
+
+        raise ControlPlaneUnsupported(
+            f"{type(self).__name__} does not implement the durable control plane"
+        )
+
+    async def control_probe(self) -> dict[str, Any]:
+        return {
+            "schema_version": 0,
+            "clock_skew": 0.0,
+            "pending_intents": 0,
+        }
+
+    async def control_pool_state(self, pool: str) -> dict[str, Any]:
+        return {}
+
+    async def record_control_instance(
+        self,
+        pool: str,
+        instance_id: str,
+        *,
+        config_version: int = 0,
+        adapter_manifest_id: str | None = None,
+        status: str = "ready",
+    ) -> None:
+        from purser.errors import ControlPlaneUnsupported
+
+        raise ControlPlaneUnsupported(
+            f"{type(self).__name__} does not implement the durable control plane"
+        )
+
     @abstractmethod
     async def get(self, pool: str, rid: str) -> Resource | None: ...
 
@@ -194,6 +232,7 @@ class StorageBackend(ABC):
         expected_version: int,
         *,
         expect_state: ResourceState | None = None,
+        expect_unused: bool = False,
         patch: ResourcePatch,
     ) -> bool: ...
 
@@ -276,6 +315,21 @@ class Coordination(ABC):
 
     @abstractmethod
     async def close(self) -> None: ...
+
+    async def ping(self) -> bool:
+        return True
+
+    async def control_messages(
+        self,
+        pool: str,
+        channel: str = "config",
+        *,
+        stop: asyncio.Event | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield transient control hints; an empty stream means polling only."""
+
+        if False:  # pragma: no cover - makes this an async generator
+            yield {}
 
     async def try_leader(self, pool: str, name: str, ttl: float) -> bool:
         """Whether this instance may run the shared periodic task ``name``.

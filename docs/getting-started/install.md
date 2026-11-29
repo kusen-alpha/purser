@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | 嵌入式内核 | `pip install -e .` | 内核、memory 后端、Redis 协调客户端、payload 加密 |
 | 服务模式 | `pip install -e ".[server,cli]"` | 内核 + FastAPI/uvicorn + httpx/rich |
+| HTTP 客户端 | `pip install -e ".[http]"` | 异步 `HttpPurser` 与同步 `SyncHttpPurser` 所需的 `httpx` |
 | 开发测试 | `pip install -e ".[dev]"` | 上述全部 + pytest / hypothesis / mypy / ruff |
 | MySQL 存储 | `pip install -e ".[mysql]"` | `aiomysql`（懒连接，不装不影响其他后端） |
 | 文档站 | `pip install -e ".[docs]"` | `mkdocs-material` |

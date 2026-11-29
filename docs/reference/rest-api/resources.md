@@ -1,6 +1,6 @@
 # Resources
 
-资源端点：导入、读取、更新、删除与状态动作（封禁、暂停、配额、退役、迁移）。
+资源端点：导入、读取、更新、删除与状态动作（封禁、暂停、配额、退役、迁移）。认证、错误信封与幂等键语义统一见 [REST API 基础约定](index.md#基础约定)。
 
 ## 端点
 
@@ -8,12 +8,15 @@
 | --- | --- | --- |
 | `GET` | `/pools/{pool}/resources` | 列表、过滤、排序、分页 |
 | `POST` | `/pools/{pool}/resources` | 导入资源；支持 `Idempotency-Key` |
+| `POST` | `/pools/{pool}/generate` | 由服务端适配器生成资源；支持 `Idempotency-Key` |
 | `GET` | `/pools/{pool}/resources/{rid}` | 单个资源；`?include_secrets=true` 需 admin |
 | `PUT` | `/pools/{pool}/resources/{rid}` | 更新 payload / tags / 配额 / 调度参数 |
 | `DELETE` | `/pools/{pool}/resources/{rid}` | 有租约则退役，否则归档 |
 | `POST` | `/pools/{pool}/resources/{rid}/{action}` | 状态动作，见下表 |
 | `POST` | `/pools/{pool}/resources/{rid}/revoke` | 强制撤销租约；`reason` 可选，默认 `api revoke` |
 | `POST` | `/pools/{pool}/resources/{rid}/move` | 迁移到目标池 |
+| `POST` | `/pools/{pool}/apply-defaults` | 回填缺失的池级资源默认值 |
+| `POST` | `/pools/{pool}/resources/{rid}/switch` | 调用适配器切换资源端点 |
 | `GET` | `/pools/{pool}/batches` | 导入批次列表 |
 
 ## 列表与排序
@@ -46,6 +49,7 @@
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools/proxies/resources \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: import-20261108" \
   -d '{
@@ -64,10 +68,15 @@ curl -X POST http://127.0.0.1:8000/pools/proxies/resources \
 - `dedup_key` 默认 `"id"`；`fail_fast=true` 遇到首条错误即中断。
 - `records` 中可带资源调度保留键：`max_slots`、`usage_quota`、`quota_limit`、`expires_at`、`next_available_at`、`mutex_group`、`schedule_window`、`priority`、`preference`、`source`。
 
+## 生成资源
+
+`POST /pools/{pool}/generate` 使用 `records`（也接受别名 `specs`），可选 `source` 与 `operator`。每条记录交给服务端已注册的适配器 `generate()`，HTTP 不上传适配器代码。生成固定按 `import_validate="on_import"` 同步验活，不接受导入端点的 `import_validate`、`dedup_key` 或 `fail_fast` 参数；响应结构与导入一致。
+
 ## 更新
 
 ```bash
 curl -X PUT http://127.0.0.1:8000/pools/proxies/resources/r1 \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "payload": {"isp": "CT"},
@@ -83,7 +92,7 @@ curl -X PUT http://127.0.0.1:8000/pools/proxies/resources/r1 \
   }'
 ```
 
-忙时（有活跃租约）修改 `max_slots` 等会返回 `409`。`payload` / `tags` 为整体替换语义。`schedule_window` 必须传 `["HH:MM", "HH:MM"]`；开始时间晚于结束时间表示跨夜窗口；传 `null` 清除。`priority`（`static_priority` 分配器）与 `preference`（偏好加分）同样支持省略保持、传 `null` 清除；导入记录中也接受这两个字段。
+忙时（有活跃租约）修改 `max_slots` 等会返回 `409`。`payload` / `tags` 为整体替换语义。`schedule_window` 必须传 `["HH:MM", "HH:MM"]`，按所属池的 `PoolConfig.timezone` 解释；开始时间晚于结束时间表示跨夜窗口；传 `null` 清除。`priority`（`static_priority` 分配器）与 `preference`（偏好加分）同样支持省略保持、传 `null` 清除；导入记录中也接受这两个字段。
 
 ## 删除
 
@@ -106,6 +115,7 @@ curl -X PUT http://127.0.0.1:8000/pools/proxies/resources/r1 \
 | `drain` / `cancel-drain` | 退役 / 取消退役 | `reason` |
 | `restore` | 从归档恢复并重验 | `reason` |
 | `admin-state` | 人工改状态 | `target`、`reason` |
+| `switch` | 调用适配器切换端点；无变化时 `resource` 为 `null` | `reason` |
 
 响应统一为 `{"ok": true, "rid": "...", "state": "..."}`。
 
@@ -113,6 +123,7 @@ curl -X PUT http://127.0.0.1:8000/pools/proxies/resources/r1 \
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools/proxies/resources/r1/revoke \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"reason": "leaked credentials", "token": "optional-single-token"}'
 ```
@@ -123,6 +134,7 @@ curl -X POST http://127.0.0.1:8000/pools/proxies/resources/r1/revoke \
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools/proxies/resources/r1/move \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"target_pool": "proxies-backup", "reason": "rebalance"}'
 ```

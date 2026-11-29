@@ -79,6 +79,7 @@ markdown_extensions:
   - tables
   - toc:
       permalink: true
+      slugify: !!python/name:markdown.extensions.toc.slugify_unicode
   - pymdownx.betterem
   - pymdownx.caret
   - pymdownx.details
@@ -143,6 +144,7 @@ nav:
           - 术语表: guides/glossary.md
   - 参考:
       - reference/index.md
+      - ControlPlane: reference/control-plane.md
       - Python API:
           - reference/python-api/index.md
           - Purser: reference/python-api/purser.md

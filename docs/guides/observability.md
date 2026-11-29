@@ -4,10 +4,10 @@ Purser 提供三层信号，职责不同：
 
 | 信号 | 回答 | 保留 |
 | --- | --- | --- |
-| [事件](../reference/events.md) | 刚刚发生了什么、影响哪条资源 | 进程内环形缓冲 |
+| [事件](../reference/events.md) | 刚刚发生了什么、影响哪条资源 | 默认运行时进程内环形缓冲；启用控制面后 SQL transactional outbox |
 | [指标](../reference/metrics.md) | 累计发生多少次、趋势如何 | 进程内计数 |
 | [审计](../reference/audit.md) | 谁在什么时候改了什么 | 配置 `audit_path` 时持久 |
-| 用量报表 | 每个消费者/目标用了多少 | 进程内有界账本 |
+| 用量报表 | 每个消费者/目标用了多少 | 默认运行时内存账本；启用控制面后 SQL facts/rollups |
 
 日志不属于内核契约：库使用标准 `logging`（`purser`、`purser.events`、`purser.lease` 等 logger），格式与采集由部署层决定。
 
@@ -20,20 +20,24 @@ curl -H "Authorization: Bearer $PURSER_API_KEY" \
   http://127.0.0.1:8000/service
 ```
 
-- `/healthz` 只证明事件循环能响应。
-- `/readyz` 只证明进程已启动并返回当前池列表；**不探测** MySQL / Redis。后端不可用时它仍可能返回 ready。
+- `/healthz` 只证明事件循环能响应，不检查后端。
+- `/readyz` 检查 schema、数据库探针、Redis PING、池启动/对账、binding、配置版本、manifest 与实例心跳。数据库预算 500ms、Redis 300ms、总预算 1s、报告缓存 1s；任一 error 返回 `503`，负载均衡必须据此摘除实例。
+- 时钟偏差超过 1s 为 warning、超过 5s 为 error；pending intent 超过 1000 为 warning。
 - `/service` 返回版本、`uptime_s`、`storage`、`coordination`、池、适配器与维护开关，适合确认滚动发布后每个实例接的是同一套后端。
-- 以上端点均不鉴权（`/service` 需要读权限），不要把内部拓扑直接暴露到公网。
+- `/healthz` 与 `/readyz` 无鉴权，`/service` 需要读权限；不要把内部拓扑直接暴露到公网。
 
-真正的后端健康要看业务请求的错误率与 `BackendUnavailable` 日志；多实例部署建议额外探测 Redis/MySQL 本身。
+多实例还要同时观察业务错误率、`BackendUnavailable` 日志、报表聚合 watermark 与真实 Redis/MySQL 探针；ready 是短时快照，不替代持续监控。详见 [ControlPlane](../reference/control-plane.md#readiness)。
 
 ## 指标
 
 ```bash
-curl http://127.0.0.1:8000/metrics           # Prometheus 文本，不鉴权
-curl -H "Authorization: Bearer $PURSER_API_KEY" \
-  http://127.0.0.1:8000/metrics/snapshot     # JSON，需要读权限
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+  http://127.0.0.1:8000/metrics            # Prometheus 文本，需要读权限
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+  http://127.0.0.1:8000/metrics/snapshot    # JSON，需要读权限
 ```
+
+`/metrics` 与 `/metrics/snapshot` 都不是始终公开的端点。配置任一密钥时必须带有效 Bearer token；两个密钥都未配置时，仅 TCP 回环连接可匿名读取，非回环连接返回 `401`。
 
 关键计数器（完整列表见[指标目录](../reference/metrics.md)）：
 
@@ -50,7 +54,6 @@ curl -H "Authorization: Bearer $PURSER_API_KEY" \
 
 - 指标名包含池名（`purser_pool_<pool>_...`），池名应只含字母、数字、下划线。
 - 每个实例单独累计，重启归零。Prometheus 侧用 `sum by (__name__)` 或 `sum(rate(...))` 聚合，不要跨实例直接取 `max` 当总量。
-- 直方图只输出 `_count` / `_sum`，没有 bucket；当前也没有内置的获取/验活延迟直方图。需要时在业务侧 `observe()` 自定义指标。
 
 ## 事件
 
@@ -63,15 +66,18 @@ unsubscribe = ps.bus.subscribe(on_event)
 ```
 
 - 监听器必须异步；单个监听器超时（5 秒）或连续失败会被暂停，`bus.dropped` 记录队列溢出。
-- 事件是**通知**，不是可靠消息队列：进程重启、队列溢出、订阅方掉线都可能丢。需要“不可丢”的记录用审计。
-- SSE 断线可用最后收到的 `seq` 从 `/pools/{pool}/events/history` 续读；历史也只保留 `event_queue_size` 条。
-- `seq` 是进程内序号，重启归零，不可作为全局事件 id。
+- 默认运行时的进程内事件是**通知**，不是可靠消息队列：进程重启、队列溢出、订阅方掉线都可能丢。需要“不可丢”的记录用审计。
+- 默认运行时 SSE 断线可用池级 `seq` 从 `/pools/{pool}/events/history` 续读；`seq` 重启归零，只保留该池 `event_queue_size` 条。
+- 启用控制面后，领域事件与 SQL 状态同事务写入 `pool_events`。SSE 的 `id` 与历史 `after_seq` 使用**全局数据库** `seq`；无事件时 Redis 唤醒只作提示，每 0.5 秒回数据库轮询。`Last-Event-ID` 必须是全局游标。
+- 启用控制面后，cursor 早于全局保留窗口时返回 HTTP `410`（历史）或 `event: cursor_gap`（SSE）。按响应中的 `oldest_seq` 重新建立快照；不要改用进程内池级序号，两类游标不能混用。
 
 ## 审计与用量
 
 - `GET /audit?tail=true&limit=50` 查看最近操作；`/audit/verify` 校验哈希链。
 - 强制操作（`force_revoke`、`ban`、`drain`、`admin-state`、`backup`、`restore` 等）都会留痕；`reason` 是排障时最有价值的字段。
-- `GET /reports/usage?group_by=consumer|target|pool|kind` 合并历史用量与当前负载快照；数据源是内存账本，重启清空。
+- 默认运行时的 `GET /reports/usage?group_by=consumer|target|pool|kind` 合并内存账本与当前负载快照，重启清空。
+- 启用控制面后，所选池全部启用控制面时读取 SQL usage facts/rollups；release 与 fact 同事务，`UNIQUE(pool, token)` 防重，active 分组来自 holding。混合池不静默混合数据源。
+- SQL 报表的 watermark 是连续聚合前缀的 `released_at`，不是最后一条 fact 的时间；同时观察 `pending_facts` 和聚合 worker 延迟。
 - 长期报表应定时拉取并落到外部时序库或数仓，见[数据保留](data-retention.md)。
 
 ## 日志与追踪

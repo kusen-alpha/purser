@@ -49,6 +49,8 @@ class FaultyRedis(fakeredis.aioredis.FakeRedis):
     async def eval(self, *args, **kwargs):
         if self.fail_eval:
             raise RedisError("injected coordination removal failure")
+        if self.fail_writes:
+            raise RedisError("injected coordination write failure")
         return await super().eval(*args, **kwargs)
 
 

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hmac
-from collections.abc import Callable
+import inspect
+import ipaddress
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import HTTPException, Request
 
 from purser import Purser, ResourcePool
+from purser.ui._helpers import ApiError
 
 
 def _bearer(request: Request) -> str | None:
@@ -29,24 +32,37 @@ class UiContext:
         readonly_key: str | None = None,
     ) -> None:
         self.ps = ps
-        self.api_key = api_key
-        self.readonly_key = readonly_key
+        self.api_key = api_key or None
+        self.readonly_key = readonly_key or None
+
+    @staticmethod
+    def _is_loopback(request: Request) -> bool:
+        client = request.scope.get("client")
+        if not client:
+            return False
+        try:
+            return ipaddress.ip_address(client[0]).is_loopback
+        except ValueError:
+            return False
+
+    @staticmethod
+    def _matches(token: str, expected: str) -> bool:
+        return hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
 
     def role(self, request: Request) -> str | None:
         """Return ``admin`` / ``readonly`` or None when unauthorized."""
 
+        header = request.headers.get("authorization")
+        if not header:
+            if self.api_key is None and self.readonly_key is None:
+                return "admin" if self._is_loopback(request) else None
+            return None
         token = _bearer(request)
         if not token:
-            # Without any configured key the service is fully open: everyone is
-            # treated as admin, so include_secrets actually works.
-            return (
-                "admin"
-                if self.api_key is None and self.readonly_key is None
-                else None
-            )
-        if self.api_key and hmac.compare_digest(token, self.api_key):
+            return None
+        if self.api_key and self._matches(token, self.api_key):
             return "admin"
-        if self.readonly_key and hmac.compare_digest(token, self.readonly_key):
+        if self.readonly_key and self._matches(token, self.readonly_key):
             return "readonly"
         return None
 
@@ -63,17 +79,22 @@ class UiContext:
     def pool_of(self, name: str) -> ResourcePool:
         pool = self.ps.get_pool(name, default=None)
         if pool is None:
-            raise HTTPException(status_code=404, detail=f"pool {name!r} not found")
+            raise ApiError(
+                404, f"pool {name!r} not found", code="pool_not_found"
+            )
         return pool
 
     async def idempotent(
-        self, key: str | None, fn: Callable[[], dict[str, Any]]
+        self, key: str | None, fn: Callable[[], dict[str, Any] | Awaitable[dict[str, Any]]]
     ) -> dict[str, Any]:
         if not key:
-            return fn()
+            result = fn()
+            return await result if inspect.isawaitable(result) else result
         cached = await self.ps.idempotency.aget(key)
         if cached is not None:
             return cached
         result = fn()
+        if inspect.isawaitable(result):
+            result = await result
         await self.ps.idempotency.aput(key, result)
         return result

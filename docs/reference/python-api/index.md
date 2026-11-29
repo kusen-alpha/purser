@@ -21,6 +21,9 @@ from purser import (
     PoolStats, UsageReport, ValidateJobView,
     # 同步与同机多进程
     SyncPurser, SyncPool, SyncLease, SyncBatchLease, LocalScheduler,
+    # HTTP 客户端（需安装 purser[http]）
+    HttpPurser, SyncHttpPurser, HttpPool, SyncHttpPool,
+    HttpLease, SyncHttpLease, HttpBundleLease,
     # 异常
     PurserError, PoolEmpty, PoolExhausted, NoSuitableResource, LeaseConflict,
 )
@@ -28,7 +31,7 @@ from purser import (
 
 `StorageBackend`、`Coordination`、`ResourcePatch`、`TransitionResult` 是公开扩展契约，但不在顶层 `purser.__all__`；需要自定义后端时从 `purser.backends.base` 导入。内置 `MemoryStorage`、`SqliteStorage`、`MySqlStorage`、`MemoryCoordination`、`RedisCoordination` 可从顶层 `purser` 导入。
 
-`Sync*` 的用法见[同步 Purser](../../guides/sync-facade.md)；同机多进程的独立 API 见 [LocalScheduler](../local-scheduler.md)。它们复用同一内核，但门面签名和能力并不完全一致：例如 `SyncPool.release()` 支持 `latency_ms`，`ThreadPool.release()` 与 `RemotePool.release()` 不支持。本组页面的详细签名以嵌入式异步实现为准，其他门面的差异在使用处注明。
+`Sync*` 的用法见[同步 Purser](../../guides/sync-facade.md)；HTTP 异步/同步客户端见[门面族与运行时选择](../../guides/facades.md#http-facades)，安装 `purser[http]` 后可从顶层导入；同机多进程的独立 API 见 [LocalScheduler](../local-scheduler.md)。它们复用同一内核，但门面签名和能力并不完全一致：例如 `SyncPool.release()` 与 HTTP 池的 `release()` 支持 `latency_ms`，`ThreadPool.release()` 与 `RemotePool.release()` 不支持。HTTP 门面返回 JSON 视图字典，不提供本地 `pools` 映射或 `register_adapter()`。本组页面的详细签名以嵌入式异步实现为准，其他门面的差异在使用处注明。
 
 ## 对象地图
 
@@ -39,6 +42,7 @@ from purser import (
 | `AcquireRequest` / `Lease` / `BatchLease` | [AcquireRequest / Lease / BatchLease](acquisition.md) | 获取参数、租约字段、续约、归还、批量与强制撤销 |
 | `Resource` / `ResourceAdapter` / `PayloadField` | [Resource / ResourceAdapter](resources.md) | 资源字段、类型化 payload、插件钩子与注册 |
 | `StorageBackend` / `Coordination` | [StorageBackend / Coordination](backends.md) | 两个数据平面的契约、内置实现与对账语义 |
+| `HttpPurser` / `SyncHttpPurser` / `HttpPool` / `HttpLease` | [HTTP 门面](../../guides/facades.md#http-facades) | 连接 REST 服务的异步/同步客户端、远程池与租约；不注册本地适配器 |
 
 ## 最小生命周期
 

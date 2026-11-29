@@ -44,6 +44,10 @@ from purser.errors import ConfigError
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
+        ({"timezone": ""}, "timezone must be a non-empty IANA name"),
+        ({"timezone": None}, "timezone must be a non-empty IANA name"),
+        ({"timezone": 8}, "timezone must be a non-empty IANA name"),
+        ({"timezone": "Not/A_Zone"}, "unknown IANA timezone"),
         ({"max_slots": 0}, "max_slots must be > 0"),
         ({"allocator": "nope"}, "unknown allocator"),
         ({"max_leases_per_consumer": 0}, "max_leases_per_consumer"),
@@ -99,7 +103,6 @@ def test_post_init_rejects_scheduling_knobs(kwargs, match):
         ({"archive_retention": -1.0}, "archive_retention must be a finite"),
         ({"lost_retention": -1.0}, "lost_retention must be a finite"),
         ({"expired_retention": -1.0}, "expired_retention"),
-        ({"schema_version": 2}, "unsupported schema_version"),
         ({"preempt_threshold": "x"}, "preempt_threshold must be an integer"),
         ({"preempt_threshold": -1}, "preempt_threshold must be >= 0"),
         ({"fail_open": "yes"}, "fail_open must be a boolean"),
@@ -368,7 +371,6 @@ def test_patch_mode_pops_repeated_immutable_values():
             "coordination": str(base.coordination),
             "secret_fields": list(base.secret_fields),
             "event_queue_size": base.event_queue_size,
-            "schema_version": base.schema_version,
             "lease_ttl": 5,
         },
         mode="patch",

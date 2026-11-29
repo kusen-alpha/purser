@@ -2,6 +2,8 @@
 
 租约是资源使用的唯一凭据：`token` 标识一次获取，TTL 与心跳保证异常退出后资源能回到池里。
 
+HTTP 门面获取的租约由服务端 `LeaseManager` 保活，客户端不会再启动第二条心跳。服务端 TTL 到期前应按业务时长调用 `HttpLease.renew()` / `SyncHttpLease.renew()`；退出上下文或显式 `release()` 会立即归还。不要因为存在服务端心跳就无限期持有租约。
+
 ```mermaid
 flowchart LR
     A["acquire() → Lease(token)"] --> B["持有中"]
@@ -104,14 +106,14 @@ finally:
 lease = await pool.acquire(req=AcquireRequest(rid="r42", timeout=5))
 ```
 
-资源被占用时按 `timeout` 等待，超时抛 `ResourceBusy`。
+资源被占用时按 `timeout` 等待，超时抛 `ResourceBusy`；目标资源已用尽用量或周期配额时立即抛 `QuotaExceeded`。非定向获取在池内可分配资源全部为 `QUOTA_EXHAUSTED` 时也抛 `QuotaExceeded`，不会等待一个已确定无法完成的分配周期。
 
 ## 续约与寿命
 
 - 默认 `lease_ttl=60s`，心跳按 TTL/3 自动续约。
 - `await pool.renew(lease)` 用于长任务显式保活；成功返回新的 `expires_at`（`float`）。
 - `use_limit` 在续约时校验租约上的 `used`。跨进程续约会携带 `RemoteLease.used`，调度进程只按最大值更新，因此重试和乱序上报不会把计数改小；要尽早拦截，消费后主动续约一次即可。
-- 续约被拒抛异常：`use_limit` 或 `max_lease_duration` 用尽抛 `LeaseLimitReached`，协调端已不认识 token 抛 `LeaseLost`。
+- 续约被拒抛异常：`use_limit` 或 `max_lease_duration` 用尽抛 `LeaseLimitReached`，租约已过期抛 `LeaseExpired`，被管理员强制撤销抛 `LeaseRevoked`，协调端已不认识 token 抛 `LeaseLost`。
 - 心跳续约遇到同样的拒绝会停止续约并回收槽位，同时触发 `lease_lost` 事件；持有者继续使用会得到 `LeaseLost` / `LeaseExpired`。
 
 ## 强制撤销与失联
@@ -146,6 +148,7 @@ for lease in list(await pool.leases(rid="r42")):
 | `PoolEmpty` | 池内没有资源，立即失败 |
 | `PoolExhausted` | 等待超时；资源停在 `NEW` 且无验活任务时也会立即抛出（`VALIDATING` 期间会等待） |
 | `ResourceBusy` | 定向获取超时 |
+| `QuotaExceeded` | 定向资源配额用尽，或池内可分配资源全部为 `QUOTA_EXHAUSTED` |
 | `LeaseConflict` | token 不匹配或并发状态冲突 |
 | `LeaseExpired` / `LeaseLost` | 租约已过期或在持有期间丢失 |
 | `LeaseRevoked` | 被管理员强制撤销 |

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from purser.core.resource import AcquireRequest, Lease
@@ -102,6 +102,7 @@ class BundleLease:
     bundle_id: str
     consumer: str | None
     members: dict[str, Lease]  # pool name -> member lease
+    _marker_owner: str | None = field(default=None, repr=False, compare=False)
 
     def member(self, pool: str) -> Lease:
         return self.members[pool]

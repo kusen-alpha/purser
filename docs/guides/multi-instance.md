@@ -1,36 +1,61 @@
 # 多实例部署
 
-多实例的关键不是“共享一个池”，而是把**存储层**与**协调层**分开，并保证两者可以独立对账。
+多实例部署要把**权威存储**与**可重建协调投影**分开，并明确池使用默认协调路径还是已显式启用控制面。
 
-## 平面组合
+## 平面组合与支持模式
 
-存储层保存资源主数据、状态与槽位；协调层保存运行期租约、心跳与唤醒。两者独立取值、可分别对账；环境变量与逐场景配置见[后端配置示例](backend-configuration.md#multi-instance-setup)。
+| 组合 | 支持语义 |
+| --- | --- |
+| `memory + memory` | 默认运行时，单实例 |
+| `sqlite/mysql + memory` | 默认运行时，单实例；资源可持久化，但租约不跨进程 |
+| `sqlite/mysql + redis`，默认协调路径 | 共享 Redis 租约；不会自动启用控制面 |
+| `sqlite/mysql + redis`，启用控制面后 | 完整多实例控制面，需显式启用 |
 
 `PURSER_REDIS_URL` 只提供连接串，**不会**自动切换协调层；多实例必须同时设置 `PURSER_COORDINATION=redis`（或 `--coordination redis`）。
 
-## 重启对账 {#restart-reconcile}
+启用控制面后，SQLite/MySQL 是资源、槽位、holding、intent、配置、事件、报表与验活任务的唯一权威。Redis 的 `purser:cp:v2:{pool}:...` 只保存可重建租约投影、索引和唤醒提示。消费者收到 Pub/Sub 后必须回数据库读取；Redis 丢失或重启不等于 SQL 持有丢失，可由任意实例的无主 `Reconciler` 重建投影。完整契约见 [ControlPlane](../reference/control-plane.md)。
 
-异常重启后，`Pool.start()` 会：
+## 启用控制面：停写、排空、单向切换
 
-1. 读取协调端当前存活租约；
-2. 按“存活租约槽位之和”重设存储里的占用计数；
-3. 全孤儿归零，部分孤儿收敛，资源主数据不变。
+`ResourcePool.enable_control_plane()` 是显式 API，不会因为配置了 Redis 或启动新节点而自动执行：
 
-但“可对账”不等于“可以随意丢弃”：单实例重启后协调端清空，存储里的占用会按对账规则收敛。迟到 release（token 已不在协调端）是幂等的，不会误扣新持有者槽位。
+```python
+version = await pool.enable_control_plane()  # 成功返回 2
+```
 
-!!! danger "多实例下协调记录丢失 = 重复占用"
+上线顺序：
 
-    协调记录丢失会让其他实例看不到在途租约，同一资源可能被重复并发使用。生产环境必须把 Redis 当持久化组件部署。
+1. 摘掉目标池流量，停止**所有**现有写节点与后台写任务。
+2. 归还/撤销全部租约，确认切换前 Redis 租约、本地租约、SQL `used_slots`、控制面 holdings 和 pending intent 均为空。
+3. 备份数据库与审计库；使用 SQLite 时同时备份 SQLite `.key` 侧车文件。部署能完成控制面迁移的新节点。
+4. 先做只读对账，验证 `used_slots = SUM(prepared/active/releasing holdings.slots)`。
+5. 调用 `enable_control_plane()`，确认 binding 已启用控制面后再恢复写入与流量。
+
+方法拒绝非 `sqlite/mysql + redis`、`fail_open=True` 或未排空池。默认不会从 Redis 快照和切换前 SQL 计数猜测 holding；无法确认的持有必须保留并人工对账。若已停写且能确认切换前 Redis 租约与 SQL `used_slots` 精确一致，可显式调用 `enable_control_plane(backfill=True)` 导入持有；任何资源、token、consumer mutex 或槽位不匹配都会拒绝整个切换事务。切换是单向的，没有运行时自动 down-migration；回滚必须停写并恢复启用控制面前的备份。
+
+## 原子准入与恢复
+
+启用控制面后，acquire 在 SQL 事务内强制 consumer 上限、重复持有、mutex、资源状态/version 与槽位条件，并递增 `allocation_seq` 作为 resource fence。release/revoke 按 token + fence 条件归还，迟到请求不会误扣新持有者槽位。每个实例都可修复不变量、重建 Redis 投影和接管过期 intent，不需要单写入 leader。
+
+SQL 提交后、Redis confirm 前后或适配器钩子前后崩溃，都先回读权威状态再恢复。外部钩子按 at-least-once 设计，必须按 `event_id` 去重并接受 owner generation/resource fence 保护。状态机、幂等与请求 hash 见 [ControlPlane：Intent 与 Holding](../reference/control-plane.md#intent-与-holding)。
 
 ## fail-closed
 
-协调端连接或操作失败时抛 `BackendUnavailable`，不会静默降级为本地内存状态。Redis 连接与操作带 5 秒超时，强制 RESP2 以兼容 Redis < 6。
+启用控制面后禁止 `fail_open`。Redis 命令面不可用时，acquire/renew 抛 `BackendUnavailable`；release/revoke 可凭 SQL 完成，并延迟清理 Redis 投影。默认协调路径默认 fail-closed，显式 `fail_open=True` 才会按本地状态继续，但其他实例看不到降级期间的新租约，可能重复占用。
 
-需要“协调端抖动时本实例继续工作”的场景，可以显式开启 `PoolConfig(fail_open=True)`：注册、续约、归还遇到 `BackendUnavailable` 时不再抛错，而是记录 `pool.<name>.fail_open_total`、发布 `coordination_degraded` 事件，并按本地状态继续。此时其他实例看不到本实例的新租约，可能重复占用同一资源——只建议在同实例独占资源、或短时抖动可接受的部署中开启；默认仍是 fail-closed。
+Redis 连接与操作带 5 秒超时，并强制 RESP2 以兼容 Redis < 6。该超时与 `/readyz` 的 300ms Redis 探针预算是两回事。
 
-## 优雅停机
+## 重启对账 {#restart-reconcile}
 
-`PoolConfig(drain_timeout=...)` 大于 0 时，`close()` 会先停止接收新获取，等待在途租约归还最多 `drain_timeout` 秒；到期仍未归还的租约由 `force_revoke(reason="drain_timeout")` 强制回收。默认 `0.0` 表示立即关闭。
+默认协调路径的 `Pool.start()` 从协调端存活租约重设存储占用；Redis 协调记录丢失可能导致其他实例看不到在途租约，因此必须把 Redis 当持久化组件部署。
+
+启用控制面后，`Pool.start()` 从 SQL holdings 恢复占用中投影，并处理过期 holding/intent。Redis 投影损坏或丢失不会把已释放租约复活；数据库终态与 fence 阻止旧投影覆盖新持有。`reconcile` 在控制面无 leader，默认协调路径仍使用 `try_leader` 限制重复扫描。
+
+## 优雅停机与滚动升级
+
+`PoolConfig(drain_timeout=...)` 大于 0 时，`close()` 停止新获取，等待在途租约归还；超时后由 `force_revoke(reason="drain_timeout")` 强制回收。默认 `0.0` 立即关闭。多实例切换前还要摘流量并等待其他实例排空。
+
+启用控制面后，配置以不可变版本和数据库 head 为权威；兼容节点先部署并 ready，再发布/切换 head。实例启动时加载数据库 head，并由 `ConfigPoller` 每 5 秒轮询数据库和 Redis 唤醒提示；获取租约前会拒绝本地配置落后于权威 head 的实例。配置发布后，所有实例仍需部署兼容的适配器代码，运行时不会分发 Python 代码。
 
 ## 隔离约束
 
@@ -38,18 +63,31 @@
 
 ## 锁与重试
 
-- SQLite 写路径对 `database is locked` 做最多 3 次短重试；仍有高频并发写时优先 MySQL。
-- 版本 CAS 冲突抛 `VersionConflict`；调用方重新读取后重试。
-- 多实例下租约状态以协调端为准；本地 `pool._leases` 只是缓存。
+- 启用控制面后，SQLite 写路径使用 `BEGIN IMMEDIATE`；MySQL 使用 InnoDB 事务和固定锁顺序。仍有高频并发写时优先 MySQL。
+- 版本/head CAS 冲突抛 `VersionConflict`；调用方重新读取后重试，不能盲重放写操作。
+- 启用控制面后，权威租约状态在 SQL；Redis 与本地 `pool._leases` 都是投影/缓存。
 
-## 运维检查
+## 幂等获取
+
+默认协调路径配置 Redis 时，`Purser` 使用 Redis 幂等存储；占位在慢获取期间按 TTL 续期，缓存写入失败或取消会归还已取得租约。
+
+启用控制面后另有持久 `operation_intents`：同池同 operation 同幂等键共享一个 intent，规范化请求 hash 不同抛 `IntentConflict`；未完成操作可由其他实例按 owner generation 接管，终态结果重放而不会再次占槽。acquire 只重放仍 active 的 holding。该语义要求各实例连接同一数据库与 Redis，并使用 NTP 同步时钟。
+
+## Readiness 与运维检查
+
+`/healthz` 只表示进程存活；`/readyz` 会探测 schema、数据库、Redis、binding、对账、配置/manifest 与心跳。数据库探针预算 500ms、Redis PING 300ms、总预算 1s、缓存 1s；关键失败返回 `503`，时钟偏差和 intent 积压可返回 warning。
 
 ```bash
+curl http://127.0.0.1:8000/healthz
 curl http://127.0.0.1:8000/readyz
-curl http://127.0.0.1:8000/service
-curl http://127.0.0.1:8000/audit/verify
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+  http://127.0.0.1:8000/service
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+  http://127.0.0.1:8000/audit/verify
 ```
 
-`/service` 返回当前 `storage` / `coordination` 与池列表，用于确认每个实例确实接入了同一套后端。
+`/service` 返回当前 `storage` / `coordination` 与池列表；每个实例都必须接入同一套后端。启用控制面后，异步 `ban` 返回 `202 + intent_id`，可通过 `GET /operations/{intent_id}` 查询持久进度。
 
-相关页面：[后端配置示例](backend-configuration.md)、[生产检查清单](production-checklist.md)、[可观测性](observability.md)。
+真实后端验证使用专用 `PURSER_TEST_REDIS_URL` / `PURSER_TEST_MYSQL_URL`；跳过真实用例或仅通过 fakeredis 不代表已验证多进程生产语义。
+
+相关页面：[ControlPlane](../reference/control-plane.md)、[后端配置示例](backend-configuration.md)、[生产检查清单](production-checklist.md)、[可观测性](observability.md)、[数据保留](data-retention.md)。

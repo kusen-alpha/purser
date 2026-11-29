@@ -30,7 +30,7 @@ Resource(
 | `expires_at` | <code>float &#124; None</code> | 绝对过期时刻（epoch 秒）；过期后不再参与分配 |
 | `next_available_at` | <code>float &#124; None</code> | 冷却结束时刻；与消费者冷却、隔离合并为“最早可用时间” |
 | `mutex_group` | <code>str &#124; None</code> | 互斥组；同一 consumer 同时只能持有组内一个资源 |
-| `schedule_window` | <code>tuple[str, str] &#124; None</code> | `("HH:MM", "HH:MM")`，支持跨夜 |
+| `schedule_window` | <code>tuple[str, str] &#124; None</code> | `("HH:MM", "HH:MM")`，按所属池的 `PoolConfig.timezone` 解释，支持跨夜 |
 | `meta` | `dict` | 业务自定义元数据 + 系统标记；`user_meta` / `system_meta` 按归属拆分。框架写入的 `priority` / `preference` / `group` / `switched_from` 归入 `system_meta`；`meta` 为 `ResourceMeta`，支持类型化读写 |
 
 嵌套结构：

@@ -107,7 +107,7 @@ class UsageService:
                             and used_count >= resource.usage_quota
                         ):
                             next_available_at = now + self.ctx.cfg.quota_cooldown
-                        self.ctx.purser.bus.publish(
+                        self.ctx.bus.publish(
                             "quota_exhausted", self.ctx.name, rid=rid, trace_id=lease.trace_id
                         )
 

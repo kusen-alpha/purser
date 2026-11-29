@@ -24,9 +24,9 @@
 | --- | --- |
 | 导入资源与验活策略 | [导入与验活](import-and-validate.md) |
 | 接入代理与账号之外的新资源 | [自定义资源适配器](custom-resource-adapter.md) |
-| 在嵌入式、线程与进程运行时之间切换 | [门面族与运行时选择](facades.md) |
-| 在多线程中并发使用 | [同步 Purser：线程池示例](sync-facade.md#threadpool) |
-| 在同步代码中调用 | [同步 Purser](sync-facade.md) |
+| 在嵌入式、线程、进程与 HTTP 客户端之间选择 | [门面族与运行时选择](facades.md) |
+| 连接远程 REST 服务（异步或同步） | [HTTP 门面](facades.md#http-facades) |
+| 在同步代码中调用或在多线程中共享 | [同步 Purser（含线程池示例）](sync-facade.md#threadpool) |
 | 同主机多进程共享资源池 | [多进程使用](multiprocessing.md) |
 
 ### 部署与安全

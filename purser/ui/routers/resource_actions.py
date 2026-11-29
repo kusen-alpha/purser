@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from purser.errors import PurserError
 from purser.ui._helpers import coerce, http_purser_error, state_value
@@ -104,6 +105,71 @@ def build(ctx: UiContext) -> APIRouter:
             "resource": target.describe(moved),
         }
 
+    @router.post("/pools/{pool_name}/apply-defaults", response_model=None)
+    async def apply_defaults(
+        request: Request,
+        pool_name: str,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> dict[str, Any]:
+        operator, _ = ctx.require(request, write=True)
+        pool = ctx.pool_of(pool_name)
+
+        key = f"apply-defaults:{pool_name}:{idempotency_key}" if idempotency_key else None
+
+        async def do() -> dict[str, Any]:
+            applied = await pool.admin.apply_defaults(operator=operator)
+            ps.audit.record(
+                operator=operator,
+                action="apply_defaults",
+                pool=pool_name,
+                detail=applied,
+            )
+            return {"ok": True, **applied}
+
+        try:
+            return await ctx.idempotent(key, do)
+        except PurserError as exc:
+            raise http_purser_error(exc) from exc
+
+    @router.post(
+        "/pools/{pool_name}/resources/{rid}/switch", response_model=None
+    )
+    async def switch_resource(
+        request: Request,
+        pool_name: str,
+        rid: str,
+        body: dict[str, Any] | None = Body(None),  # noqa: B008
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> dict[str, Any]:
+        operator, _ = ctx.require(request, write=True)
+        pool = ctx.pool_of(pool_name)
+
+        key = f"switch:{pool_name}:{rid}:{idempotency_key}" if idempotency_key else None
+
+        async def do() -> dict[str, Any]:
+            resource = await pool.admin.switch_resource(
+                rid,
+                operator=operator,
+                reason=(body or {}).get("reason") or "api switch",
+            )
+            ps.audit.record(
+                operator=operator,
+                action="switch_resource",
+                pool=pool_name,
+                rid=rid,
+            )
+            return {
+                "ok": True,
+                "rid": rid,
+                "state": resource.state.value if resource else None,
+                "resource": pool.describe(resource) if resource else None,
+            }
+
+        try:
+            return await ctx.idempotent(key, do)
+        except PurserError as exc:
+            raise http_purser_error(exc) from exc
+
     @router.post("/pools/{pool_name}/resources/{rid}/{action}", response_model=None)
     async def resource_action(
         request: Request,
@@ -111,7 +177,7 @@ def build(ctx: UiContext) -> APIRouter:
         rid: str,
         action: str,
         body: dict[str, Any] | None = Body(None),  # noqa: B008
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | JSONResponse:
         operator, _ = ctx.require(request, write=True)
         pool = ctx.pool_of(pool_name)
         fn = write_actions.get(action)
@@ -164,6 +230,22 @@ def build(ctx: UiContext) -> APIRouter:
             except PurserError as exc:
                 raise http_purser_error(exc) from exc
             return {"ok": True, "rid": rid, "state": target.value}
+        if action == "ban":
+            try:
+                intent_id = await pool.admin.start_ban(
+                    rid,
+                    reason=(body or {}).get("reason") or "api ban",
+                    operator=operator,
+                )
+            except PurserError as exc:
+                raise http_purser_error(exc) from exc
+            if intent_id is not None:
+                return JSONResponse(
+                    status_code=202,
+                    content={"ok": True, "intent_id": intent_id, "state": "banning"},
+                )
+            res = await pool.get(rid)
+            return {"ok": True, "rid": rid, "state": res.state.value if res else None}
         if fn is None:
             raise HTTPException(status_code=404, detail=f"unknown action {action!r}")
         try:

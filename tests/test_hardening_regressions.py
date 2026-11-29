@@ -440,8 +440,8 @@ async def test_sse_filters_by_pool(make_client):
     client, ps = make_client()
     client.post("/pools", json={"name": "pa", "kind": "fakecheck"}, headers=HEAD)
     client.post("/pools", json={"name": "pb", "kind": "fakecheck"}, headers=HEAD)
-    ps.bus.publish("noise", "pb", rid="x")
-    ps.bus.publish("signal", "pa", rid="r1")
+    ps.get_pool("pb").bus.publish("noise", "pb", rid="x")
+    ps.get_pool("pa").bus.publish("signal", "pa", rid="r1")
 
     payloads: list[dict] = []
     finished = asyncio.Event()
@@ -526,7 +526,6 @@ async def test_scheduler_tasks_run_independently():
         {"expired_retention": float("nan")},
         {"requalify_on_release": "yes"},
         {"scheduler_intervals": {"quota_reset": 0}},
-        {"schema_version": 2},
         {"scheduler": "bogus"},
         {"drain_timeout": -1},
         {"preempt_threshold": "5"},
@@ -582,6 +581,377 @@ async def test_redis_idempotency_store_roundtrip():
         await client.aclose()
 
 
+async def test_cross_instance_idempotent_acquire_replays_shared_lease(
+    shared_backend_harness, tmp_path
+):
+    client = fakeredis.aioredis.FakeRedis()
+    sqlite_path = str(tmp_path / "shared.sqlite3")
+    first = Purser(
+        maintenance_enabled=False,
+        storage="sqlite",
+        coordination="redis",
+        sqlite_path=sqlite_path,
+        redis_client=client,
+    )
+    second = Purser(
+        maintenance_enabled=False,
+        storage="sqlite",
+        coordination="redis",
+        sqlite_path=sqlite_path,
+        redis_client=client,
+    )
+    first.register_adapter(FakeChecker())
+    second.register_adapter(FakeChecker())
+    await first.start()
+    first_pool = first.create_pool("shared", "fakecheck")
+    rids = await seed(first_pool, n=2)
+    await second.start()
+    second_pool = second.create_pool("shared", "fakecheck")
+    try:
+        original = await first_pool.acquire(
+            AcquireRequest(consumer="c", idempotency_key="retry-1")
+        )
+        replayed = await second_pool.acquire(
+            AcquireRequest(consumer="c", idempotency_key="retry-1")
+        )
+        assert replayed.token == original.token
+        assert replayed.rid == original.rid
+        assert replayed.resource is not None
+        leases = await second_pool.leases(original.rid)
+        assert [lease.token for lease in leases] == [original.token]
+        resources = [await first_pool.storage.get("shared", rid) for rid in rids]
+        assert sum(resource.slots.used_slots for resource in resources if resource) == 1
+        await second_pool.release(replayed)
+        released = await first_pool.storage.get("shared", original.rid)
+        assert released is not None and released.slots.used_slots == 0
+    finally:
+        await first.close()
+        await second.close()
+        await client.aclose()
+
+
+async def test_cross_instance_replayed_lease_is_heartbeaten_locally(
+    shared_backend_harness, tmp_path
+):
+    client = fakeredis.aioredis.FakeRedis()
+    sqlite_path = str(tmp_path / "shared-heartbeat.sqlite3")
+    first = Purser(
+        maintenance_enabled=False,
+        storage="sqlite",
+        coordination="redis",
+        sqlite_path=sqlite_path,
+        redis_client=client,
+    )
+    second = Purser(
+        maintenance_enabled=False,
+        storage="sqlite",
+        coordination="redis",
+        sqlite_path=sqlite_path,
+        redis_client=client,
+    )
+    first.register_adapter(FakeChecker())
+    second.register_adapter(FakeChecker())
+    await first.start()
+    first_pool = first.create_pool(
+        "shared", "fakecheck", lease_ttl=0.2, heartbeat_interval=0.02
+    )
+    [rid] = await seed(first_pool, n=1)
+    await second.start()
+    second_pool = second.create_pool(
+        "shared", "fakecheck", lease_ttl=0.2, heartbeat_interval=0.02
+    )
+    try:
+        original = await first_pool.acquire(
+            AcquireRequest(consumer="c", idempotency_key="retry-heartbeat")
+        )
+        replayed = await second_pool.acquire(
+            AcquireRequest(consumer="c", idempotency_key="retry-heartbeat")
+        )
+        assert replayed.token == original.token
+        assert second_pool._lease.ctx.leases.get(original.token) is not None
+        first_pool._lease.ctx.leases.unregister(original.token)
+        await asyncio.sleep(0.45)
+        assert await second_pool._lease.ctx.coordination.get_lease(
+            "shared", original.token
+        ) is not None
+        resource = await second_pool.storage.get("shared", rid)
+        assert resource is not None and resource.slots.used_slots == 1
+        await second_pool.release(replayed)
+    finally:
+        await first.close()
+        await second.close()
+        await client.aclose()
+
+
+async def test_cross_instance_revoke_invalidates_local_idempotency_replay(
+    shared_backend_harness, tmp_path
+):
+    client = fakeredis.aioredis.FakeRedis()
+    sqlite_path = str(tmp_path / "shared-revoke.sqlite3")
+    first = Purser(
+        maintenance_enabled=False,
+        storage="sqlite",
+        coordination="redis",
+        sqlite_path=sqlite_path,
+        redis_client=client,
+    )
+    second = Purser(
+        maintenance_enabled=False,
+        storage="sqlite",
+        coordination="redis",
+        sqlite_path=sqlite_path,
+        redis_client=client,
+    )
+    first.register_adapter(FakeChecker())
+    second.register_adapter(FakeChecker())
+    await first.start()
+    first_pool = first.create_pool("shared", "fakecheck")
+    await seed(first_pool, n=2)
+    await second.start()
+    second_pool = second.create_pool("shared", "fakecheck")
+    try:
+        original = await first_pool.acquire(
+            AcquireRequest(consumer="c", idempotency_key="retry-revoked")
+        )
+        await second_pool.admin.force_revoke(
+            original.rid, operator="test", reason="foreign revoke"
+        )
+        replacement = await first_pool.acquire(AcquireRequest(consumer="c2"))
+        replayed = await first_pool.acquire(
+            AcquireRequest(
+                consumer="c",
+                idempotency_key="retry-revoked",
+                timeout=0.5,
+                ignore_cooldown=True,
+            )
+        )
+        assert replayed.token != original.token
+        assert replayed.token != replacement.token
+        assert await second_pool._lease.ctx.coordination.get_lease(
+            "shared", original.token
+        ) is None
+        await first_pool.release(replayed)
+        await first_pool.release(replacement)
+    finally:
+        await first.close()
+        await second.close()
+        await client.aclose()
+
+
+async def test_concurrent_cross_instance_idempotency_does_not_double_acquire(
+    shared_backend_harness, tmp_path, monkeypatch
+):
+    client = fakeredis.aioredis.FakeRedis()
+    sqlite_path = str(tmp_path / "shared.sqlite3")
+    first = Purser(
+        maintenance_enabled=False,
+        storage="sqlite",
+        coordination="redis",
+        sqlite_path=sqlite_path,
+        redis_client=client,
+    )
+    second = Purser(
+        maintenance_enabled=False,
+        storage="sqlite",
+        coordination="redis",
+        sqlite_path=sqlite_path,
+        redis_client=client,
+    )
+    first.register_adapter(FakeChecker())
+    second.register_adapter(FakeChecker())
+    await first.start()
+    first_pool = first.create_pool("shared", "fakecheck")
+    rids = await seed(first_pool, n=2)
+    await second.start()
+    second_pool = second.create_pool("shared", "fakecheck")
+    try:
+        request = AcquireRequest(consumer="c", idempotency_key="retry-race")
+        claimed = asyncio.Event()
+        proceed = asyncio.Event()
+        real_acquire = first_pool._lease._acquire_request
+
+        async def paused_acquire(acquire_request):
+            claimed.set()
+            await proceed.wait()
+            return await real_acquire(acquire_request)
+
+        monkeypatch.setattr(first_pool._lease, "_acquire_request", paused_acquire)
+        first_acquire = asyncio.create_task(first_pool.acquire(request))
+        await asyncio.wait_for(claimed.wait(), 1.0)
+        with pytest.raises(ConfigError, match="already being processed"):
+            await second_pool.acquire(request)
+        proceed.set()
+        acquired = await asyncio.wait_for(first_acquire, 1.0)
+        resources = [await first_pool.storage.get("shared", rid) for rid in rids]
+        assert sum(resource.slots.used_slots for resource in resources if resource) == 1
+        await first_pool.release(acquired)
+    finally:
+        await first.close()
+        await second.close()
+        await client.aclose()
+
+
+async def test_idempotency_cache_write_failure_releases_acquired_lease(
+    make_pool, monkeypatch
+):
+    pool = make_pool(max_slots=1)
+    [rid] = await seed(pool, n=1)
+
+    async def fail_put(self, key, result):
+        raise RuntimeError("cache unavailable")
+
+    monkeypatch.setattr(type(pool._lease.ctx.purser.idempotency), "aput", fail_put)
+    with pytest.raises(RuntimeError, match="cache unavailable"):
+        await pool.acquire(AcquireRequest(consumer="c", idempotency_key="cache-fail"))
+
+    resource = await pool.get(rid)
+    assert resource is not None and resource.slots.used_slots == 0
+    assert await pool._lease.ctx.coordination.active(pool.name) == []
+
+
+async def test_idempotency_cache_write_cancellation_releases_acquired_lease(
+    make_pool, monkeypatch
+):
+    pool = make_pool(max_slots=1)
+    [rid] = await seed(pool, n=1)
+    entered = asyncio.Event()
+
+    async def block_put(self, key, result):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(type(pool._lease.ctx.purser.idempotency), "aput", block_put)
+    acquiring = asyncio.create_task(
+        pool.acquire(AcquireRequest(consumer="c", idempotency_key="cache-cancel"))
+    )
+    await asyncio.wait_for(entered.wait(), 1.0)
+    acquiring.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await acquiring
+
+    resource = await pool.get(rid)
+    assert resource is not None and resource.slots.used_slots == 0
+    assert await pool.acquire(AcquireRequest(consumer="c2", timeout=0.2))
+
+
+async def test_idempotency_cache_write_failure_completes_inflight_waiters(
+    make_pool, monkeypatch
+):
+    pool = make_pool(max_slots=1)
+    [rid] = await seed(pool, n=1)
+    entered = asyncio.Event()
+    proceed = asyncio.Event()
+
+    async def blocked_put(self, key, result):
+        entered.set()
+        await proceed.wait()
+        raise RuntimeError("cache unavailable")
+
+    monkeypatch.setattr(type(pool._lease.ctx.purser.idempotency), "aput", blocked_put)
+    request = AcquireRequest(consumer="c", idempotency_key="cache-waiters")
+    first = asyncio.create_task(pool.acquire(request))
+    await asyncio.wait_for(entered.wait(), 1.0)
+    second = asyncio.create_task(pool.acquire(request))
+    await asyncio.sleep(0)
+    proceed.set()
+    results = await asyncio.wait_for(
+        asyncio.gather(first, second, return_exceptions=True), 1.0
+    )
+    assert all(isinstance(result, RuntimeError) for result in results)
+    resource = await pool.get(rid)
+    assert resource is not None and resource.slots.used_slots == 0
+
+
+async def test_idempotency_claim_survives_slow_acquire(
+    shared_backend_harness, tmp_path, monkeypatch
+):
+    client = fakeredis.aioredis.FakeRedis()
+    first = Purser(
+        maintenance_enabled=False,
+        coordination="redis",
+        redis_client=client,
+    )
+    second = Purser(
+        maintenance_enabled=False,
+        coordination="redis",
+        redis_client=client,
+    )
+    for ps in (first, second):
+        ps.register_adapter(FakeChecker())
+        await ps.start()
+    first_pool = first.create_pool("shared", "fakecheck")
+    second_pool = second.create_pool("shared", "fakecheck")
+    await seed(first_pool, n=1)
+    first.idempotency.ttl = 1.1
+    entered = asyncio.Event()
+    proceed = asyncio.Event()
+    real_acquire = first_pool._lease._acquire_request
+
+    async def paused_acquire(request):
+        entered.set()
+        await proceed.wait()
+        return await real_acquire(request)
+
+    monkeypatch.setattr(first_pool._lease, "_acquire_request", paused_acquire)
+    try:
+        request = AcquireRequest(consumer="c", idempotency_key="slow-claim")
+        acquiring = asyncio.create_task(first_pool.acquire(request))
+        await asyncio.wait_for(entered.wait(), 1.0)
+        await asyncio.sleep(1.35)
+        with pytest.raises(ConfigError, match="already being processed"):
+            await second_pool.acquire(request)
+        proceed.set()
+        lease = await asyncio.wait_for(acquiring, 1.0)
+        await first_pool.release(lease)
+    finally:
+        await first.close()
+        await second.close()
+        await client.aclose()
+
+
+async def test_idempotency_claim_cancellation_after_commit_is_released(
+    shared_backend_harness, monkeypatch
+):
+    client = fakeredis.aioredis.FakeRedis()
+    ps = Purser(
+        maintenance_enabled=False,
+        coordination="redis",
+        redis_client=client,
+    )
+    ps.register_adapter(FakeChecker())
+    await ps.start()
+    pool = ps.create_pool("p", "fakecheck")
+    await seed(pool, n=1)
+    committed = asyncio.Event()
+    proceed = asyncio.Event()
+    real_set = client.set
+
+    async def delayed_set(*args, **kwargs):
+        result = await real_set(*args, **kwargs)
+        committed.set()
+        await proceed.wait()
+        return result
+
+    monkeypatch.setattr(client, "set", delayed_set)
+    try:
+        acquiring = asyncio.create_task(
+            pool.acquire(AcquireRequest(consumer="c", idempotency_key="cancel-claim"))
+        )
+        await asyncio.wait_for(committed.wait(), 1.0)
+        acquiring.cancel()
+        await asyncio.sleep(0)
+        proceed.set()
+        with pytest.raises(asyncio.CancelledError):
+            await acquiring
+        lease = await pool.acquire(
+            AcquireRequest(consumer="c", idempotency_key="cancel-claim", timeout=0.5)
+        )
+        await pool.release(lease)
+    finally:
+        await ps.close()
+        await client.aclose()
+
+
 async def test_purser_uses_redis_idempotency_when_configured():
     client = fakeredis.aioredis.FakeRedis()
     ps = Purser(maintenance_enabled=False, redis_client=client)
@@ -592,6 +962,42 @@ async def test_purser_uses_redis_idempotency_when_configured():
     finally:
         await ps.close()
         await client.aclose()
+
+
+async def test_purser_closes_owned_redis_idempotency_client(monkeypatch):
+    client = fakeredis.aioredis.FakeRedis()
+    closed = False
+    original_close = client.aclose
+
+    async def tracked_close():
+        nonlocal closed
+        closed = True
+        await original_close()
+
+    monkeypatch.setattr(client, "aclose", tracked_close)
+    monkeypatch.setattr("redis.asyncio.from_url", lambda *args, **kwargs: client)
+    ps = Purser(maintenance_enabled=False, redis_url="redis://fake")
+    await ps.idempotency.aput("k", {"n": 1})
+    await ps.close()
+    assert closed
+
+
+async def test_purser_does_not_close_injected_redis_client(monkeypatch):
+    client = fakeredis.aioredis.FakeRedis()
+    closed = False
+    original_close = client.aclose
+
+    async def tracked_close():
+        nonlocal closed
+        closed = True
+        await original_close()
+
+    monkeypatch.setattr(client, "aclose", tracked_close)
+    ps = Purser(maintenance_enabled=False, redis_client=client)
+    await ps.idempotency.aput("k", {"n": 1})
+    await ps.close()
+    assert not closed
+    await client.aclose()
 
 
 def test_all_exceptions_are_exported_from_top_level():

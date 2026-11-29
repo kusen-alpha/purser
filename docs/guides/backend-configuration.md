@@ -1,6 +1,6 @@
 # 后端配置示例
 
-Purser 把状态拆成两个独立平面：**存储层（storage）** 保存资源主数据、状态、槽位与密文；**协调层（coordination）** 跟踪在途租约、心跳与唤醒。后端按**池**配置，`Purser(...)` 只是建池时的默认值。两平面的丢失语义见 [多实例部署](multi-instance.md)，字段级说明见 [配置参考](../reference/configuration.md) 与 [后端契约](../reference/python-api/backends.md)。
+Purser 把状态拆成两个独立平面：**存储层（storage）** 保存资源主数据、状态、槽位与密文；**协调层（coordination）** 跟踪在途租约、心跳与唤醒。默认协调路径把 Redis 协调记录作为运行期租约状态；启用控制面后则把 SQLite/MySQL 作为唯一权威，Redis 只保存可重建投影与唤醒。后端按**池**配置，`Purser(...)` 只是建池时的默认值。两平面的丢失语义见 [多实例部署](multi-instance.md)，字段级说明见 [配置参考](../reference/configuration.md) 与 [后端契约](../reference/python-api/backends.md)。
 
 ## 场景一：本地开发（内存存储 + 内存协调）
 
@@ -50,7 +50,7 @@ purser serve
 
 ## 场景三：多实例（sqlite/mysql + Redis 协调） {#multi-instance-setup}
 
-多个进程共享同一批资源：存储用共享的 sqlite/mysql，调度用 redis。协调 Redis 必须按持久化组件部署（AOF），不能当纯缓存。
+多个进程共享同一批资源：存储用共享的 sqlite/mysql，调度用 redis。仅配置这两个后端时池仍使用默认协调路径；必须按[多实例部署](multi-instance.md)停写排空，并显式调用 `await pool.enable_control_plane()` 才启用控制面。默认协调路径的 Redis 必须按持久化组件部署（AOF），不能当纯缓存；启用控制面后 Redis 投影丢失可从 SQL 重建，但仍需高可用、独立 DB 与持久化以降低中断。
 
 ```bash
 export PURSER_STORAGE=sqlite
@@ -85,10 +85,12 @@ pool = ps.create_pool(name="proxies", kind="proxy")
 
 准备与注意：
 
-- Redis 推荐独立 DB（如 `/2`），避免与其它业务混用；当前公开接口不暴露 key 前缀，键统一以 `purser:` 开头。开启 AOF（`appendfsync everysec` 或更强）并纳入高可用方案；
+- Redis 推荐独立 DB（如 `/2`），避免与其它业务混用；默认协调路径的键以 `purser:` 开头，控制面使用 `purser:cp:v2:{pool}:...`。开启 AOF（`appendfsync everysec` 或更强）并纳入高可用方案；
+- 启用控制面后禁止 `fail_open=True`。SQL 是 holding/intent/事件/用量的权威，Redis 故障时 acquire/renew 失败关闭，release/revoke 可凭 SQL 完成并延迟清理投影；
 - MySQL 需先建库（utf8mb4），连接失败抛 `BackendUnavailable`；id 超过 255 字符需要投影；
-- 强制 RESP2 以兼容 Redis < 6，连接与操作带 5 秒超时，fail-closed；
-- 同一进程内不要创建两个共享同一后端的实例，会抛 `IsolationConflict`。
+- 强制 RESP2 以兼容 Redis < 6，普通连接与操作带 5 秒超时；`/readyz` 的 Redis PING 另有 300ms 探针预算；
+- 同一进程内不要创建两个共享同一后端的实例，会抛 `IsolationConflict`；
+- 启用控制面没有隐式回填，也没有运行时自动 down-migration；切换前 Redis 租约与 SQL 槽位精确一致时可显式使用 `enable_control_plane(backfill=True)`。回滚使用停写后的切换前备份。
 
 ## 每池覆盖后端
 
@@ -109,8 +111,8 @@ pool2 = ps.create_pool(name="accounts", kind="account", storage="memory")  # 单
 
 ```bash
 curl http://127.0.0.1:8000/readyz
-curl http://127.0.0.1:8000/service    # 每个实例的 storage / coordination 必须一致
-curl http://127.0.0.1:8000/audit/verify
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" http://127.0.0.1:8000/service    # 每个实例的 storage / coordination 必须一致
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" http://127.0.0.1:8000/audit/verify
 ```
 
 相关页面：[多实例部署](multi-instance.md)、[配置参考](../reference/configuration.md)、[安全模型](security.md)。

@@ -74,14 +74,14 @@ def test_health_quota_boundaries():
 def test_metrics_endpoint_renders_text(make_client):
     client, _ = make_client()
     client.post("/pools", json={"name": "px", "kind": "fakecheck"}, headers=auth("admin-key"))
-    resp = client.get("/metrics")
+    resp = client.get("/metrics", headers=auth("admin-key"))
     assert resp.status_code == 200
     assert "text/plain" in resp.headers["content-type"]
     assert "purser_" in resp.text
 
 
 def test_open_mode_include_secrets(make_client):
-    client, _ = make_client(api_key=None, readonly_key=None)
+    client, _ = make_client(api_key=None, readonly_key=None, loopback=True)
     client.post("/pools", json={"name": "acc", "kind": "account"})
     client.post(
         "/pools/acc/resources",

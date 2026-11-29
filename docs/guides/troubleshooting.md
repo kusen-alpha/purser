@@ -77,8 +77,8 @@ curl http://127.0.0.1:8000/readyz
 ```
 
 - Redis/MySQL 连接串、网络、认证；
-- Redis 是否配置了持久化（多实例下不能当纯缓存）；
-- 恢复连接后由启动对账收敛，不要在故障期间反复重建池。
+- 默认协调路径检查 Redis 是否配置持久化，多实例下不能当纯缓存；启用控制面后检查 SQL 权威数据与 Redis 投影重建；
+- 恢复连接后按运行时对账：默认协调路径从存活协调租约收敛槽位；控制面从 SQL holdings 重建投影并处理过期 holding/intent。不要在故障期间反复重建池。
 
 ### 调度器通信异常
 
@@ -102,13 +102,13 @@ token 不匹配或乐观锁冲突。通常发生在：
 
 - 用旧租约（已被撤销/过期/其他实例归还）再次归还；
 - 同一资源被并发强制撤销；
-- 存储侧槽位与协调层 token 对不上。
+- 默认协调路径中存储侧槽位与协调层 token 对不上；控制面中 SQL holding、fence 或 owner generation 不匹配。
 
 先重新读取租约状态，再决定重试；不要盲目重复 `release()`。
 
 **`LeaseLost`**
 
-租约在持有期间消失：协调层重置、TTL 到期、reaper 判定失联。检查心跳是否仍在运行、进程是否长时间阻塞事件循环、Redis 是否被清空。重新获取资源。
+持有期间租约失效。默认协调路径中可能是协调层重置、TTL 到期或 reaper 判定失联；启用控制面后以 SQL holding/intent 为准，单独丢失 Redis 投影不等于 SQL 持有丢失。检查心跳是否仍在运行、进程是否长时间阻塞事件循环、默认协调路径的 Redis 是否被清空，以及控制面 SQL holding/fence 是否已失效。确认失效后重新获取资源。
 
 **`LeaseExpired` / `LeaseLimitReached`**
 
@@ -117,7 +117,7 @@ token 不匹配或乐观锁冲突。通常发生在：
 
 ### 归还成功但槽位未释放
 
-如果 token 已不在协调端，`release()` 是幂等成功的，且不会扣减存储槽位——避免影响新持有者。确认不是重复归还。
+默认协调路径中，如果 token 已不在协调端，`release()` 是幂等成功的，且不会扣减存储槽位，以避免影响新持有者。启用控制面后，`release()` 以 SQL holding、fence 与 owner generation 为准，不能套用默认协调端的幂等规则推断结果。确认不是重复归还，并用 `pool.leases(rid=rid)` 查看当前占用。
 
 ## REST / 控制台
 
@@ -128,8 +128,11 @@ token 不匹配或乐观锁冲突。通常发生在：
 | `404` | 池/资源/租约 id 是否正确；池是否在另一个实例上 |
 | `409` | 状态/租约冲突；先读状态再重试，见上 |
 | `422` | 请求字段非法或字段校验失败；`detail` 可能是数组 |
+| `503` | 存储或协调后端不可用；检查后端连接，恢复后重试 |
 
-业务错误体统一是 `{"detail": "..."}`，不携带 `code` / `retryable`。需要结构化错误码时用 Python API 的 `error.code` / `is_retryable()`。
+业务错误体保留 `detail`，并携带稳定 `code` / `retryable`，例如
+`{"detail": "storage offline", "code": "backend_unavailable", "retryable": true}`。
+Python API 可直接读取 `error.code` / `is_retryable()`。
 
 控制台空白或“未授权”：
 
@@ -165,15 +168,14 @@ await pool.admin.validate_check(rid=rid, check="check_name")
 
 **SQLite `database is locked`**
 
-多个进程同时写同一个 SQLite 文件。SQLite 只适合单实例；多实例改用 MySQL，或让每个实例使用独立 SQLite 文件 + 共享 Redis 协调（仍要确认没有多个实例写同一文件）。
+多个进程同时写同一个 SQLite 文件。先确认是否只有一个受控写节点，并用 WAL、较短事务与合理 busy timeout 降低锁竞争。多实例必须共享**同一权威数据库**；每个实例使用独立 SQLite 文件、仅共享 Redis 会造成资源与槽位视图分裂，不是受支持部署。跨主机多实例优先 MySQL；同机多 worker 且不想引入 Redis 时使用 `LocalScheduler` + `spawn`。
 
-**重启后租约丢失**
+**重启后租约丢失或视图不一致**
 
-- `coordination="memory"`：租约只存在于进程内，重启即丢。
-- Redis 未开持久化或实例被清空。
-- 多实例没有共享 `PURSER_COORDINATION=redis`。
+- 默认运行时：`coordination="memory"` 的租约只存在于进程内，重启即丢；使用 Redis 时，`Pool.start()` 按协调端存活租约重设存储槽位。Redis 未开持久化、被清空或多实例未共享 `PURSER_COORDINATION=redis`，可能丢失在途租约并导致重复占用。
+- 启用控制面后：SQL holding/intent 是权威，`Pool.start()` 从 SQL holdings 重建 Redis 投影并处理过期记录。Redis 重启或投影丢失不等于 SQL 持有丢失；若 SQL 整库丢失，则按灾难恢复流程使用整库与审计库备份，使用 SQLite 时还需 `.key` 侧车文件。
 
-存储层只保存资源主数据；租约在协调层。两者要一起配置，见[多实例部署](multi-instance.md)。
+默认协调路径的运行期租约由协调端保存；控制面的 holding/intent 与槽位由 SQL 保存，Redis 只是投影。见[多实例部署](multi-instance.md)。
 
 ### 密钥错误或无法解密
 
@@ -197,9 +199,11 @@ await pool.admin.validate_check(rid=rid, check="check_name")
 1. 打开 `/metrics` 与 `/metrics/snapshot`，看是否有持续增长的失败计数。
 2. 导出事件历史与审计：
    ```bash
-   curl "http://127.0.0.1:8000/pools/proxies/events/history?limit=200"
-   curl "http://127.0.0.1:8000/audit?limit=200"
-   curl "http://127.0.0.1:8000/audit/verify"
+   curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+     "http://127.0.0.1:8000/pools/proxies/events/history?limit=200"
+   curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+     "http://127.0.0.1:8000/audit?limit=200"
+   curl -H "Authorization: Bearer $PURSER_READONLY_KEY" "http://127.0.0.1:8000/audit/verify"
    ```
 3. 最小化复现：单池、单资源、`import_validate="none"` + 手动 `validate_now()`，排除并发与标签因素。
 4. 附上版本、后端组合、异常类型与 `trace_id` 提问，见[常见问题](faq.md)。

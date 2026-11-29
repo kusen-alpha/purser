@@ -3,14 +3,61 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.0] - 2026-11-29
+
+### 变更（破坏性）
+
+- HTTP 服务未配置任何 API Key 时，不再对任意连接授予匿名 admin：仅 TCP 对端为
+  `127.0.0.1` / `::1` 的连接保留匿名 admin，非回环连接返回 `401`。配置任一密钥后
+  全部业务路由必须鉴权；本机无效 Bearer token 也不会回退匿名。仅 `/healthz`、
+  `/readyz` 始终公开，`/metrics`、OpenAPI 和控制台静态页同样受保护。
+- 监听非回环地址且未配置密钥时仍允许启动，但输出醒目警告。原来依赖匿名远程管理
+  的部署必须配置 `PURSER_API_KEY`，或把调用限制在本机。
+
+### 新增
+
+- 可选 `purser[http]` 依赖与 `HttpPurser` / `SyncHttpPurser` / `HttpPool` /
+  `SyncHttpPool` / `HttpLease` / `SyncHttpLease` 门面；支持事件迭代器与回调、
+  游标续读、保守重试、自动幂等键和服务端续约。
+- REST 补齐 ensure、generate、独立 Bundle 释放/GC、`apply_defaults`、
+  `switch_resource`、全局事件、acquire `affinity` 和 release `latency_ms`。
+- REST 错误响应保留 `detail`，新增稳定 `code` / `retryable`；HTTP 客户端据此重建
+  公共 `PurserError` 子类。
+
 ## [Unreleased]
 
 ### 变更（破坏性）
 
 - 资源标识参数与字段统一从 `resource_id` 改为 `rid`，不保留兼容；Python API、REST、UI、
-  本地 IPC、Redis 租约序列化、备份文档、测试和文档同步更新。本地 IPC 协议升至 2，
-  备份 `version` / `schema_version` 升至 2。升级时需清空旧协调层租约与幂等缓存，
-  旧备份不再兼容。
+  本地 IPC、Redis 租约序列化、备份文档、测试和文档同步更新。备份 `version` /
+  `schema_version` 当前值为 `2`。升级时需清空旧协调层租约与幂等缓存，旧备份不再兼容。
+- 删除没有实际迁移能力的 `PoolConfig.schema_version`；备份顶层 `schema_version` 保留。
+
+### 新增
+
+- `PoolConfig.event_queue_size` 现在控制每个池独立的事件队列与历史容量；池事件同步镜像到
+  进程级 `ps.bus`，跨池订阅保持可用。
+
+### 修复
+
+- 资源 `schedule_window` 改为按所属池的 `PoolConfig.timezone` 判断，与周期配额日重置统一；跨时区部署、跨夜窗口和夏令时切换不再依赖宿主机本地时区。
+- 续约对过期租约抛 `LeaseExpired`，对强制撤销租约抛 `LeaseRevoked`；获取时配额耗尽抛
+  `QuotaExceeded`。
+- `Purser.close()` 关闭通过 `redis_url` 内部创建的 Redis 幂等客户端，不关闭调用方注入的
+  `redis_client`。
+- 获取租约的取消补偿统一为单次归还，覆盖状态通知、协调注册和适配器回调阶段，避免重复
+  扣槽或泄漏槽位。
+- Redis 租约注册改为单次 Lua 原子写入，TTL 改为逐 token 的过期标记，短租约到期不再删除
+  同一资源上的长租约。
+- Bundle 公平配额检查与 marker 占位改为原子操作，拒绝重复 `bundle_id`，且失败清理不会
+  删除其他请求的 marker。reservation 增加获取代际 owner，后续写入、确认、保活和释放均校验
+  所有权；远程 admission 提交后取消也会清理本次 marker。
+- Redis 共享幂等键支持跨实例租约重放；首次并发同键请求通过分布式占位防止重复获取，冲突
+  请求明确报错。占位在慢获取期间自动续期，取消后可恢复远程提交结果并释放；缓存写入失败或
+  取消会归还已取得租约，同进程等待者不会悬挂。
+- 跨实例重放以协调端租约为准，并在重放实例注册本地心跳；外国实例撤销后不会重放陈旧 token。
+- Redis 续约改为单次 Lua 原子更新，保留并发用量与结果，且不会缩短已有到期时间或复活已释放
+  token。
 
 ## [0.6.0] - 2026-11-26
 

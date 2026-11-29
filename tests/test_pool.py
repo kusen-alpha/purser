@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from conftest import FakeChecker, seed
@@ -20,10 +22,12 @@ from purser.core.resource import (
 )
 from purser.core.state import ResourceState
 from purser.errors import (
+    BadState,
     ConfigError,
     NoSuitableResource,
     PoolEmpty,
     PoolExhausted,
+    QuotaExceeded,
     ResourceBusy,
 )
 
@@ -205,6 +209,39 @@ async def test_directed_acquire_and_busy_timeout(make_pool):
     assert again.rid == rid
 
 
+async def test_directed_acquire_honors_tags_cooldown_and_expiration(make_pool):
+    pool = make_pool()
+    now = time.time()
+    await pool.import_resources(
+        [
+            {"id": "tagged", "tags": ["gold"]},
+            {"id": "cooling", "next_available_at": now + 60},
+            {"id": "expired", "expires_at": now - 1},
+        ],
+        import_validate="on_import",
+    )
+    with pytest.raises(ResourceBusy):
+        await pool.acquire(
+            AcquireRequest(rid="tagged", tags=frozenset({"silver"}), timeout=0)
+        )
+    with pytest.raises(ResourceBusy):
+        await pool.acquire(AcquireRequest(rid="cooling", timeout=0))
+    with pytest.raises((ResourceBusy, BadState)):
+        await pool.acquire(AcquireRequest(rid="expired", timeout=0))
+    assert (await pool.get("expired")).state is ResourceState.SUSPENDED
+
+
+async def test_directed_acquire_honors_schedule_window(make_pool):
+    pool = make_pool()
+    [rid] = await seed(pool, n=1)
+    closed_at = (datetime.now(ZoneInfo("Asia/Shanghai")) + timedelta(minutes=5)).strftime("%H:%M")
+    await pool.admin.update_resource(
+        rid, schedule_window=[closed_at, closed_at], reason="test"
+    )
+    with pytest.raises(ResourceBusy):
+        await pool.acquire(AcquireRequest(rid=rid, timeout=0))
+
+
 async def test_duplicate_hold_returns_existing_lease(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
@@ -302,8 +339,10 @@ async def test_usage_quota_metering(make_pool):
         await pool.release(lease, used=1)
     res = await pool.get(rid)
     assert res.state is ResourceState.QUOTA_EXHAUSTED and res.used_count == 2
-    with pytest.raises(PoolExhausted):
+    with pytest.raises(QuotaExceeded):
         await pool.acquire(AcquireRequest(timeout=0))
+    with pytest.raises(QuotaExceeded):
+        await pool.acquire(AcquireRequest(rid=rid, timeout=0))
     await pool.admin.top_up(rid, operator="ops", amount=2)
     res = await pool.get(rid)
     assert res.state is ResourceState.IDLE and res.used_count == 0
@@ -507,6 +546,8 @@ async def test_request_level_check_rejection(make_pool, purser):
     records = [{"id": f"g-{i}", "host": "1.1.1.1", "port": i} for i in range(3)]
     await pool.import_resources(records, import_validate="on_import")
     with pytest.raises(NoSuitableResource):
+        await pool.acquire(AcquireRequest(rid="g-0", target="blocked-site", consumer="c"))
+    with pytest.raises(NoSuitableResource):
         await pool.acquire(AcquireRequest(target="blocked-site", consumer="c"))
     lease = await pool.acquire(AcquireRequest(target="ok-site", consumer="c"))
     assert lease is not None
@@ -523,6 +564,8 @@ async def test_site_failure_index_excludes_candidates(make_pool):
     )
     with pytest.raises(PoolExhausted):
         await pool.acquire(AcquireRequest(target="hot-site", timeout=0))
+    with pytest.raises(ResourceBusy):
+        await pool.acquire(AcquireRequest(rid=rid, target="hot-site", timeout=0))
     lease = await pool.acquire(AcquireRequest(target="cold-site"))
     assert lease.rid == rid
 

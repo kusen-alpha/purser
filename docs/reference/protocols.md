@@ -39,7 +39,7 @@ def summarize(lease: LeaseView) -> dict:
     }
 ```
 
-`Lease`（嵌入式）、`SyncLease`（同步门面）、`RemoteLease`（IPC）都满足它。注意 `resource` 在跨进程租约上可能为 `None`。
+`Lease`（嵌入式）、`SyncLease`（同步门面）、`RemoteLease`（IPC）都满足它。`HttpLease` 也提供同一组只读字段，`SyncHttpLease` 通过委托暴露这些字段。注意 `resource` 在跨进程与 HTTP 租约上可能为 `None`。
 
 ## `PoolProtocol`
 
@@ -74,17 +74,17 @@ def summarize(lease: LeaseView) -> dict:
 | `delete_pool(name, *, force=False, operator="system")` | 删除 |
 | `start()` / `close()` | 生命周期 |
 
-`Purser`、`ThreadPurser`、`ProcessPurser` 共享这组方法。`ProcessPurser` 的 `delete_pool` 通过 IPC 在调度进程执行。
+`Purser`、`ThreadPurser`、`ProcessPurser` 共享这组方法。`ProcessPurser` 的 `delete_pool` 通过 IPC 在调度进程执行。`HttpPurser` / `SyncHttpPurser` 不满足完整 `PurserProtocol`：它们没有本地 `adapters` / `pools`，池管理方法也涉及网络 I/O；共用方法名不代表签名或运行时归属相同。
 
 ## 能力差异
 
-| 能力 | `Purser` | `SyncPurser` | `ThreadPurser` | `ProcessPurser` | `RemotePool` |
-| --- | --- | --- | --- | --- | --- |
-| 数据面 | 异步 | 阻塞 | 异步 | 异步 | 异步 |
-| 完整 `pool.admin`（18 项） | 是 | 是 | 否（仅 `ban`/`unban`） | 否（仅 `ban`/`unban`） | 否（仅 `ban`/`unban`） |
-| 事件订阅 | 本进程 | 本进程 | 本进程 | 调度进程 | 否 |
-| 直接持有内核 | 是 | 是 | 是（专属线程） | 否 | 否 |
-| 可 pickle | 否 | 否 | 否 | attach 模式可 | 否 |
+| 能力 | `Purser` | `SyncPurser` | `ThreadPurser` | `ProcessPurser` | `HttpPurser` | `SyncHttpPurser` | `RemotePool` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 数据面 | 异步 | 阻塞 | 异步 | 异步 | 异步 | 阻塞 | 异步 |
+| 完整 `pool.admin`（18 项） | 是 | 是 | 否（仅 `ban`/`unban`） | 否（仅 `ban`/`unban`） | 是（REST） | 是（REST） | 否（仅 `ban`/`unban`） |
+| 事件订阅 | 本进程 | 本进程 | 本进程 | 调度进程 | 服务端 SSE | 服务端 SSE | 否 |
+| 直接持有内核 | 是 | 是 | 是（专属线程） | 否 | 否 | 否 | 否 |
+| 可 pickle | 否 | 否 | 否 | attach 模式可 | 否 | 否 | 否 |
 
 跨进程的其余管理操作可以经 `client.pool_call` 路由；见 [LocalScheduler](local-scheduler.md)。完整门面选型见[门面族与运行时选择](../guides/facades.md)。
 
