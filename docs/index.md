@@ -59,22 +59,48 @@
 
 ## 最小示例
 
-```python title="main.py"
-import asyncio
-from purser import Purser
+=== "上下文管理器"
+
+    ```python title="main.py"
+    import asyncio
+    from purser import Purser
 
 
-async def main():
-    ps = Purser()
-    pool = ps.create_pool(name="resources", kind="custom")
-    await pool.import_resources(records=[...])  # (1)!
+    async def main():
+        ps = Purser()
+        pool = ps.create_pool(name="resources", kind="custom")
+        await pool.upsert(records=[...])  # (1)!
 
-    async with pool.lease(consumer="worker") as lease:  # (2)!
-        print(lease.rid, lease.payload)
+        async with pool.lease(consumer="worker") as lease:  # (2)!
+            print(lease.rid, lease.payload)
 
 
-asyncio.run(main())
-```
+    asyncio.run(main())
+    ```
+
+=== "手动获取/归还"
+
+    ```python title="main.py"
+    import asyncio
+    from purser import Purser, UsageOutcome
+
+
+    async def main():
+        ps = Purser()
+        pool = ps.create_pool(name="resources", kind="custom")
+        await pool.upsert(records=[...])  # (1)!
+
+        lease = await pool.acquire(consumer="worker")  # (2)!
+        try:
+            print(lease.rid, lease.payload)
+        finally:
+            await pool.release(lease, outcome=UsageOutcome.OK)
+
+        await ps.close()
+
+
+    asyncio.run(main())
+    ```
 
 1. `[...]` 代表一组资源记录；小批量默认同步验活，导入返回即可分配。完整可运行示例见[嵌入式快速开始](getting-started/quickstart-async.md)。
 2. 首次获取会自动启动运行时；低频管理操作在 `pool.admin` 命名空间（如 `await pool.admin.ban(...)`）。

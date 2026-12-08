@@ -12,14 +12,14 @@ from purser import Purser
 from purser.core.lease import LeaseManager
 from purser.core.resource import AcquireRequest, Lease
 from purser.core.state import ResourceState
-from purser.errors import ConfigError, LeaseLimitReached
+from purser.errors import BadConfig, LeaseLimitReached
 
 
 async def test_release_negative_used_rejected(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.release(lease, used=-1)
     # Nothing was mutated: the slot is still held and the lease is untouched.
     res = await pool.get(rid)
@@ -59,27 +59,27 @@ async def test_use_limit_blocks_renewal(make_pool):
 async def test_top_up_rejects_nonpositive(make_pool):
     pool = make_pool(usage_quota=1)
     [rid] = await seed(pool, n=1)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.admin.top_up(rid, operator="ops", amount=0)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.admin.top_up(rid, operator="ops", amount=-1)
     await pool.admin.top_up(rid, operator="ops")  # full reset
 
 
-async def test_update_resource_rejects_bad_max_slots(make_pool):
+async def test_update_rejects_bad_max_slots(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
-    with pytest.raises(ConfigError):
-        await pool.admin.update_resource(rid, operator="ops", reason="x", max_slots=0)
-    with pytest.raises(ConfigError):
-        await pool.admin.update_resource(rid, operator="ops", reason="x", max_slots=-1)
-    updated = await pool.admin.update_resource(rid, operator="ops", reason="x", max_slots=2)
+    with pytest.raises(BadConfig):
+        await pool.admin.update(rid, operator="ops", reason="x", max_slots=0)
+    with pytest.raises(BadConfig):
+        await pool.admin.update(rid, operator="ops", reason="x", max_slots=-1)
+    updated = await pool.admin.update(rid, operator="ops", reason="x", max_slots=2)
     assert updated.slots.max_slots == 2
 
 
 async def test_empty_import_report(make_pool):
     pool = make_pool()
-    report = await pool.import_resources([])
+    report = await pool.upsert([])
     assert report.imported == 0 and report.errors == [] and report.batch_id
     assert await pool.counts() == {s: 0 for s in ResourceState}
 
@@ -101,7 +101,7 @@ async def test_restore_archived_requalifies(make_pool):
     await pool.release(lease)
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.ARCHIVED
-    await pool.admin.restore_resource(rid, operator="ops", reason="back")
+    await pool.admin.restore(rid, operator="ops", reason="back")
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.IDLE
 

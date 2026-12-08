@@ -10,7 +10,7 @@ from conftest import seed
 
 from purser import Allocator, allocator_names, register_allocator
 from purser.core.allocator import AllocationContext
-from purser.errors import BackendUnavailable, ConfigError, PoolExhausted
+from purser.errors import BackendUnavailable, BadConfig, PoolExhausted
 from purser.pool.leases import LeaseService
 
 
@@ -64,7 +64,7 @@ def test_allocator_registry_round_trip():
         def rank(self, candidates, ctx: AllocationContext):
             return []
 
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         register_allocator(Duplicate)
 
 
@@ -146,7 +146,7 @@ async def test_token_bucket_paces_acquires(make_pool):
 def test_token_bucket_requires_rate_limit():
     from purser.config import PoolConfig
 
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         PoolConfig(kind="fakecheck", scheduler="token_bucket")
 
 

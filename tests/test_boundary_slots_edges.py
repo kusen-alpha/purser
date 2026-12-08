@@ -13,7 +13,8 @@ from purser.backends.base import ResourcePatch
 from purser.core.health import HealthReport
 from purser.core.resource import AcquireRequest
 from purser.core.state import ResourceState
-from purser.errors import BadPayload, ConfigError, LeaseConflict
+from purser.errors import BadConfig, BadPayload, LeaseConflict
+from purser.pool.leases import LeaseService
 
 
 async def test_waiter_cancelled_during_wait_leaves_no_debt(make_pool):
@@ -43,7 +44,10 @@ async def _wait_until(predicate, timeout: float = 5.0) -> None:
         await asyncio.sleep(0.01)
 
 
-async def test_priority_waiter_overtakes_fifo(make_pool):
+async def test_priority_waiter_overtakes_fifo(make_pool, monkeypatch):
+    # Verify ranking, not serve-tick timing: disable the 0.1s tick so the
+    # release's inline serve is the only grantor.
+    monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 3600.0)
     pool = make_pool()
     await seed(pool, n=1)
     holder = await pool.acquire(AcquireRequest(consumer="holder"))
@@ -74,11 +78,11 @@ async def test_priority_waiter_overtakes_fifo(make_pool):
     await asyncio.gather(low, high)
 
 
-async def test_concurrent_validate_now_no_stuck(make_pool):
+async def test_concurrent_validate_no_stuck(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
     reports = await asyncio.gather(
-        pool.admin.validate_now(rid), pool.admin.validate_now(rid)
+        pool.admin.validate(rid), pool.admin.validate(rid)
     )
     assert all(isinstance(r, HealthReport) and r.alive for r in reports)
     res = await pool.get(rid)
@@ -184,7 +188,7 @@ async def test_restart_lost_archived_by_gc(tmp_path, storage_kind, coordination_
     ps2 = build()
     try:
         pool2 = ps2.create_pool("px", "fakecheck")
-        await pool2.admin.run_maintenance("lost_gc")
+        await pool2.admin.maintain("lost_gc")
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.ARCHIVED
     finally:
@@ -228,7 +232,7 @@ async def test_restart_validating_stale_gced(tmp_path, storage_kind, coordinatio
     ps2 = build()
     try:
         pool2 = ps2.create_pool("px", "fakecheck")
-        await pool2.admin.run_maintenance("validating_gc")
+        await pool2.admin.maintain("validating_gc")
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.QUARANTINED
     finally:
@@ -244,12 +248,12 @@ async def test_keyfile_corruption_raises_typed(tmp_path):
         sqlite_path=path,
     )
     pool = ps1.create_pool("px", "account")
-    await pool.import_resources([{"id": "r1", "username": "u", "password": "hunter2"}])
+    await pool.upsert([{"id": "r1", "username": "u", "password": "hunter2"}])
     await ps1.close()
     assert len(open(path + ".key", "rb").read()) == 32
     with open(path + ".key", "wb") as fh:
         fh.write(b"tooshort")
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         Purser(
             maintenance_enabled=False,
             storage="sqlite",
@@ -267,7 +271,7 @@ async def test_key_rotation_raises_bad_payload(tmp_path):
         sqlite_path=path,
     )
     pool = ps1.create_pool("px", "account")
-    await pool.import_resources([{"id": "r1", "username": "u", "password": "hunter2"}])
+    await pool.upsert([{"id": "r1", "username": "u", "password": "hunter2"}])
     await ps1.close()
     with open(path + ".key", "wb") as fh:  # rotate to another valid key
         fh.write(bytes(range(32)))
@@ -288,14 +292,14 @@ async def test_key_rotation_raises_bad_payload(tmp_path):
 async def test_use_limit_negative_rejected(make_pool):
     pool = make_pool()
     await seed(pool, n=1)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.acquire(AcquireRequest(use_limit=-1))
 
 
 async def test_query_negative_limit_rejected(make_pool):
     pool = make_pool()
     await seed(pool, n=1)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.query(limit=-1)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.query(offset=-1)

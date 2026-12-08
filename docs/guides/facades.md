@@ -2,7 +2,7 @@
 
 purser 只有一个内核，但内核可运行在三种运行时中：当前事件循环、专属线程、专属进程。门面族把三种运行时包装成同一套调用约定，让你按部署形态换一个类，业务代码不用改。
 
-日常只需要两个入口：单进程用 `Purser`，跨进程共享用 `LocalScheduler` + `connect()`；`SyncPurser` / `ThreadPurser` / `ProcessPurser` 是为同步代码、跨线程共享等特殊形态准备的备选项。
+日常只需要两个入口：单进程用 `Purser`，同主机跨进程共享用 `ProcessPurser`；需要阻塞客户端或发布环境变量地址时，再用它的底层 `LocalScheduler`。`SyncPurser` / `ThreadPurser` 用于同步代码与跨线程共享。
 
 ## 为什么没有 `AsyncPurser`
 
@@ -15,28 +15,30 @@ purser 只有一个内核，但内核可运行在三种运行时中：当前事�
 | `Purser` / `EmbeddedPurser` | 当前事件循环 | 同步 | `async` | 纯异步应用、单进程 |
 | `SyncPurser` | 专属事件循环线程 | 同步 | 同步（阻塞） | 同步代码、线程池 |
 | `ThreadPurser` | 专属事件循环线程 | 同步 | `async`（自动转线程） | 异步业务代码，但需要在线程间共享同一内核 |
-| `ProcessPurser` | 本机子进程（调度进程） | 同步 | `async`（IPC） | 多进程 worker 共享资源池 |
+| `ProcessPurser` | 本机子进程（调度进程） | 同步 | `async`（IPC） | 异步 worker 共享资源池 |
+| `SyncProcessPurser` | 本机子进程（调度进程） | 同步 | 同步（IPC） | 同步 worker 共享资源池 |
 
 所有门面遵循同一约定：
 
-- 管理方法（`register_adapter`、`create_pool`、`ensure_pool`、`get_pool`、`get_pool_names`，只读属性 `pools`）是同步调用；
-- `delete_pool()` 是异步的（要关闭池任务与后端连接）：`Purser` / `ThreadPurser` / `ProcessPurser` 用 `await`，`SyncPurser` 为同步调用；
-- 池对象都提供同一套异步数据方法（`acquire` / `release` / `renew` / `stats` / `import_resources` / `generate`、以及 `lease()` 异步上下文）；运维操作统一放在 `pool.admin` 命名空间（`validate_now` / `ban` / `drain` 等 18 项）；
+- 管理方法（`register_adapter`、`create_pool`、`ensure_pool`、`get_pool`、`pool_names`，只读属性 `pools`）是同步调用；
+- `delete_pool()` 是异步的（要关闭池任务与后端连接）：`Purser` / `ThreadPurser` / `ProcessPurser` 用 `await`，`SyncPurser` / `SyncProcessPurser` 为同步调用；
+- 池对象都提供同一套数据方法（`acquire` / `release` / `renew` / `stats` / `upsert` / `generate`、以及 `lease()` 上下文）；运维操作统一放在 `pool.admin` 命名空间（`validate` / `ban` / `drain` 等 18 项）；
 - `RemotePool` 经 IPC 在调度进程中执行数据面与只读目录方法（`query` / `counts` / `get` / `require` / `count_matching` / `batches` / `leases` / `describe`），并在 `connect()` 时做一次 `stats` 往返以填充 `kind` / `profile`；
-- 内嵌与线程门面的池提供 `start()` / `close()`（`async`，也可 `async with`）；`RemotePool` 的池生命周期归调度进程，客户端只负责关闭连接（`await pool.aclose()`，或 `async with`）。
+- 同步 worker 用 `SyncProcessPurser.attach()` 取得 `SyncRemotePool`，阻塞数据面与 `SyncPool` 同名同语义，同样提供只读目录与 `admin.ban` / `admin.unban`；
+- 内嵌与线程门面的池提供 `start()` / `close()`（`async`，也可 `async with`）；`RemotePool` / `SyncRemotePool` 的池生命周期归调度进程，客户端只负责关闭连接（`await pool.aclose()` / `pool.close()`，或 `async with` / `with`）。
 
 ### 能力矩阵
 
-| 能力 | `ResourcePool` / `ThreadPool` | `SyncPool` | `RemotePool` |
+| 能力 | `ResourcePool` / `ThreadPool` | `SyncPool` | `RemotePool` / `SyncRemotePool` |
 | --- | --- | --- | --- |
-| 数据面（`acquire` / `release` / `renew` / `lease`） | 支持 | 支持（阻塞） | 支持（IPC） |
-| 导入（`import_resources` / `generate`） | 支持 | 支持 | 支持（IPC） |
+| 数据面（`acquire` / `release` / `renew` / `lease`） | 支持 | 支持（阻塞） | 支持（IPC；`SyncRemotePool` 阻塞） |
+| 导入（`upsert` / `generate`） | 支持 | 支持 | 支持（IPC） |
 | 只读目录（`query` / `counts` / `get` / `require` / `count_matching` / `batches` / `leases` / `describe`） | 支持 | 支持 | 支持（IPC） |
 | 运维（`pool.admin`） | `ResourcePool` 18 项；`ThreadPool` 仅 `ban` / `unban` | 18 项 | 仅 `ban` / `unban`（其余经 `pool_call` 路由） |
 | 组合租约（`acquire_many` / bundles） | 支持 | 支持 | 未暴露 |
-| 报告 / 备份 / 事件（`report_usage` / `backup` / `restore_backup` / `events`） | 属 `Purser` 管理层 | 属 `SyncPurser` 管理层 | 未提供 |
+| 报告 / 备份 / 事件（`report_usage` / `backup` / `restore` / `events`） | 属 `Purser` 管理层 | 属 `SyncPurser` 管理层 | 未提供 |
 
-`Report/backup/event` 能力不随池对象暴露：`ThreadPurser` / `ProcessPurser` 目前只对齐池管理（`register_adapter` / `create_pool` / `ensure_pool` / `get_pool` / `get_pool_names` / `delete_pool`）。需要这些能力时直接使用 `Purser` 或 `SyncPurser`。
+`Report/backup/event` 能力不随池对象暴露：`ThreadPurser` / `ProcessPurser` 目前只对齐池管理（`register_adapter` / `create_pool` / `ensure_pool` / `get_pool` / `pool_names` / `delete_pool`）。需要这些能力时直接使用 `Purser` 或 `SyncPurser`。
 
 ```python
 from purser import AcquireRequest
@@ -44,7 +46,7 @@ from purser import AcquireRequest
 async with ProcessPurser() as ps:
     ps.register_adapter(adapter=AdapterSpec.of(MyAdapter, region="cn"))
     pool = ps.create_pool(name="accounts", kind="myadapter")
-    await pool.import_resources(records=[{"id": "a1"}])
+    await pool.upsert(records=[{"id": "a1"}])
     async with pool.lease(req=AcquireRequest(consumer="worker-1")) as lease:
         ...
 ```
@@ -62,17 +64,17 @@ async with ProcessPurser() as ps:
 async with ThreadPurser() as ps:
     ps.register_adapter(adapter=MyAdapter())
     pool = ps.create_pool(name="accounts", kind="myadapter")
-    await pool.import_resources(records=records)
+    await pool.upsert(records=records)
     async with pool.lease(consumer="worker") as lease:
         print(lease.payload)
 ```
 
 ## ProcessPurser
 
-`ProcessPurser` 把 `LocalScheduler` 包成 Purser 形状，调度进程仍是唯一权威。它有两种生命周期：
+`ProcessPurser` 是多进程场景的默认入口：把 `LocalScheduler` 包成 Purser 形状，调度进程仍是唯一权威；`SyncProcessPurser` 是其阻塞版，供同步 worker 使用。两者共享同一套生命周期：
 
 - **owned**（默认）：构造并启动自己的调度进程，`close()` 会关掉它；
-- **attach**（`address=`）：连接一个已存在的调度进程，`close()` 只关自己的 client。
+- **attach**（`address=` 或 `attach()`）：连接一个已存在的调度进程，`close()` 只关自己的 client。
 
 ```python
 # 父进程：owned
@@ -87,12 +89,25 @@ await ps.start()
 pool = ps.ensure_pool(name="accounts", kind="myadapter")   # 已存在则接上，未存在则创建
 ```
 
+同步 worker 用阻塞版，语法同 `SyncPurser`：
+
+```python
+from purser import SyncProcessPurser
+
+ps = SyncProcessPurser.attach()        # 地址来自 PURSER_LOCAL_SCHEDULER
+pool = ps.ensure_pool(name="accounts", kind="myadapter")
+with pool.lease(consumer="worker-1") as lease:
+    print(lease.payload)
+ps.close()
+```
+
 要点：
 
-- `create_pool()` 返回 `purser.RemotePool`，数据面与 `ResourcePool` 同名同语义；
+- `ProcessPurser.create_pool()` 返回 `purser.RemotePool`，`SyncProcessPurser` 返回 `purser.SyncRemotePool`；数据面都与本地池同名同语义；
 - attach 模式只持有地址与资源类型，因此可以 pickle 后传给子进程或线程池；owned 模式与 `Purser` 一样拒绝 pickle（`IsolationConflict`）；
 - 管理调用会按需启动 owned 调度进程，因此可以在 `start()` 之前先 `create_pool()`；`start()` 本身是一次健康检查；
-- `register_adapter` 只能传可跨 IPC 的描述：`AdapterSpec`、`{"path": ..., "kwargs": ...}` 映射、零参类，或零参可构造的实例。带 live 状态的 adapters 请在构造时用 `adapters=` 传入。
+- `register_adapter` 只能传可跨 IPC 的描述：`AdapterSpec`、`{"path": ..., "kwargs": ...}` 映射、零参类，或零参可构造的实例。带 live 状态的 adapters 请在构造时用 `adapters=` 传入；
+- `env()` 把地址写入 `PURSER_LOCAL_SCHEDULER`，供子进程用 `ProcessPurser.attach()` / `SyncProcessPurser.attach()` 自动读取；退出或 `close()` 时恢复原值。需要显式交接地址时用 `ps.address.to_env()`，owned / attach 行为一致。
 
 ### AdapterSpec 与远程注册
 
@@ -112,11 +127,11 @@ ps.register_adapter(adapter=AdapterSpec.of(MyAdapter, region="cn"))
 ## 如何选择
 
 ```text
-内核要在本进程内，业务是 async        → Purser（默认选择）
-内核要在别的进程，多个 worker 共享    → LocalScheduler + connect()
-内核要在本进程内，业务是同步代码      → SyncPurser
-内核要在本进程内，但要跨线程给 async 用 → ThreadPurser
-子进程形态但想要 Purser 同款管理面    → ProcessPurser
+内核在本进程，业务是 async              → Purser（默认选择）
+内核在本机子进程，多个 worker 共享      → ProcessPurser（异步 worker）/ SyncProcessPurser（同步 worker）
+内核在本进程，业务是同步代码            → SyncPurser
+内核在本进程，但要跨线程给 async 用     → ThreadPurser
+只需要调度进程的启停与地址发布          → LocalScheduler
 ```
 
 pcrawl 是这套约定的一个使用者：`PurserRuntime` 做运行模式选择（inline/async → `EmbeddedPurser`，thread/process → `ProcessPurser`），并把 `purser_runtime` 以统一门面交给 Spiders。多线程模式仍走 `ProcessPurser`，以保证与多进程一致的行为；`ThreadPurser` 目前不接入 pcrawl。
@@ -125,7 +140,7 @@ pcrawl 是这套约定的一个使用者：`PurserRuntime` 做运行模式选择
 
 - **同进程内的两个 `Purser` 实例不能共享** SQLite 文件、MySQL 库、Redis DB 或适配器实例；半共享会产生无法对账的租约/槽位视图，库在装配时抛 `IsolationConflict`。同线程共享一个实例是推荐用法。
 - **一个实例不能跨进程共享**：不可 pickle；`fork` 继承的实例在子进程首次调用时报错。
-- 需要跨进程共享同一资源集合时，用 `LocalScheduler` + `connect()`，不要传递 `Purser` 对象。
+- 需要跨进程共享同一资源集合时，用 `ProcessPurser` / `SyncProcessPurser`（worker 侧 attach 后 `ensure_pool`），不要传递 `Purser` 对象。
 - `PURSER_ALLOW_SHARED_BACKENDS=1` 只对“一个进程内模拟多主机”的测试脚手架放宽后端身份校验，不改变跨进程隔离。
 
 相关页面：[同步 Purser](sync-facade.md#threadpool)、[多进程使用](multiprocessing.md)、[LocalScheduler 参考](../reference/local-scheduler.md)。

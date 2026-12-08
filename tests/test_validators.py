@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import pytest
 from fastapi.testclient import TestClient
 
 from purser import (
-    ConfigError,
+    BadConfig,
     HealthReport,
     Purser,
     Resource,
@@ -17,16 +19,21 @@ from purser import (
 from purser.ui.server import create_app
 
 
+@dataclass(slots=True)
+class CheckedResource(Resource):
+    kind: str = "checked"
+
+
 class CheckedAdapter(ResourceAdapter):
     """Auto and manual validators; ``calls`` records execution order."""
 
-    kind = "checked"
+    resource_class = CheckedResource
 
     def __init__(self) -> None:
         self.calls: list[str] = []
 
     async def generate(self, spec: dict) -> Resource:
-        return Resource(id=spec["id"], kind=self.kind, payload=dict(spec))
+        return CheckedResource(id=spec["id"], payload=dict(spec))
 
     @validator(name="creds", both=True)
     async def check_creds(self, resource: Resource) -> HealthReport:
@@ -73,10 +80,10 @@ def test_validators_merge_across_mro_and_nearer_overrides():
 
 
 def test_duplicate_validator_name_raises():
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
 
         class Dup(ResourceAdapter):
-            kind = "dup"
+            resource_class = CheckedResource
 
             @validator(name="x")
             async def a(self, resource: Resource) -> HealthReport:
@@ -91,7 +98,7 @@ def test_sync_validator_rejected():
     with pytest.raises(TypeError):
 
         class Sync(ResourceAdapter):
-            kind = "sync"
+            resource_class = CheckedResource
 
             @validator(name="s")
             def check(self, resource: Resource) -> HealthReport:
@@ -102,7 +109,7 @@ async def test_both_true_failure_quarantines_and_short_circuits(purser):
     checker = CheckedAdapter()
     purser.register_adapter(checker)
     pool = purser.create_pool("checked-pool", "checked")
-    await pool.import_resources([{"id": "r1"}], import_validate="on_import")
+    await pool.upsert([{"id": "r1"}], import_validate="on_import")
 
     res = await pool.get("r1")
     assert res.state is ResourceState.QUARANTINED
@@ -113,7 +120,7 @@ async def test_both_true_passes_and_runs_in_order(purser):
     checker = CheckedAdapter()
     purser.register_adapter(checker)
     pool = purser.create_pool("checked-pool", "checked")
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "token": "abc"}], import_validate="on_import"
     )
 
@@ -126,7 +133,7 @@ async def test_manual_check_runs_only_that_check_and_skips_state(purser):
     checker = CheckedAdapter()
     purser.register_adapter(checker)
     pool = purser.create_pool("checked-pool", "checked")
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "token": "abc"}], import_validate="on_import"
     )
     checker.calls.clear()
@@ -144,11 +151,11 @@ async def test_manual_check_runs_only_that_check_and_skips_state(purser):
 async def test_unknown_validator_raises(purser):
     purser.register_adapter(CheckedAdapter())
     pool = purser.create_pool("checked-pool", "checked")
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "token": "abc"}], import_validate="on_import"
     )
 
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.admin.validate_check("r1", "nope")
 
 

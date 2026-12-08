@@ -102,7 +102,7 @@ def _seed(pool: SyncPool, n: int = 1) -> list[str]:
         {"id": f"r{i}", "host": "127.0.0.1", "port": 9100 + i}
         for i in range(n)
     ]
-    report = pool.import_resources(records, import_validate="on_import")
+    report = pool.upsert(records, import_validate="on_import")
     assert report.imported == n
     return [record["id"] for record in records]
 

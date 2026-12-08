@@ -210,7 +210,7 @@ class SyncPool:
         return self._snapshot_call(lambda: self._pool.counts())
 
     def stats(self) -> PoolStats:
-        """Totals, state counts, allocatable slots and health summary."""
+        """Totals, state counts, open resources and health summary."""
 
         return self._snapshot_call(self._pool.stats)
 
@@ -227,7 +227,7 @@ class SyncPool:
         return owner._submit(run)
 
     # -- import / generate / validation ----------------------------------
-    def import_resources(
+    def upsert(
         self,
         records: Any,
         *,
@@ -242,7 +242,7 @@ class SyncPool:
 
         copied = copy.deepcopy(records)
         return self._snapshot_call(
-            lambda: self._pool.import_resources(
+            lambda: self._pool.upsert(
                 copied,
                 dedup_key=dedup_key,
                 source=source,
@@ -386,11 +386,11 @@ class SyncPoolAdminView:
             lambda: self._sp._pool.admin.apply_defaults(operator=operator, reason=reason)
         )
 
-    def validate_now(self, rid: str, *, operator: str = "system") -> Any:
+    def validate(self, rid: str, *, operator: str = "system") -> Any:
         """Validate one resource immediately and apply the verdict."""
 
         return self._sp._snapshot_call(
-            lambda: self._sp._pool.admin.validate_now(rid, operator=operator)
+            lambda: self._sp._pool.admin.validate(rid, operator=operator)
         )
 
     def validate_check(self, rid: str, check: str) -> Any:
@@ -488,18 +488,18 @@ class SyncPoolAdminView:
             )
         )
 
-    def restore_resource(
+    def restore(
         self, rid: str, *, operator: str = "system", reason: str = "manual restore"
     ) -> None:
         """Restore an archived resource through VALIDATING."""
 
         self._sp._owner._submit(
-            lambda: self._sp._pool.admin.restore_resource(
+            lambda: self._sp._pool.admin.restore(
                 rid, operator=operator, reason=reason
             )
         )
 
-    def admin_set_state(
+    def set_state(
         self,
         rid: str,
         *,
@@ -510,7 +510,7 @@ class SyncPoolAdminView:
         """Force a state the operator chooses; only safe targets are accepted."""
 
         self._sp._owner._submit(
-            lambda: self._sp._pool.admin.admin_set_state(
+            lambda: self._sp._pool.admin.set_state(
                 rid, target=target, operator=operator, reason=reason
             )
         )
@@ -531,7 +531,7 @@ class SyncPoolAdminView:
             )
         )
 
-    def update_resource(
+    def update(
         self,
         rid: str,
         *,
@@ -553,10 +553,10 @@ class SyncPoolAdminView:
         }
         kwargs.update(copy.deepcopy(optional))
         return self._sp._snapshot_call(
-            lambda: self._sp._pool.admin.update_resource(rid, **kwargs)
+            lambda: self._sp._pool.admin.update(rid, **kwargs)
         )
 
-    def switch_resource(
+    def switch(
         self,
         rid: str,
         *,
@@ -566,12 +566,12 @@ class SyncPoolAdminView:
         """Switch an ACTIVE resource to its alternate endpoint/payload."""
 
         return self._sp._snapshot_call(
-            lambda: self._sp._pool.admin.switch_resource(
+            lambda: self._sp._pool.admin.switch(
                 rid, operator=operator, reason=reason
             )
         )
 
-    def move_resource(
+    def move(
         self,
         rid: str,
         target_pool: SyncPool,
@@ -586,12 +586,12 @@ class SyncPoolAdminView:
         if target_pool._owner is not self._sp._owner:
             raise ValueError("target_pool belongs to a different SyncPurser")
         return self._sp._snapshot_call(
-            lambda: self._sp._pool.admin.move_resource(
+            lambda: self._sp._pool.admin.move(
                 rid, target_pool._pool, operator=operator, reason=reason
             )
         )
 
-    def recall_batch(
+    def recall(
         self,
         batch_id: str,
         *,
@@ -602,14 +602,14 @@ class SyncPoolAdminView:
         """Re-quarantine or archive resources from one import batch."""
 
         return self._sp._snapshot_call(
-            lambda: self._sp._pool.admin.recall_batch(
+            lambda: self._sp._pool.admin.recall(
                 batch_id, action=action, operator=operator, reason=reason
             )
         )
 
     # -- maintenance ------------------------------------------------------
 
-    def run_maintenance(self, name: str) -> dict[str, int]:
+    def maintain(self, name: str) -> dict[str, int]:
         """Run one named maintenance sweep now and return its counters."""
 
-        return self._sp._snapshot_call(lambda: self._sp._pool.admin.run_maintenance(name))
+        return self._sp._snapshot_call(lambda: self._sp._pool.admin.maintain(name))

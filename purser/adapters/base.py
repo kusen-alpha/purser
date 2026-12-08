@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
 import inspect
-import json
-import warnings
+import uuid
+import weakref
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, fields
@@ -19,9 +18,10 @@ from purser.core.resource import (
     Lease,
     Resource,
     UsageOutcome,
+    declared_kind,
 )
 from purser.core.state import ResourceState
-from purser.errors import ConfigError
+from purser.errors import BadConfig
 
 ResourceT = TypeVar("ResourceT", bound=Resource)
 
@@ -37,7 +37,7 @@ class Validator:
 
 @dataclass(frozen=True, slots=True)
 class FieldSpec:
-    """Public schema for one typed payload field (UI/CLI consume this)."""
+    """Public schema for one typed payload field (the UI consumes this)."""
 
     name: str
     coerce: Callable[[Any], Any] | None = None
@@ -90,7 +90,7 @@ def validator(
     ) -> Callable[..., Awaitable[HealthReport]]:
         check_name = name or getattr(fn, "__name__", None)
         if not check_name:
-            raise ConfigError("validator requires a non-empty name")
+            raise BadConfig("validator requires a non-empty name")
         if not inspect.iscoroutinefunction(fn):
             raise TypeError(f"validator {check_name!r} must be an async method")
         _VALIDATOR_MARKS[fn] = Validator(name=check_name, fn=fn, both=both)
@@ -113,7 +113,7 @@ def _collect_validators(cls: type[ResourceAdapter]) -> dict[str, Validator]:
         if spec is None:
             continue
         if spec.name in declared:
-            raise ConfigError(
+            raise BadConfig(
                 f"duplicate validator name {spec.name!r} on {cls.__name__}"
             )
         declared[spec.name] = spec
@@ -129,35 +129,95 @@ def rehydrate(resource: Resource, cls: type[ResourceT]) -> ResourceT:
         for f in fields(Resource)
         if f.name != "_payload"
     }
+    declared = declared_kind(cls)
+    if declared is not None:
+        values["kind"] = declared
     return cls(payload=deepcopy(resource._payload_view()), **values)
 
 
-class ResourceAdapter:
-    """One plugin per resource family.  The kernel has zero knowledge of
-    proxies, accounts etc.; everything type-specific flows through here.
+class _AdapterMeta(type):
+    """Exposes the derived kind on the adapter class itself."""
+
+    @property
+    def kind(cls) -> str:
+        return cls._kind
+
+
+_RESOURCE_KINDS: weakref.WeakKeyDictionary[type, str] = weakref.WeakKeyDictionary()
+
+
+def _claim_resource_kind(
+    resource_class: type[Resource], kind: str, owner: str
+) -> None:
+    existing = _RESOURCE_KINDS.get(resource_class)
+    if existing is not None and existing != kind:
+        raise BadConfig(
+            f"{owner}: {resource_class.__name__} is already bound to kind "
+            f"{existing!r}, not {kind!r}"
+        )
+    _RESOURCE_KINDS[resource_class] = kind
+
+
+class ResourceAdapter(metaclass=_AdapterMeta):
+    """One plugin per resource family, bound to exactly one Resource subclass.
+    The kernel has zero knowledge of proxies, accounts etc.; everything
+    type-specific flows through here.
     """
 
-    kind: str = ""
     default_slots: int = 1
     resource_class: ClassVar[type[Resource]] = Resource
+    _kind: ClassVar[str] = ""
     secret_fields: tuple[str, ...] = ()
     _validators: ClassVar[dict[str, Validator]] = {}
 
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Derive ``secret_fields`` from declared ``PayloadField(secret=True)``.
+    @property
+    def kind(self) -> str:
+        """Resource kind derived from ``resource_class``; read-only."""
 
-        Declare ``resource_class`` in the class body; assigning it after class
-        creation is not observed.  An explicit ``secret_fields`` always wins.
+        return type(self)._kind
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Bind the subclass to its Resource class and derive ``kind``.
+
+        The kind lives on the Resource dataclass (``kind: str = "x"``); the
+        adapter only points at the class.  Declaring ``kind`` here, omitting
+        ``resource_class``, or reusing a class for a second kind fails at
+        class creation.  ``secret_fields`` is derived from the bound class.
         """
 
         super().__init_subclass__(**kwargs)
+        if "kind" in cls.__dict__:
+            raise BadConfig(
+                f"{cls.__name__}: declare kind on the Resource subclass, not "
+                f"the adapter"
+            )
+        resource_class = cls.__dict__.get("resource_class")
+        if resource_class is None:
+            resource_class = getattr(cls, "resource_class", None)
+        if resource_class is None or resource_class is Resource:
+            raise BadConfig(
+                f"{cls.__name__} must declare resource_class = <Resource subclass>"
+            )
+        if not isinstance(resource_class, type) or not issubclass(
+            resource_class, Resource
+        ):
+            raise BadConfig(
+                f"{cls.__name__}.resource_class must be a Resource subclass"
+            )
+        kind = declared_kind(resource_class)
+        if kind is None:
+            raise BadConfig(
+                f"{cls.__name__}.resource_class must be a dataclass declaring "
+                f'kind: str = "<kind>"'
+            )
+        _claim_resource_kind(resource_class, kind, cls.__name__)
+        cls._kind = kind
         cls._validators = _collect_validators(cls)
         if "secret_fields" in cls.__dict__:
             return
-        resource_class = getattr(cls, "resource_class", Resource)
         cls.secret_fields = tuple(
             spec.name
-            for spec in getattr(resource_class, "_payload_field_map", {}).values()
+            for spec in resource_class._payload_field_map.values()
             if spec.secret
         )
 
@@ -202,7 +262,7 @@ class ResourceAdapter:
         try:
             check = self._validators[name]
         except KeyError:
-            raise ConfigError(
+            raise BadConfig(
                 f"unknown validator {name!r} on resource adapter {self.kind!r}"
             ) from None
         report = await check.fn(self, resource)
@@ -220,19 +280,20 @@ class ResourceAdapter:
 
         Each ``spec`` key matching a declared field becomes a typed attribute;
         unknown keys land in the custom payload.  ``id`` and ``tags`` are
-        lifted from the spec, ``adopt`` applies coercion, defaults and required
-        checks, and :meth:`derive_id` supplies a stable id when the spec omits
-        one.  Override when the mapping is not one-to-one or the id must be
-        derived differently.
+        lifted from the spec, a missing ``id`` becomes a uuid4 hex string, and
+        ``adopt`` applies coercion, defaults and required checks.  Override
+        when the mapping is not one-to-one or the id must be built otherwise.
         """
 
+        if not isinstance(spec, dict):
+            raise TypeError(f"spec must be a dict, got {type(spec).__name__}")
         spec = dict(spec)
         raw_tags = spec.get("tags", ()) or ()
         if isinstance(raw_tags, str):
             raise TypeError("spec['tags'] must be an iterable of strings, not a str")
         rid = spec.get("id")
         rid = str(rid).strip() if rid is not None else ""
-        rid = rid or self.derive_id(spec)
+        rid = rid or uuid.uuid4().hex
         tags = frozenset(raw_tags)
         spec.pop("id", None)
         spec.pop("tags", None)
@@ -250,17 +311,8 @@ class ResourceAdapter:
             )
         )
 
-    def derive_id(self, spec: dict[str, Any]) -> str:
-        """Stable id for a spec that carries none (deterministic across runs)."""
-
-        canonical = json.dumps(spec, sort_keys=True, ensure_ascii=False, default=str)
-        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
-        return f"{self.kind}-{digest}"
-
     def _typed(self, resource: Resource) -> Resource:
-        if self.resource_class is Resource or isinstance(
-            resource, self.resource_class
-        ):
+        if isinstance(resource, self.resource_class):
             return resource
         return rehydrate(resource, self.resource_class)
 
@@ -268,7 +320,7 @@ class ResourceAdapter:
         """Validate and normalize a caller-built Resource on the import path.
 
         Dict records go through :meth:`generate`; this is the equivalent
-        boundary for ``Resource`` instances handed to ``import_resources``.
+        boundary for ``Resource`` instances handed to ``upsert``.
         Typed fields are rehydrated and required ones enforced here.
         """
 
@@ -291,7 +343,8 @@ class ResourceAdapter:
 
         Storage is generic; the declared ``resource_class`` rebuilds the
         typed subclass so ``get``/``require``/``query`` hand callers the
-        same shape they imported.
+        same shape they imported.  The stored ``kind`` is ignored: the
+        adapter's kind is authoritative.
         """
 
         typed = self._typed(resource)
@@ -407,24 +460,43 @@ class ResourceAdapter:
 
 
 class ResourceAdapterRegistry:
-    """Runtime-registrable plugin registry."""
+    """Runtime-registrable plugin registry keyed by kind."""
 
     def __init__(self) -> None:
         self._adapters: dict[str, ResourceAdapter] = {}
+        self._bindings: dict[str, type[Resource]] = {}
 
     def register(self, adapter: ResourceAdapter) -> None:
-        if not adapter.kind:
-            raise ConfigError("resource adapter must declare a non-empty kind")
-        self._adapters[adapter.kind] = adapter
+        kind = adapter.kind
+        if not kind:
+            raise BadConfig("resource adapter must declare a non-empty kind")
+        resource_class = getattr(adapter, "resource_class", None)
+        if (
+            not isinstance(resource_class, type)
+            or not issubclass(resource_class, Resource)
+            or resource_class is Resource
+        ):
+            raise BadConfig(
+                f"resource adapter {kind!r} must bind a Resource subclass"
+            )
+        bound = self._bindings.get(kind)
+        if bound is not None and bound is not resource_class:
+            raise BadConfig(
+                f"kind {kind!r} is already bound to {bound.__name__}; "
+                f"cannot rebind it to {resource_class.__name__}"
+            )
+        self._bindings[kind] = resource_class
+        self._adapters[kind] = adapter
 
     def unregister(self, kind: str) -> None:
         self._adapters.pop(kind, None)
+        self._bindings.pop(kind, None)
 
     def get(self, kind: str) -> ResourceAdapter:
         try:
             return self._adapters[kind]
         except KeyError:
-            raise ConfigError(f"unknown resource adapter {kind!r}") from None
+            raise BadConfig(f"unknown resource adapter {kind!r}") from None
 
     def __contains__(self, kind: str) -> bool:
         return kind in self._adapters
@@ -439,6 +511,7 @@ _AdapterFactory = Callable[[], ResourceAdapter]
 @dataclass(frozen=True, slots=True)
 class _CatalogEntry:
     factory: _AdapterFactory
+    resource_class: type[Resource]
     builtin: bool = False
 
 
@@ -455,8 +528,10 @@ def install_builtin_adapter(cls: type[ResourceAdapter]) -> None:
 
     kind = getattr(cls, "kind", "")
     if not kind:
-        raise ConfigError("builtin resource adapter must declare a non-empty kind")
-    _DEFAULT_ADAPTERS[kind] = _CatalogEntry(lambda: cls(), builtin=True)
+        raise BadConfig("builtin resource adapter must declare a non-empty kind")
+    _DEFAULT_ADAPTERS[kind] = _CatalogEntry(
+        lambda: cls(), resource_class=cls.resource_class, builtin=True
+    )
 
 
 def register_default_adapter(
@@ -475,36 +550,25 @@ def register_default_adapter(
     def decorate(cls: type[ResourceAdapter]) -> type[ResourceAdapter]:
         kind = getattr(cls, "kind", "")
         if not kind:
-            raise ConfigError("registered resource adapter must declare a non-empty kind")
+            raise BadConfig("registered resource adapter must declare a non-empty kind")
         entry = _DEFAULT_ADAPTERS.get(kind)
         if entry is not None:
             origin = "builtin" if entry.builtin else "default"
-            raise ConfigError(
+            raise BadConfig(
                 f"duplicate resource adapter kind {kind!r}: "
                 f"{origin} adapter already in the default catalog"
             )
         def build() -> ResourceAdapter:
             return cls(**config) if config else cls()
 
-        _DEFAULT_ADAPTERS[kind] = _CatalogEntry(build)
+        _DEFAULT_ADAPTERS[kind] = _CatalogEntry(
+            build, resource_class=cls.resource_class
+        )
         return cls
 
     if target is not None:
         return decorate(target)
     return decorate
-
-
-def register(
-    target: type[ResourceAdapter] | None = None, **config: Any
-) -> type[ResourceAdapter] | Callable[[type[ResourceAdapter]], type[ResourceAdapter]]:
-    """Deprecated alias for :func:`register_default_adapter`."""
-
-    warnings.warn(
-        "purser.register is deprecated; use purser.register_default_adapter",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return register_default_adapter(target, **config)
 
 
 def default_adapter_factories() -> dict[str, _AdapterFactory]:
@@ -520,6 +584,18 @@ def builtin_adapter_factories() -> dict[str, _AdapterFactory]:
         kind: entry.factory
         for kind, entry in _DEFAULT_ADAPTERS.items()
         if entry.builtin
+    }
+
+
+def default_resource_types(mode: str = "global") -> dict[str, type[Resource]]:
+    """Snapshot of kind -> resource class for the ``default_adapters`` subset."""
+
+    if mode == "none":
+        return {}
+    return {
+        kind: entry.resource_class
+        for kind, entry in _DEFAULT_ADAPTERS.items()
+        if mode != "builtin" or entry.builtin
     }
 
 

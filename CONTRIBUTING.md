@@ -7,8 +7,8 @@
 
 ```bash
 python -m venv .venv
-.venv\Scripts\pip install -e ".[dev]"    # Windows
-# source .venv/bin/activate && pip install -e ".[dev]"   # macOS / Linux
+.venv\Scripts\pip install -e . -r requirements-dev.txt    # Windows
+# source .venv/bin/activate && pip install -e . -r requirements-dev.txt   # macOS / Linux
 ```
 
 ## 提交前检查
@@ -35,7 +35,7 @@ CI 会在 Python 3.10–3.14、Windows 以及 Redis/MySQL 后端上运行同一�
 1. 更新 `CHANGELOG.md` 与版本号（`pyproject.toml`、`purser/__init__.py`、文档版本标记）。
 2. 打 tag：`git tag v0.6.0 && git push origin v0.6.0`（tag 必须与包版本一致，工作流会校验）。
 3. `.github/workflows/publish.yml` 构建 sdist+wheel、`twine check` 后通过
-   Trusted Publishing 发布到 PyPI（首次需在 PyPI 配置该工作流为可信发布者），
+   Trusted Publishing 发布到 PyPI（项目名 `pypurser`，首次需在 PyPI 配置该工作流为可信发布者），
    随后用 CHANGELOG 对应小节自动创建 GitHub Release。
 4. 文档由 `docs.yml` 在 master 上自动部署到 GitHub Pages；仓库需在
    Settings → Pages 将 Source 设为 `gh-pages` 分支。

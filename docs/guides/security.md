@@ -69,9 +69,9 @@ pool = ps.create_pool(
 )
 ```
 
-- 建池后 `secret_fields` **不可修改**（热更新会返回 `422`/`ConfigError`）。
+- 建池后 `secret_fields` **不可修改**（热更新会返回 `422`/`BadConfig`）。
 - 敏感字段在存储层以 AES-GCM 加密；同一行里非敏感字段仍是明文。
-- 读取时默认掩码为 `"***"`；只有 admin 且显式 `include_secrets=true` 才返回明文。CLI 的 `purser ls` 属于受信本地工具，会直接展示明文。
+- 读取时默认掩码为 `"***"`；只有 admin 且显式 `include_secrets=true` 才返回明文。
 
 ### 主密钥从哪里来
 
@@ -85,8 +85,8 @@ pool = ps.create_pool(
 几个容易踩的点：
 
 - 只要给了 `sqlite_path`，侧车文件就优先于环境变量；想让环境变量生效，请显式传 `secret_key`，或不要依赖自动密钥文件。
-- 临时密钥不跨重启，密文重启后不可解；仅限测试。`storage="mysql"` 且声明了 `secret_fields` 时，临时密钥会直接报 `ConfigError`。
-- 密钥文件存在但不可读、损坏或不可写时抛 `ConfigError`，**不会**静默换钥。这是为了避免既有密文永久不可解。
+- 临时密钥不跨重启，密文重启后不可解；仅限测试。`storage="mysql"` 且声明了 `secret_fields` 时，临时密钥会直接报 `BadConfig`。
+- 密钥文件存在但不可读、损坏或不可写时抛 `BadConfig`，**不会**静默换钥。这是为了避免既有密文永久不可解。
 - 密钥一旦丢失，历史密文无法恢复。备份里虽含明文，但那也需要能读备份。
 
 ### 轮换
@@ -102,7 +102,7 @@ ps = Purser(
 ```
 
 - 新写入使用 `key_id="2"`；`key_id="1"` 的旧记录仍能解密。
-- 目前没有批量重加密命令。常见做法是用 `backup()` 导出、再用 `restore_backup(..., conflict="overwrite")` 按当前密钥重写；或在轮换期逐条 `update_resource`。两种方式都会让存储层以新密钥加密。
+- 目前没有批量重加密命令。常见做法是用 `backup()` 导出、再用 `restore(..., conflict="overwrite")` 按当前密钥重写；或在轮换期逐条 `update`。两种方式都会让存储层以新密钥加密。
 - 确认没有旧 `key_id` 的记录后，再移除 `previous_secret_keys`。移除前先做一次全量读取验证。
 
 ## 备份与审计 {#backup}

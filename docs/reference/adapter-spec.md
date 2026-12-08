@@ -33,7 +33,7 @@ from purser import load_adapter
 adapter = load_adapter(spec)   # 等价于 import 后 MyAdapter(**kwargs)
 ```
 
-`load_adapter()` 也接受映射 `{"path": ..., "kwargs": {...}}`。导入失败、路径格式错误、构造参数不匹配都会抛 `ConfigError`。
+`load_adapter()` 也接受映射 `{"path": ..., "kwargs": {...}}`。导入失败、路径格式错误、构造参数不匹配都会抛 `BadConfig`。
 
 ## 远程注册
 
@@ -63,7 +63,7 @@ from purser import register_default_adapter
 
 @register_default_adapter(probe_targets=["https://example.com"])
 class MyProxyAdapter(ProxyAdapter):
-    kind = "proxy"
+    """kind 继承自 ProxyResource，无需（也不能）在适配器里声明。"""
 ```
 
 - `kind` 必须全局唯一，不能与内置 `proxy` / `account` 或已注册条目重复。
@@ -89,4 +89,4 @@ IPC 已有 authkey，`AdapterSpec` 被视为可信输入；它本质上是“按
 
 - 适配器插件契约：[Resource / ResourceAdapter](python-api/resources.md)
 - 自定义适配器指南：[自定义资源适配器](../guides/custom-resource-adapter.md)
-- 进程门面：[LocalScheduler](local-scheduler.md)、[门面族](../guides/facades.md)
+- 进程门面：[ProcessPurser](../guides/facades.md#processpurser)、[LocalScheduler](local-scheduler.md)、[门面族](../guides/facades.md)

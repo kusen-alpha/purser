@@ -124,7 +124,7 @@ def build(ctx: UiContext) -> APIRouter:
         if not isinstance(records, list):
             raise HTTPException(status_code=422, detail="records must be a list")
         try:
-            report = await pool.import_resources(
+            report = await pool.upsert(
                 records,
                 dedup_key=body.get("dedup_key") or "id",
                 source=body.get("source") or "manual",
@@ -206,7 +206,7 @@ def build(ctx: UiContext) -> APIRouter:
                 else coerce(value, name="preference", cast=float)
             )
         try:
-            updated = await pool.admin.update_resource(
+            updated = await pool.admin.update(
                 rid,
                 payload=payload,
                 tags=tags,
@@ -238,7 +238,7 @@ def build(ctx: UiContext) -> APIRouter:
                 raise http_purser_error(exc) from exc
             return {"ok": True, "rid": rid, "state": "draining"}
         try:
-            await pool.admin.admin_set_state(
+            await pool.admin.set_state(
                 rid,
                 target=ResourceState.ARCHIVED,
                 operator=operator,

@@ -2,7 +2,7 @@
 
 获取流程固定为：硬约束过滤 → 分配器打分（Top-K）→ 加权随机首选 + 按分回退 → 请求级校验 → 首个成功原子占用。完整过滤链见[资源可用性判定](../../guides/availability.md)，租约状态与等待语义见[租约生命周期](../../guides/lease-lifecycle.md)。
 
-本页签名以嵌入式异步 `ResourcePool` 为准。同步、线程和远程门面的差异见[同步 Purser](../../guides/sync-facade.md)与 [LocalScheduler](../local-scheduler.md)。
+本页签名以嵌入式异步 `ResourcePool` 为准。同步、线程和远程门面的差异见[同步 Purser](../../guides/sync-facade.md)与 [`ProcessPurser`](../../guides/facades.md#processpurser)。
 
 ## `AcquireRequest`
 
@@ -74,17 +74,17 @@ lease = await pool.acquire(
 
 - 首次 `acquire()` / `lease()` / `acquire_many()` 会自动启动运行时，`Purser.start()` 是可选的提前启动。
 - 关闭后不支持隐式自动重启；显式 `Purser.start()` 是否能重启取决于后端。
-- `slots <= 0`、`use_limit < 0` 抛 `ConfigError`。
+- `slots <= 0`、`use_limit < 0` 抛 `BadConfig`。
 - 同一 consumer 重复获取同一资源时，默认返回已有租约；`allow_duplicate=True` 才允许第二份租约。
 - 传入 `idempotency_key` 时，同池同 key 的重复调用返回同一份仍存活的租约；并发同 key 只执行一次获取。
-- `acquire_mode="stateless"` 时返回的 `Lease` 不占槽位、不需要归还；`release()` 只反馈用量与健康。
+- 默认 `acquire_mode="stateless"`：返回的 `Lease` 不占槽位、不需要归还，`release()` 只反馈用量与健康；需要容量/互斥/消费者上限时设 `acquire_mode="lease"`。
 
 失败矩阵：
 
 | 情况 | 异常 |
 | --- | --- |
 | 池内没有任何资源 | `PoolEmpty` |
-| 资源停在 `NEW` 且没有进行中的验活任务（显式 `import_validate="none"`） | `PoolExhausted`（提示调用 `pool.admin.validate_now()` 或改用 `batch`） |
+| 资源停在 `NEW` 且没有进行中的验活任务（显式 `import_validate="none"`） | `PoolExhausted`（提示调用 `pool.admin.validate()` 或改用 `batch`） |
 | 资源正在验活（`VALIDATING` / 后台任务运行中） | 等待至 timeout；超时抛 `PoolExhausted` 并带任务进度 |
 | 资源忙且等待超时 | `PoolExhausted`（消息附带被跳过的过滤原因，如 `tags=1`、`cooldown=2`） |
 | `timeout <= 0` 且无法立即满足 | `PoolExhausted` |
@@ -92,7 +92,7 @@ lease = await pool.acquire(
 | `scheduler="token_bucket"` 且等待令牌超时 | `PoolExhausted`（提示建议重试等待秒数） |
 | 定向获取的资源不存在 | `ResourceNotFound` |
 | 定向获取的资源处于不可分配状态（如 `QUARANTINED`） | `BadState` |
-| 定向获取的目标在 `NEW` / `VALIDATING` | 先等待验活；`NEW` 且无验活任务时立即抛 `PoolExhausted`（提示 `pool.admin.validate_now()`） |
+| 定向获取的目标在 `NEW` / `VALIDATING` | 先等待验活；`NEW` 且无验活任务时立即抛 `PoolExhausted`（提示 `pool.admin.validate()`） |
 | 定向获取被占用且等待超时 | `ResourceBusy` |
 | 候选全部被请求级校验拒绝 | `NoSuitableResource` |
 | 运行时已关闭且不支持当前重启方式 | `NotStarted` |
@@ -181,7 +181,7 @@ finally:
     await batch.release_all(pool=pool, outcome=UsageOutcome.OK)
 ```
 
-**注意**：`n` 是租约条数，不是槽位数。`mode` 非法、`n <= 0`、`n_min <= 0` 或 `n_min > n` 都会抛 `ConfigError`。
+**注意**：`n` 是租约条数，不是槽位数。`mode` 非法、`n <= 0`、`n_min <= 0` 或 `n_min > n` 都会抛 `BadConfig`。
 
 ### `batch.release_all()` {#batch-release-all}
 
@@ -235,58 +235,6 @@ Lease(
 
 直接构造 `Lease` 适合反序列化或测试；正常运行时应通过 `acquire()` / `lease()` 获取已登记的租约。
 
-### `Lease.new()` {#lease-new}
-
-**用途**：创建一个带新 token 的本地 `Lease` 对象，便于测试、手工构造或反序列化场景。
-
-**签名**
-
-```python
-@staticmethod
-def new(
-    pool: str,
-    rid: str,
-    *,
-    consumer: str | None = None,
-    slots: int = 1,
-    ttl: float = 60.0,
-    priority: int = 0,
-    use_limit: int | None = None,
-    trace_id: str | None = None,
-    now: float | None = None,
-) -> Lease: ...
-```
-
-**参数**
-
-| 参数 | 类型 | 默认值 | 说明 |
-| --- | --- | --- | --- |
-| `pool` | `str` | 必填 | 池名 |
-| `rid` | `str` | 必填 | 资源 id |
-| `consumer` | <code>str &#124; None</code> | `None` | 消费者标识 |
-| `slots` | `int` | `1` | 占用槽位数 |
-| `ttl` | `float` | `60.0` | 有效秒数，用于计算 `expires_at` |
-| `priority` | `int` | `0` | 请求优先级 |
-| `use_limit` | <code>int &#124; None</code> | `None` | 使用次数上限 |
-| `trace_id` | <code>str &#124; None</code> | `None` | 追踪标识 |
-| `now` | <code>float &#124; None</code> | `None` | 起始时间；缺省取当前时间 |
-
-**返回**：新的 `Lease`。它只构造本地对象，不会向池或协调层注册；要取得可续约、可归还的有效租约，请使用 `acquire()`。
-
-### `lease.expired()` {#lease-expired}
-
-**用途**：判断租约是否已经到期。
-
-**签名**
-
-```python
-def expired(now: float | None = None) -> bool: ...
-```
-
-**参数**：`now` 为可选 epoch 秒，缺省取当前时间。
-
-**返回**：`now >= expires_at` 时返回 `True`，否则返回 `False`。
-
 ## 续约与归还
 
 ### `pool.renew()` {#pool-renew}
@@ -319,7 +267,7 @@ except LeaseLost:
     ...
 ```
 
-**注意**：心跳由 `LeaseManager` 按 `lease_ttl / 3` 自动续约；`max_lease_duration` 会给续约到期时间封顶，总寿命用尽后停止续约并由 reaper 回收。跨进程调用时可先更新本地 `lease.used` 再续约。
+**注意**：心跳由 `LeaseManager` 按 `lease_ttl / 3` 自动续约；`max_lease_duration` 会给续约到期时间封顶，总寿命用尽后停止续约并由 reaper 回收。跨进程调用时可先更新本地 `lease.used` 再续约。`stateless` 模式签发的取样租约没有协调端 token，续约只刷新本地 `expires_at` 与 `heartbeat_at`，不访问协调层。
 
 ### `pool.release()` {#pool-release}
 
@@ -342,9 +290,9 @@ async def release(
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `lease` | `Lease` | 必填 | 要归还的租约 |
-| `outcome` | <code>UsageOutcome &#124; str &#124; None</code> | `None` | 省略时使用 `lease.outcome`；合法字符串会转换为枚举，未知字符串抛 `ConfigError` |
-| `used` | <code>int &#124; None</code> | `None` | 省略时按 `lease.used or 1` 计量；负值抛 `ConfigError` |
-| `latency_ms` | <code>float &#124; None</code> | `None` | 业务延迟；负值抛 `ConfigError`。`outcome=OK` 时用于更新资源健康 EWMA |
+| `outcome` | <code>UsageOutcome &#124; str &#124; None</code> | `None` | 省略时使用 `lease.outcome`；合法字符串会转换为枚举，未知字符串抛 `BadConfig` |
+| `used` | <code>int &#124; None</code> | `None` | 省略时按 `lease.used or 1` 计量；负值抛 `BadConfig` |
+| `latency_ms` | <code>float &#124; None</code> | `None` | 业务延迟；负值抛 `BadConfig`。`outcome=OK` 时用于更新资源健康 EWMA |
 
 **返回与异常**：归还成功后返回 `True`。token 已不在协调端时幂等返回 `True`，不扣减存储槽位；token 仍在但存储槽位对不上时抛 `LeaseConflict`。默认 fail-closed 下协调层不可用抛 `BackendUnavailable`；配置 `fail_open=True` 时部分路径会按本地降级状态继续。
 
@@ -361,7 +309,7 @@ await pool.release(
 )
 ```
 
-**注意**：`pool.lease()` 上下文管理器固定传 `used=lease.used`（默认 0），所以该路径默认记 0；要统计真实用量，需在块内设置 `lease.used`。`SyncPool.release()` 支持 `latency_ms`，`ThreadPool.release()` 和 `RemotePool.release()` 不支持该参数。
+**注意**：`pool.lease()` 上下文管理器固定传 `used=lease.used`（默认 0），所以该路径默认记 0；要统计真实用量，需在块内设置 `lease.used`。其他门面的差异见[门面族与运行时选择](../../guides/facades.md)。
 
 ### `pool.release_consumer()` {#pool-release-consumer}
 

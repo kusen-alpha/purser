@@ -15,7 +15,7 @@ from purser.core.resource import (
 from purser.core.state import ResourceState
 from purser.errors import (
     BackendUnavailable,
-    ConfigError,
+    BadConfig,
     LeaseConflict,
     LeaseLimitReached,
     LeaseLost,
@@ -57,7 +57,7 @@ class ReleaseService:
     async def renew(self, lease: Lease, used: int | None = None) -> bool:
         if used is not None:
             if used < 0:
-                raise ConfigError("used must be >= 0")
+                raise BadConfig("used must be >= 0")
             # Usage counters only grow; a stale retry must not roll them back.
             if used > lease.used:
                 lease.used = used
@@ -65,6 +65,16 @@ class ReleaseService:
             raise LeaseLimitReached(
                 f"lease {lease.token} reached use_limit={lease.use_limit}"
             )
+        if lease.token in self._stateless_leases:
+            # A stateless borrow holds no coordination claim or slot and is not
+            # reaped; renew only refreshes the deadline the caller observes.
+            lease.expires_at = _now() + self.ctx.cfg.lease_ttl
+            lease.heartbeat_at = _now()
+            try:
+                await self.ctx.adapter.on_renew(lease.resource, lease)
+            except Exception as exc:
+                self.ctx.guard_error("on_renew", exc)
+            return True
         if self.ctx.cfg.max_lease_duration is not None:
             hard_cap = lease.started_at + self.ctx.cfg.max_lease_duration
             if hard_cap <= _now():
@@ -104,9 +114,9 @@ class ReleaseService:
         latency_ms: float | None = None,
     ) -> bool:
         if used is not None and used < 0:
-            raise ConfigError("used must be >= 0")
+            raise BadConfig("used must be >= 0")
         if latency_ms is not None and latency_ms < 0:
-            raise ConfigError("latency_ms must be >= 0")
+            raise BadConfig("latency_ms must be >= 0")
         outcome = coerce_usage_outcome(outcome)
         if lease.token in self._stateless_leases:
             return await self._release_stateless(
@@ -286,7 +296,7 @@ class ReleaseService:
         """Return every live lease held by ``consumer`` (logout / teardown)."""
 
         if not consumer:
-            raise ConfigError("consumer must be non-empty")
+            raise BadConfig("consumer must be non-empty")
         outcome = coerce_usage_outcome(outcome) or UsageOutcome.OK
         released: list[Lease] = []
         for lease in await self.ctx.coordination.active(self.ctx.name):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass
 
 import pytest
 from conftest import FakeChecker, seed
@@ -20,7 +21,7 @@ from purser.core.resource import (
 )
 from purser.core.state import ResourceState
 from purser.errors import (
-    ConfigError,
+    BadConfig,
     NoSuitableResource,
     PoolEmpty,
     PoolExhausted,
@@ -80,7 +81,7 @@ async def test_counts_by_name_matches_stats(make_pool):
 async def test_iter_resources_streams_filters_and_hydrates(make_pool):
     pool = make_pool()
     await seed(pool, n=2, tags=["http"])
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "eu-1", "host": "9.9.9.9", "port": 1, "tags": ["https"]}],
         import_validate="on_import",
     )
@@ -103,7 +104,7 @@ async def test_iter_resources_streams_filters_and_hydrates(make_pool):
     assert streamed[0].payload["host"] == "9.9.9.9"
     assert streamed[0].kind == "fakecheck"
 
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         _ = [r async for r in pool.iter_resources(batch_size=0)]
     with pytest.raises(TypeError):
         _ = [r async for r in pool.iter_resources(tags="http")]
@@ -151,7 +152,7 @@ async def test_leases_query_lists_active_leases(make_pool):
 async def test_tags_filter(make_pool):
     pool = make_pool()
     await seed(pool, n=2, tags=["US", "http"])
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "eu-0", "host": "9.9.9.9", "port": 1, "tags": ["EU", "http"]}],
         import_validate="on_import",
     )
@@ -267,16 +268,16 @@ async def test_acquire_many_never_mutates_the_request(make_pool):
 
 async def test_acquire_many_rejects_unknown_mode_and_bad_n_min(make_pool):
     pool = make_pool()
-    with pytest.raises(ConfigError, match="acquire mode"):
+    with pytest.raises(BadConfig, match="acquire mode"):
         await pool.acquire_many(1, mode="sometimes")  # type: ignore[arg-type]
-    with pytest.raises(ConfigError, match="n_min"):
+    with pytest.raises(BadConfig, match="n_min"):
         await pool.acquire_many(1, n_min=2)
 
 
 async def test_import_validate_rejects_unknown_mode(make_pool):
     pool = make_pool()
-    with pytest.raises(ConfigError, match="import_validate"):
-        await pool.import_resources(
+    with pytest.raises(BadConfig, match="import_validate"):
+        await pool.upsert(
             [{"id": "x", "host": "h"}], import_validate="on-import"
         )
 
@@ -345,7 +346,7 @@ async def test_drain_archives_after_release(make_pool):
     assert res.state is ResourceState.ARCHIVED
     with pytest.raises(PoolExhausted):
         await pool.acquire(AcquireRequest(timeout=0))
-    await pool.admin.restore_resource(rid, operator="ops")
+    await pool.admin.restore(rid, operator="ops")
     assert (await pool.get(rid)).state is ResourceState.IDLE
 
 
@@ -368,18 +369,18 @@ async def test_force_revoke(make_pool):
 
 async def test_import_dedup_report(make_pool):
     pool = make_pool()
-    first = await pool.import_resources([{"id": "x", "host": "1.1.1.1", "port": 1}])
+    first = await pool.upsert([{"id": "x", "host": "1.1.1.1", "port": 1}])
     assert first.imported == 1
-    second = await pool.import_resources([{"id": "x", "host": "2.2.2.2", "port": 2}])
+    second = await pool.upsert([{"id": "x", "host": "2.2.2.2", "port": 2}])
     assert second.updated == 1 and second.imported == 0
-    bad = await pool.import_resources([{"id": "y", "port": "not-a-port"}], fail_fast=False)
+    bad = await pool.upsert([{"id": "y", "port": "not-a-port"}], fail_fast=False)
     assert len(bad.errors) == 1
     assert bad.skipped == 0
 
 
 async def test_import_on_import_records_validation(make_pool):
     pool = make_pool()
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [
             {"id": "v-1", "host": "127.0.0.1", "port": 1},
             {"id": "v-2", "host": "127.0.0.1", "port": 2},
@@ -392,19 +393,19 @@ async def test_import_on_import_records_validation(make_pool):
     assert all(entry["latency_ms"] == 10.0 for entry in report.validation)
     assert report.to_dict()["validation"] == report.validation
 
-    plain = await pool.import_resources([{"id": "v-3", "host": "127.0.0.1", "port": 3}])
+    plain = await pool.upsert([{"id": "v-3", "host": "127.0.0.1", "port": 3}])
     # import_validate="auto" (default) validates a small import inline.
     assert {entry["id"] for entry in plain.validation} == {"v-3"}
 
 
 async def test_import_auto_default_switches_to_background_by_batch_size(make_pool):
     pool = make_pool()
-    small = await pool.import_resources(
+    small = await pool.upsert(
         [{"id": f"s-{i}", "host": "127.0.0.1", "port": 1} for i in range(10)]
     )
     assert len(small.validation) == 10
 
-    large = await pool.import_resources(
+    large = await pool.upsert(
         [{"id": f"l-{i}", "host": "127.0.0.1", "port": 1} for i in range(11)]
     )
     assert large.validation == []
@@ -429,7 +430,7 @@ async def test_quarantine_gc_releases_after_cooloff(make_pool):
         expect_state=res.state,
         patch=ResourcePatch(meta_patch={**res.meta, "quarantine_until": time.time() - 1}),
     )
-    await pool.admin.run_maintenance("quarantine_gc")
+    await pool.admin.maintain("quarantine_gc")
     assert (await pool.get(rid)).state is ResourceState.IDLE
 
 
@@ -439,7 +440,7 @@ async def test_periodic_unban_and_quota_reset(make_pool):
     for _ in range(3):
         await pool._validation.on_failure(rid, "bad", operator="system")
     assert (await pool.get(rid)).state is ResourceState.BANNED
-    await pool.admin.run_maintenance("periodic_unban")
+    await pool.admin.maintain("periodic_unban")
     assert (await pool.get(rid)).state is ResourceState.IDLE
 
     qpool = make_pool("q", usage_quota=1)
@@ -447,7 +448,7 @@ async def test_periodic_unban_and_quota_reset(make_pool):
     lease = await qpool.acquire()
     await qpool.release(lease, used=1)
     assert (await qpool.get(rid2)).state is ResourceState.QUOTA_EXHAUSTED
-    await qpool.admin.run_maintenance("quota_reset")
+    await qpool.admin.maintain("quota_reset")
     assert (await qpool.get(rid2)).state is ResourceState.IDLE
 
 
@@ -465,7 +466,7 @@ async def test_validating_gc_times_out(make_pool):
             meta_patch={**res.meta, "validate_started_at": time.time() - 60},
         ),
     )
-    await pool.admin.run_maintenance("validating_gc")
+    await pool.admin.maintain("validating_gc")
     assert (await pool.get(rid)).state is ResourceState.QUARANTINED
 
 
@@ -494,8 +495,12 @@ async def test_audit_hash_chain(make_pool, purser):
 
 
 async def test_request_level_check_rejection(make_pool, purser):
+    @dataclass(slots=True)
+    class GuardedResource(Resource):
+        kind: str = "guarded"
+
     class Guarded(FakeChecker):
-        kind = "guarded"
+        resource_class = GuardedResource
 
         async def on_request_check(self, resource: Resource, req) -> CheckVerdict:
             if req.target == "blocked-site":
@@ -505,7 +510,7 @@ async def test_request_level_check_rejection(make_pool, purser):
     purser.register_adapter(Guarded())
     pool = purser.ensure_pool("guarded", "guarded", max_slots=2)
     records = [{"id": f"g-{i}", "host": "1.1.1.1", "port": i} for i in range(3)]
-    await pool.import_resources(records, import_validate="on_import")
+    await pool.upsert(records, import_validate="on_import")
     with pytest.raises(NoSuitableResource):
         await pool.acquire(AcquireRequest(target="blocked-site", consumer="c"))
     lease = await pool.acquire(AcquireRequest(target="ok-site", consumer="c"))
@@ -529,7 +534,7 @@ async def test_site_failure_index_excludes_candidates(make_pool):
 
 async def test_mutex_group_blocks_same_group(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [
             {"id": "g-a", "host": "1.1.1.1", "port": 1, "mutex_group": "g"},
             {"id": "g-b", "host": "1.1.1.2", "port": 2, "mutex_group": "g"},
@@ -553,11 +558,11 @@ async def test_mutex_group_blocks_same_group(make_pool):
 async def test_reconfigure_rebuilds_runtime_knobs(make_pool):
     pool = make_pool()
     old_allocator = pool._allocator
-    cfg = pool.reconfigure(allocator="round_robin", background_interval=5.0)
-    assert pool.cfg.allocator == "round_robin"
+    cfg = pool.reconfigure(allocator="rotate", background_interval=5.0)
+    assert pool.cfg.allocator == "rotate"
     assert pool.cfg.background_interval == 5.0
     assert pool._allocator is not old_allocator
-    assert pool._allocator.name == "round_robin"
+    assert pool._allocator.name == "rotate"
     assert pool._leases.heartbeat_interval == max(1.0, cfg.lease_ttl / 3.0)
 
 
@@ -570,7 +575,7 @@ async def test_acquire_rejects_unknown_kwargs(make_pool):
 
 async def test_proxy_location_fields_are_optional_payload(purser):
     pool = purser.create_pool("proxy-locations", "proxy")
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [
             {
                 "id": "p1",
@@ -582,7 +587,8 @@ async def test_proxy_location_fields_are_optional_payload(purser):
                 "district": "Hollywood",
             },
             {"id": "p2", "host": "5.6.7.8", "port": 3128},
-        ]
+        ],
+        import_validate="none",
     )
     assert report.imported == 2
     p1 = await pool.get("p1")
@@ -604,7 +610,7 @@ async def test_import_accepts_resource_objects(make_pool):
         payload={"host": "10.0.0.1", "port": 8080},
         tags=frozenset({"US"}),
     )
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [built, {"id": "dict-1", "host": "10.0.0.2", "port": 8081}]
     )
     assert report.imported == 2
@@ -617,7 +623,7 @@ async def test_import_accepts_resource_objects(make_pool):
 
 async def test_import_rejects_resource_kind_mismatch(make_pool):
     pool = make_pool()
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [Resource(id="wrong", kind="proxy", payload={"host": "1.1.1.1", "port": 1})]
     )
     assert report.imported == 0
@@ -637,7 +643,7 @@ async def test_import_proxy_resource_is_adopted_without_mutating_input(purser):
             "custom": "kept",
         },
     )
-    report = await pool.import_resources([source])
+    report = await pool.upsert([source], import_validate="none")
     assert report.imported == 1
     stored = await pool.get("rp-1")
     assert stored is not None
@@ -651,7 +657,7 @@ async def test_import_proxy_resource_is_adopted_without_mutating_input(purser):
 
 async def test_import_resource_uses_dedup_key_from_payload(make_pool):
     pool = make_pool()
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [Resource(id="ignored", kind="fakecheck", payload={"host": "h1", "port": 1})],
         dedup_key="host",
     )
@@ -685,7 +691,7 @@ async def test_import_accepts_proxy_resource_array(purser):
         payload={"host": "5.6.7.8", "port": 3128, "city": "Tokyo"},
         country="JP",
     )
-    report = await pool.import_resources([typed, inferred])
+    report = await pool.upsert([typed, inferred], import_validate="none")
     assert report.imported == 2
 
     stored = await pool.get("typed-1")
@@ -715,7 +721,7 @@ async def test_proxy_resource_location_syncs_on_adopt(purser):
     typed = ProxyResource(id="typed-3", payload={"host": "1.2.3.4", "port": 8080})
     typed.country = "JP"
     typed.city = "Osaka"
-    report = await pool.import_resources([typed])
+    report = await pool.upsert([typed], import_validate="none")
     assert report.imported == 1
     stored = await pool.get("typed-3")
     assert stored is not None
@@ -745,7 +751,7 @@ async def test_proxy_generate_returns_typed_resource(purser):
 
 async def test_proxy_resource_typed_fields_mirror_payload(purser):
     pool = purser.create_pool("proxy-typed-fields", "proxy")
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [
             {
                 "id": "tf-1",
@@ -756,7 +762,8 @@ async def test_proxy_resource_typed_fields_mirror_payload(purser):
                 "password": "pass",
                 "country": "US",
             }
-        ]
+        ],
+        import_validate="none",
     )
     assert report.imported == 1
     stored = await pool.get("tf-1")
@@ -773,14 +780,15 @@ async def test_proxy_resource_typed_fields_mirror_payload(purser):
 
 async def test_reads_hydrate_generic_proxy_resource(purser):
     pool = purser.create_pool("proxy-hydrate", "proxy")
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [
             Resource(
                 id="gh-1",
                 kind="proxy",
                 payload={"host": "9.9.9.9", "port": 1080, "city": "Paris"},
             )
-        ]
+        ],
+        import_validate="none",
     )
     assert report.imported == 1
     found = await pool.get("gh-1")
@@ -796,7 +804,7 @@ async def test_reads_hydrate_generic_proxy_resource(purser):
 
 async def test_account_resource_typed_fields_and_hydrate(purser):
     pool = purser.create_pool("account-typed-fields", "account")
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [
             {
                 "id": "ac-1",
@@ -882,7 +890,7 @@ async def test_acquire_kwargs_stay_per_call(make_pool):
 
 async def test_import_none_leaves_new_and_acquire_explains(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "new-1", "host": "127.0.0.1", "port": 1}],
         import_validate="none",
     )
@@ -896,7 +904,7 @@ async def test_import_none_leaves_new_and_acquire_explains(make_pool):
 
 async def test_import_default_validates_and_acquire_waits(make_pool):
     pool = make_pool()
-    await pool.import_resources([{"id": "new-1", "host": "127.0.0.1", "port": 1}])
+    await pool.upsert([{"id": "new-1", "host": "127.0.0.1", "port": 1}])
 
     lease = await pool.acquire(AcquireRequest(consumer="c", timeout=5))
     assert lease.rid == "new-1"
@@ -905,7 +913,7 @@ async def test_import_default_validates_and_acquire_waits(make_pool):
 
 async def test_directed_acquire_waits_for_validation(make_pool):
     pool = make_pool()
-    await pool.import_resources([{"id": "new-1", "host": "127.0.0.1", "port": 1}])
+    await pool.upsert([{"id": "new-1", "host": "127.0.0.1", "port": 1}])
 
     lease = await pool.acquire(
         AcquireRequest(consumer="c", rid="new-1", timeout=5)
@@ -916,12 +924,12 @@ async def test_directed_acquire_waits_for_validation(make_pool):
 
 async def test_directed_acquire_new_without_job_is_actionable(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "new-1", "host": "127.0.0.1", "port": 1}],
         import_validate="none",
     )
 
-    with pytest.raises(PoolExhausted, match="validate_now"):
+    with pytest.raises(PoolExhausted, match="validate"):
         await pool.acquire(
             AcquireRequest(consumer="c", rid="new-1", timeout=1)
         )
@@ -929,7 +937,7 @@ async def test_directed_acquire_new_without_job_is_actionable(make_pool):
 
 async def test_acquire_kwargs_validate_like_request_fields(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "host": "127.0.0.1", "port": 1, "tags": ["US"]}]
     )
 
@@ -939,7 +947,7 @@ async def test_acquire_kwargs_validate_like_request_fields(make_pool):
 
 async def test_exhausted_message_reports_skipped_filters(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "host": "127.0.0.1", "port": 1, "tags": ["US"]}],
         import_validate="on_import",
     )
@@ -962,12 +970,12 @@ async def test_stats_health_ignores_query_pagination(make_pool, monkeypatch):
     assert stats["avg_health"] is not None
 
 
-async def test_update_resource_payload_updates_typed_fields(purser):
+async def test_update_payload_updates_typed_fields(purser):
     pool = purser.create_pool("proxy-payload-update", "proxy")
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "pu-1", "host": "1.1.1.1", "port": 8080, "note": "old"}]
     )
-    updated = await pool.admin.update_resource(
+    updated = await pool.admin.update(
         "pu-1",
         payload={"host": "2.2.2.2", "port": 3128, "note": "new"},
         operator="tester",

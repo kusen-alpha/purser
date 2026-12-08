@@ -35,7 +35,7 @@ def _write_actions() -> dict[str, WriteAction]:
         "cancel-drain": lambda pool, rid, b, op: pool.admin.cancel_drain(
             rid, reason=(b or {}).get("reason") or "api cancel-drain", operator=op
         ),
-        "restore": lambda pool, rid, b, op: pool.admin.restore_resource(rid, operator=op, reason=(b or {}).get("reason") or "api restore"),
+        "restore": lambda pool, rid, b, op: pool.admin.restore(rid, operator=op, reason=(b or {}).get("reason") or "api restore"),
     }
 
 
@@ -89,7 +89,7 @@ def build(ctx: UiContext) -> APIRouter:
         except PurserError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         try:
-            moved = await pool.admin.move_resource(
+            moved = await pool.admin.move(
                 rid,
                 target,
                 operator=operator,
@@ -122,7 +122,7 @@ def build(ctx: UiContext) -> APIRouter:
                     report = await pool.admin.validate_check(rid, check)
                     audit_action = "validate_check"
                 else:
-                    report = await pool.admin.validate_now(rid, operator=operator)
+                    report = await pool.admin.validate(rid, operator=operator)
                     audit_action = "validate"
             except PurserError as exc:
                 raise http_purser_error(exc) from exc
@@ -155,7 +155,7 @@ def build(ctx: UiContext) -> APIRouter:
         if action == "admin-state":
             target = state_value((body or {}).get("target"))
             try:
-                await pool.admin.admin_set_state(
+                await pool.admin.set_state(
                     rid,
                     target=target,
                     operator=operator,

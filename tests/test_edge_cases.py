@@ -89,12 +89,12 @@ async def test_move_and_update_rejected_while_busy(make_pool, purser):
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     with pytest.raises(BadState):
-        await pool.admin.update_resource(rid, operator="ops", reason="x", tags=frozenset())
+        await pool.admin.update(rid, operator="ops", reason="x", tags=frozenset())
     target = purser.ensure_pool("target", "fakecheck")
     with pytest.raises(BadState):
-        await pool.admin.move_resource(rid, target, operator="ops", reason="x")
+        await pool.admin.move(rid, target, operator="ops", reason="x")
     await pool.release(lease)
-    moved = await pool.admin.move_resource(rid, target, operator="ops", reason="migrate")
+    moved = await pool.admin.move(rid, target, operator="ops", reason="migrate")
     assert moved.id == rid
     assert await pool.get(rid) is None
     res = await target.get(rid)
@@ -138,7 +138,7 @@ async def test_two_instances_shared_sqlite_redis_no_oversell(
         p2 = ps2.create_pool("shared", "fakecheck")
         await ps1.start()
         await ps2.start()
-        await p1.import_resources(
+        await p1.upsert(
             [{"id": "r1", "host": "1.1.1.1", "port": 1}], import_validate="on_import"
         )
         outcomes = await asyncio.gather(
@@ -179,7 +179,7 @@ async def test_restart_batch_import_background_drained(tmp_path, storage_kind, c
     )
     ps1.register_adapter(FakeChecker())
     pool = ps1.create_pool("px", "fakecheck")
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [{"id": f"r{i}", "host": "1.1.1.1", "port": i} for i in range(4)],
         import_validate="batch",
     )

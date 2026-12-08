@@ -13,7 +13,7 @@ from purser.core.health import HealthReport, ValidationGate
 from purser.core.resource import SiteFailure
 from purser.core.state import ResourceState
 from purser.core.views import ValidateJobCancelView, ValidateJobView
-from purser.errors import BadState, ConfigError
+from purser.errors import BadConfig, BadState
 from purser.facade._helpers import _now
 from purser.pool.context import PoolContext, require_resource
 from purser.pool.state_ops import StateOps
@@ -85,7 +85,7 @@ class ValidationService:
 
     async def _validate_in_background(self, rid: str) -> None:
         try:
-            await self.validate_now(rid)
+            await self.validate(rid)
         except Exception:
             logger.exception("background validate %s failed", rid)
 
@@ -160,7 +160,7 @@ class ValidationService:
                 self._finish_job(job_id)
                 continue
             try:
-                report = await self.validate_now(rid, operator=job["operator"])
+                report = await self.validate(rid, operator=job["operator"])
                 if report.alive:
                     job["alive"] += 1
                 else:
@@ -253,7 +253,7 @@ class ValidationService:
 
     # -- probes -----------------------------------------------------------
 
-    async def validate_now(
+    async def validate(
         self,
         rid: str,
         *,
@@ -332,7 +332,7 @@ class ValidationService:
         resource = await require_resource(self.ctx, rid)
         try:
             return cast(HealthReport, await self.ctx.adapter.run_validator(resource, check))
-        except ConfigError:
+        except BadConfig:
             raise
         except Exception as exc:
             self.ctx.guard_error("validate_check", exc)

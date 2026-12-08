@@ -79,7 +79,7 @@ def build(ctx: UiContext) -> APIRouter:
         pool = ctx.pool_of(pool_name)
         raw = body["config"] if "config" in body else body
         # Unchanged immutable knobs from a stats() round-trip are dropped by
-        # the parser; a real change raises ConfigError -> 422.
+        # the parser; a real change raises BadConfig -> 422.
         overrides = clean_pool_config(raw, mode="patch", base=pool.cfg)
         try:
             cfg = pool.reconfigure(**overrides)

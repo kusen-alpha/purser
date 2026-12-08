@@ -17,14 +17,18 @@
 “这个账号永远只用这一个代理”用**组合资源**建模，零跨池编排：
 
 ```python
+@dataclass(slots=True)
+class SessionResource(Resource):
+    kind: str = "session"
+
+
 class SessionAdapter(ResourceAdapter):
-    kind = "session"
     default_slots = 1
+    resource_class = SessionResource
 
     async def generate(self, spec):
-        return Resource(
+        return SessionResource(
             id=spec["id"],
-            kind=self.kind,
             payload={k: v for k, v in spec.items() if k not in ("id", "tags")},
         )
 
@@ -42,16 +46,16 @@ class SessionAdapter(ResourceAdapter):
 from purser import Purser
 
 ps = Purser()  # 默认 bundle_mode="rollback"、无 fairness，高级流程全关
-accounts = ps.create_pool(name="accounts", kind="account")
-proxies = ps.create_pool(name="proxies", kind="proxy")
+accounts = ps.create_pool(name="accounts", kind="account", acquire_mode="lease")
+proxies = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease")
 
-await accounts.import_resources(
+await accounts.upsert(
     records=[
         {"id": "a1", "username": "u1", "password": "x", "region": "us"},
         {"id": "a2", "username": "u2", "password": "y", "region": "eu"},
     ]
 )
-await proxies.import_resources(
+await proxies.upsert(
     records=[
         {"id": "p1", "host": "1.1.1.1", "port": 8080, "protocol": "https", "tags": ["region:us"]},
         {"id": "p2", "host": "2.2.2.2", "port": 8080, "protocol": "https", "tags": ["region:eu"]},
@@ -161,7 +165,7 @@ ps = Purser(
 )
 ```
 
-开启后成员按 `(pool, rid)` 确定性全序获取（从结构上消除 ABBA 死锁），每获取一个成员写入书签，全部到位 `confirm`；编排进程崩溃时 `bundle_gc` 按书签过期间隔回收 `assembling` 残留，已提交且成员租约仍存活的组合会被保活，不会误撤销。
+开启后成员按 `(pool, rid)` 确定性全序获取（从结构上消除 ABBA 死锁），每获取一个成员写入书签，全部到位 `confirm`；编排进程崩溃时 `gc_bundles` 按书签过期间隔回收 `assembling` 残留，已提交且成员租约仍存活的组合会被保活，不会误撤销。
 
 ## 跨池公平配额（高级，默认关闭）
 
@@ -207,8 +211,8 @@ curl -X POST http://127.0.0.1:8000/pools/accounts/leases \
 ## 运维要点
 
 - 归还：成员是普通租约，`release_bundle` 按逆序释放并清理公平计数；忘记归还会导致资源被占满（和普通 lease 一样）。
-- 崩溃回收：`bundle_gc()`（同步侧 `SyncPurser.bundle_gc()`）可手动触发，或由 `bundle_gc_interval` 周期扫描；两阶段 + 公平开启时它会自动托管。
-- 替换自研调度器：如果你现在手写“先账号后代理、没代理还账号”，组合租约就是这一步的库内替代——`acquire_bundle` 自带回滚，`bundle_gc` 替代手写的心跳失联回收。
+- 崩溃回收：`gc_bundles()`（同步侧 `SyncPurser.gc_bundles()`）可手动触发，或由 `bundle_gc_interval` 周期扫描；两阶段 + 公平开启时它会自动托管。
+- 替换自研调度器：如果你现在手写“先账号后代理、没代理还账号”，组合租约就是这一步的库内替代——`acquire_bundle` 自带回滚，`gc_bundles` 替代手写的心跳失联回收。
 - 性能：单实例高频小组合有 IPC/线程提交开销，容量建议见[性能与容量](performance.md)。
 
 详细 API 见 [Purser / 组合租约](../reference/python-api/purser.md)。

@@ -12,7 +12,7 @@ from purser.allocator_registry import register_allocator_name
 from purser.config import Weights
 from purser.core.meta import ResourceMeta
 from purser.core.resource import AcquireRequest, Resource
-from purser.errors import ConfigError
+from purser.errors import BadConfig
 
 
 def _clamp01(value: float) -> float:
@@ -86,7 +86,7 @@ class HealthWeightedAllocator(Allocator):
     """Default: health.score up, longer-idle up (LRU rotation), load down,
     preference and affinity as soft boosts, plus jitter."""
 
-    name = "health_weighted"
+    name = "health"
 
     def rank(self, candidates: list[Resource], ctx: AllocationContext) -> list[tuple[Resource, float]]:
         w = ctx.weights
@@ -117,7 +117,7 @@ class HealthWeightedAllocator(Allocator):
 class RoundRobinAllocator(Allocator):
     """Cursor rotation for even, uniform usage."""
 
-    name = "round_robin"
+    name = "rotate"
 
     def __init__(self) -> None:
         self._cursor = 0
@@ -143,7 +143,7 @@ class RoundRobinAllocator(Allocator):
 class LeastLoadedAllocator(Allocator):
     """Fewest active leases first; perfect for shared account pools."""
 
-    name = "least_loaded"
+    name = "least"
 
     def rank(self, candidates: list[Resource], ctx: AllocationContext) -> list[tuple[Resource, float]]:
         return sorted(
@@ -156,7 +156,7 @@ class LeastLoadedAllocator(Allocator):
 class StaticPriorityAllocator(Allocator):
     """Tiered resources: higher declared priority always wins."""
 
-    name = "static_priority"
+    name = "priority"
 
     def rank(self, candidates: list[Resource], ctx: AllocationContext) -> list[tuple[Resource, float]]:
         def priority(res: Resource) -> float:
@@ -224,13 +224,13 @@ def register_allocator(cls: type[Allocator]) -> type[Allocator]:
     """
 
     if not isinstance(cls, type) or not issubclass(cls, Allocator):
-        raise ConfigError("register_allocator expects an Allocator subclass")
+        raise BadConfig("register_allocator expects an Allocator subclass")
     name = getattr(cls, "name", "")
     if not name or name == Allocator.name:
-        raise ConfigError("custom allocator must declare a non-empty class name")
+        raise BadConfig("custom allocator must declare a non-empty class name")
     existing = ALLOCATORS.get(name)
     if existing is not None:
-        raise ConfigError(
+        raise BadConfig(
             f"duplicate allocator name {name!r}: "
             f"{'builtin' if existing.__module__.startswith('purser.') else 'custom'} "
             "allocator already registered"
@@ -248,7 +248,7 @@ def make_allocator(name: str) -> Allocator:
     try:
         return ALLOCATORS[name]()
     except KeyError:
-        raise ConfigError(f"unknown allocator {name!r}") from None
+        raise BadConfig(f"unknown allocator {name!r}") from None
 
 
 __all__ = [

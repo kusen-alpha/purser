@@ -17,13 +17,13 @@ import pytest
 from test_bundle import SimpleAdapter
 
 from purser import (
+    BadConfig,
     BundleAcquireFailed,
     BundleFairness,
     BundleLease,
     BundleQuotaExceeded,
     BundleRequest,
     BundleSlot,
-    ConfigError,
     MatchRule,
     Purser,
     ResourceState,
@@ -57,10 +57,10 @@ async def _harness(
     ps.register_adapter(SimpleAdapter())
     accounts = ps.create_pool("accounts", "sim")
     proxies = ps.create_pool("proxies", "sim")
-    await accounts.import_resources(
+    await accounts.upsert(
         accounts_rows or ACCOUNTS, import_validate="on_import"
     )
-    await proxies.import_resources(
+    await proxies.upsert(
         proxies_rows or PROXIES, import_validate="on_import"
     )
     await ps.start()
@@ -105,7 +105,7 @@ def _pair(*, consumer="w1", **changes):
     ],
 )
 def test_bundle_request_validation(slots, changes, message):
-    with pytest.raises(ConfigError, match=message):
+    with pytest.raises(BadConfig, match=message):
         BundleRequest(slots=slots, **changes)
 
 
@@ -119,7 +119,7 @@ def test_bundle_request_validation(slots, changes, message):
     ],
 )
 def test_bundle_fairness_validation(kwargs, message):
-    with pytest.raises(ConfigError, match=message):
+    with pytest.raises(BadConfig, match=message):
         BundleFairness(**kwargs)
 
 
@@ -154,7 +154,7 @@ def test_bundle_lease_member_and_ids():
     ],
 )
 def test_bundle_request_from_dict_rejections(data, message):
-    with pytest.raises(ConfigError, match=message):
+    with pytest.raises(BadConfig, match=message):
         bundle_request_from_dict(data)
 
 
@@ -214,7 +214,7 @@ async def test_acquire_bundle_rejects_bad_request_and_overrides():
 
         first = await ps.acquire_bundle(_pair(consumer="w1", bundle_id="dup-1"))
         try:
-            with pytest.raises(ConfigError, match="already in use"):
+            with pytest.raises(BadConfig, match="already in use"):
                 await ps.acquire_bundle(_pair(consumer="w2", bundle_id="dup-1"))
         finally:
             await ps.release_bundle(first)
@@ -600,15 +600,15 @@ async def test_distributed_fairness_polls_and_wakes():
 # -- facade: reservation GC --------------------------------------------------
 
 
-async def test_bundle_gc_without_store_is_a_noop():
+async def test_gc_bundles_without_store_is_a_noop():
     ps, _accounts, _proxies = await _harness()
     try:
-        assert await ps.bundle_gc() == {"revoked": 0, "pruned": 0, "revived": 0}
+        assert await ps.gc_bundles() == {"revoked": 0, "pruned": 0, "revived": 0}
     finally:
         await ps.close()
 
 
-async def test_bundle_gc_skips_unknown_pools_and_logs_revoke_failures(caplog):
+async def test_gc_bundles_skips_unknown_pools_and_logs_revoke_failures(caplog):
     ps, _accounts, _proxies = await _harness(bundle_mode="two_phase")
     store = await ps._bundle_service.ensure_store()
     bid = "bundle-broken"
@@ -625,7 +625,7 @@ async def test_bundle_gc_skips_unknown_pools_and_logs_revoke_failures(caplog):
     marker.expires_at = 0.0
     try:
         with caplog.at_level(logging.WARNING, logger="purser"):
-            report = await ps.bundle_gc()
+            report = await ps.gc_bundles()
         assert report == {"revoked": 0, "pruned": 1, "revived": 0}
         assert "bundle lease force-revoke failed" in caplog.text
         assert await store.get(bid) is None
@@ -633,7 +633,7 @@ async def test_bundle_gc_skips_unknown_pools_and_logs_revoke_failures(caplog):
         await ps.close()
 
 
-async def test_bundle_gc_prunes_committed_marker_with_dead_member():
+async def test_gc_bundles_prunes_committed_marker_with_dead_member():
     ps, accounts, _proxies = await _harness(bundle_mode="two_phase")
     store = await ps._bundle_service.ensure_store()
     bid = "bundle-orphan"
@@ -647,7 +647,7 @@ async def test_bundle_gc_prunes_committed_marker_with_dead_member():
     assert marker is not None and marker.status == "committed"
     marker.expires_at = 0.0
     try:
-        report = await ps.bundle_gc()
+        report = await ps.gc_bundles()
         assert report["pruned"] == 1 and report["revived"] == 0
         assert await store.get(bid) is None
         # The live pool is untouched.
@@ -673,7 +673,7 @@ async def test_gc_loop_logs_failures_and_propagates_cancellation(
         with caplog.at_level(logging.ERROR, logger="purser"):
 
             async def failed() -> bool:
-                while "bundle_gc sweep failed" not in caplog.text:
+                while "gc_bundles sweep failed" not in caplog.text:
                     await asyncio.sleep(0.01)
                 return True
 

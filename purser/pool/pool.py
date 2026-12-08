@@ -56,7 +56,7 @@ from purser.core.views import (
     ValidateJobView,
 )
 from purser.errors import (
-    ConfigError,
+    BadConfig,
     IsolationConflict,
     PoolEmpty,
     PoolExhausted,
@@ -195,7 +195,7 @@ class ResourcePool:
             self._ctx,
             self._state,
             consumer_holds=self._lease.consumer_holds,
-            validate_now=self._validation.validate_now,
+            validate=self._validation.validate,
             validation_fail=self._validation.on_failure,
             serve_waiters=self._notify_waiters,
         )
@@ -223,7 +223,7 @@ class ResourcePool:
             self._ctx,
             self._state,
             waiters=self._waiters,
-            validate_now=self._validation.validate_now,
+            validate=self._validation.validate,
             start_validate_job=self._start_validate_job,
         )
         self.admin = PoolAdminView(self)
@@ -365,14 +365,14 @@ class ResourcePool:
         immutable = IMMUTABLE_POOL_FIELDS & set(updates)
         if immutable:
             fields = ", ".join(sorted(immutable))
-            raise ConfigError(f"cannot change {fields} at runtime")
+            raise BadConfig(f"cannot change {fields} at runtime")
         self._ensure_process()
         try:
             cfg = self.cfg.with_overrides(**updates)
-        except ConfigError:
+        except BadConfig:
             raise
         except (TypeError, ValueError) as exc:
-            raise ConfigError(f"invalid pool config override: {exc}") from exc
+            raise BadConfig(f"invalid pool config override: {exc}") from exc
         self.cfg = cfg
         self._ctx.cfg = cfg
         self._allocator = make_allocator(cfg.allocator)
@@ -492,7 +492,7 @@ class ResourcePool:
         return await self._catalog.counts(by_name=False)
 
     async def stats(self) -> PoolStats:
-        """Totals, state counts, allocatable slots and health summary."""
+        """Totals, state counts, open resources and health summary."""
 
         return await self._catalog.stats()
 
@@ -517,9 +517,12 @@ class ResourcePool:
         lease = self._leases.get(token)
         if lease is not None:
             return lease
+        sampled = self._lease.stateless_lease(token)
+        if sampled is not None:
+            return sampled
         return await self._coordination.get_lease(self.name, token)
 
-    async def import_resources(
+    async def upsert(
         self,
         records: Sequence[dict[str, Any] | Resource],
         *,
@@ -532,7 +535,7 @@ class ResourcePool:
     ) -> ImportReport:
         """Bulk import dict specs or Resources with dedup and optional validation."""
 
-        return await self._catalog.import_resources(
+        return await self._catalog.upsert(
             records,
             dedup_key=dedup_key,
             source=source,
@@ -580,9 +583,9 @@ class ResourcePool:
         request.ensure_trace()
         self.purser.metrics.inc(f"pool.{self.name}.acquire_total")
         if not isinstance(request.slots, int) or request.slots <= 0:
-            raise ConfigError("slots must be a positive integer")
+            raise BadConfig("slots must be a positive integer")
         if request.use_limit is not None and request.use_limit < 0:
-            raise ConfigError("use_limit must be >= 0")
+            raise BadConfig("use_limit must be >= 0")
         return await self._lease.acquire(request)
 
     async def _notify_waiters(self, limit: int = 64) -> int:
@@ -686,19 +689,19 @@ class ResourcePool:
 
         await self._ensure_started("acquire_many")
         if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
-            raise ConfigError("n must be a positive integer")
+            raise BadConfig("n must be a positive integer")
         if mode not in ("atomic", "best_effort"):
-            raise ConfigError(
+            raise BadConfig(
                 f"unknown acquire mode {mode!r}; expected 'atomic' or 'best_effort'"
             )
         minimum = n if n_min is None else n_min
         if not isinstance(minimum, int) or isinstance(minimum, bool) or minimum <= 0:
-            raise ConfigError("n_min must be a positive integer")
+            raise BadConfig("n_min must be a positive integer")
         if minimum > n:
-            raise ConfigError(f"n_min ({minimum}) cannot exceed n ({n})")
+            raise BadConfig(f"n_min ({minimum}) cannot exceed n ({n})")
         basis = req if req is not None else AcquireRequest()
         if not isinstance(basis.slots, int) or basis.slots <= 0:
-            raise ConfigError("slots must be a positive integer")
+            raise BadConfig("slots must be a positive integer")
         if timeout is not None:
             basis = replace(basis, timeout=timeout)
         leased: list[Lease] = []

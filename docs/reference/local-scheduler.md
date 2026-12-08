@@ -1,16 +1,16 @@
 # LocalScheduler
 
-`LocalScheduler` 让**同一台机器上的多个 worker 进程**共享一个调度进程。它通过 `multiprocessing.connection`（Windows 命名管道 / POSIX Unix socket）通信，不经过 HTTP，与 `purser serve` 是两套独立入口。
+`LocalScheduler` 是 [`ProcessPurser`](../guides/facades.md) 的底层进程管理器：负责启动、关闭同机调度进程，并提供阻塞客户端与地址发布。日常多进程共享优先使用 `ProcessPurser`——owned 模式内部即为 `LocalScheduler`，attach 模式可直接在 worker 侧使用；本页保留给需要阻塞 API、底层客户端或自定义进程监督的场景。
 
-如果你想要 Purser 形状的异步门面（同步管理方法 + async 池数据面），用 [`ProcessPurser`](../guides/facades.md)：它内部管理 `LocalScheduler`，也可以 attach 到已有地址，并支持把 attach 句柄 pickle 给 worker。
+调度进程通过 `multiprocessing.connection`（Windows 命名管道 / POSIX Unix socket）通信，不经过 HTTP，与 `purser serve` 是两套独立入口。
 
 ## 适用场景
 
-- 多进程爬虫/任务池需要共享同一批代理或账号；
-- 不想引入 Redis，但仍需要跨进程串行化租约；
-- 希望调度状态集中在一个进程，worker 崩溃不影响租约回收。
+- 同步代码需要阻塞式租约（`with sched.lease(...)`），不引入事件循环；
+- 需要直接使用 `LocalSchedulerClient` / `SchedulerAddress` 做底层接入；
+- 已有进程监督框架，只需要调度进程的启停封装。
 
-不适用：跨主机共享（用 `purser serve` + Redis）、需要 REST/UI（用服务模式）。
+普通多进程共享优先用 `ProcessPurser`；跨主机共享用 `purser serve` + Redis，需要 REST/UI 用服务模式。
 
 ## 结构
 
@@ -38,8 +38,8 @@ with LocalScheduler(
     sqlite_path="/var/lib/purser/purser.db",
     adapters=[MyResourceAdapter()],
 ) as sched:
-    sched.create_pool(name="workers", kind="my-resource", lease_ttl=120)
-    sched.import_resources(pool="workers", records=[{"id": "r1"}, {"id": "r2"}])
+    sched.create_pool(name="workers", kind="my-resource", acquire_mode="lease", lease_ttl=120)
+    sched.upsert(pool="workers", records=[{"id": "r1"}, {"id": "r2"}])
     print(sched.stats(pool="workers"))
 
     with sched.lease(pool="workers", req=AcquireRequest(consumer="parent")) as lease:
@@ -65,23 +65,28 @@ LocalScheduler(
 ### 方式一：环境变量（推荐给进程池 initializer）
 
 ```python
-from purser.local import get_client, init_worker
+from purser import AcquireRequest, SyncProcessPurser
+
+_purser: SyncProcessPurser | None = None
 
 def worker_init():
-    init_worker()          # 读取 PURSER_LOCAL_SCHEDULER
+    global _purser
+    _purser = SyncProcessPurser.attach()    # 读取 PURSER_LOCAL_SCHEDULER
 
 def task():
-    client = get_client()
-    with client.lease(pool="workers", req=AcquireRequest(consumer="w1")) as lease:
+    pool = _purser.ensure_pool(name="workers", kind="my-resource")
+    with pool.lease(req=AcquireRequest(consumer="w1")) as lease:
         ...
 ```
 
-父进程开启环境发布：
+`SyncProcessPurser.attach()` 自动读取 `PURSER_LOCAL_SCHEDULER`，返回的池是 `SyncRemotePool`；异步 worker 用 `ProcessPurser.attach()`。需要同时访问多个池时，从同一个 Purser 反复 `ensure_pool()` 即可共享连接。
+
+父进程开启环境发布（`ProcessPurser` 推荐使用同名 `env()`，`LocalScheduler` 是其底层实现）：
 
 ```python
 with LocalScheduler(adapters=[MyResourceAdapter()]) as sched:
     with sched.env():       # 设置 PURSER_LOCAL_SCHEDULER，退出时恢复
-        with ProcessPoolExecutor(initializer=init_worker) as pool:
+        with ProcessPoolExecutor() as pool:
             ...
 ```
 
@@ -95,6 +100,18 @@ child = ctx.Process(target=worker, args=(sched.address,))
 ```
 
 worker 内：
+
+```python
+from purser import AcquireRequest, SyncProcessPurser
+
+def worker(address):
+    with SyncProcessPurser(address=address) as ps:
+        pool = ps.ensure_pool(name="workers", kind="my-resource")
+        with pool.lease(req=AcquireRequest(consumer="w1")) as lease:
+            ...
+```
+
+需要直接操作底层连接（多池共享一个 socket、自定义重连）时，使用 `LocalSchedulerClient`：
 
 ```python
 from purser.local import LocalSchedulerClient
@@ -112,6 +129,8 @@ def worker(address):
 
 ## 客户端 API
 
+以下为 `SyncProcessPurser` / `ProcessPurser` 以及单池快捷方式 `connect_sync` / `connect` 之下的传输层。
+
 | 方法 | 说明 |
 | --- | --- |
 | `acquire(pool, req=None, *, timeout=None, idempotency_key=None, resource_cls=None)` | 返回 `RemoteLease`；`resource_cls` 让 `lease.resource` 恢复为类型化对象 |
@@ -121,15 +140,30 @@ def worker(address):
 | `register_resource_type(kind, cls)` | 按资源 kind 注册反序列化类型（等价于构造参数 `resource_types=`） |
 | `health()` / `pool_names()` / `stats(pool)` | 观测 |
 | `create_pool(name, kind, *, config=None, profile=None, **overrides)` / `update_pool(name, *, config=None, **overrides)` / `delete_pool(name, force=False)` | 池管理；与 Python/REST 共用同一配置契约 |
-| `import_resources(pool, records, ...)` / `generate(pool, specs)` | 导入与内建生成 |
-| `pool_call(pool, method, ...)` | 调用白名单内的池方法；管理方法（`ban` / `drain` / `validate_now` 等）路由到调度进程的 `pool.admin` |
+| `upsert(pool, records, ...)` / `generate(pool, specs)` | 导入与内建生成 |
+| `pool_call(pool, method, ...)` | 调用白名单内的池方法；管理方法（`ban` / `drain` / `validate` 等）路由到调度进程的 `pool.admin` |
 | `shutdown()` / `close()` | 关闭调度进程 / 仅断开客户端 |
 
 `RemoteLease` 暴露 `token` / `rid` / `consumer` / `slots` / `expires_at` / `payload` / `resource` / `replayed` 等属性，并支持 `with` 与显式 `release()`。它是一次**快照**：调度进程会自动续约，但 worker 手里的 `expires_at` 只在 `acquire()` / `renew()` 时刷新，因此 `expired()` 仅供本地参考。
 
-### 异步门面 `connect()`
+### 单池快捷方式 `connect_sync()`
 
-需要 `async`/`await` 时，用 `connect(pool, address)` 得到与 `ResourcePool` 同形的远端池，IPC 调用在线程池中执行：
+只需要一个池、不想持有 Purser 时，可直接取池对象；它等价于 `SyncProcessPurser.attach()` + `ensure_pool()`：
+
+```python
+from purser import AcquireRequest, connect_sync
+
+with connect_sync(pool="workers", address=sched.address) as pool:
+    with pool.lease(req=AcquireRequest(consumer="w1")) as lease:
+        print(lease.rid, lease.payload)
+    print(pool.stats())
+```
+
+`SyncRemotePool` 提供 `acquire` / `release` / `renew` / `stats` / `upsert` / `generate`，以及 `query` / `counts` / `get` / `require` / `count_matching` / `batches` / `leases` / `describe` 与 `admin.ban` / `admin.unban`；`resource_types=` 用法与 `connect()` 一致。`connect_sync` 在构造时做一次 `stats` 往返以填充 `kind` / `profile`。
+
+### 单池快捷方式 `connect()`
+
+异步版，等价于 `ProcessPurser.attach()` + `ensure_pool()`：
 
 ```python
 from purser import AcquireRequest, connect
@@ -140,7 +174,7 @@ async with connect(pool="workers", address=sched.address) as pool:
     print(await pool.stats())
 ```
 
-`connect(..., resource_types={"proxy": ProxyResource})` 会在该池上注册类型化反序列化；`RemotePool` 同样提供 `acquire` / `release` / `renew` / `stats` / `import_resources` / `generate`，并带有 `admin` 命名空间（当前覆盖 `ban` / `unban`）。
+`connect(..., resource_types={"proxy": ProxyResource})` 会在该池上注册类型化反序列化；`RemotePool` 同样提供 `acquire` / `release` / `renew` / `stats` / `upsert` / `generate`，并带有 `admin` 命名空间（当前覆盖 `ban` / `unban`）。
 
 > IPC 客户端只覆盖数据面与基础池管理。封禁 / 解封可用 `pool.admin.ban(...)` / `pool.admin.unban(...)`；强制撤销、立即验活等其余管理操作可通过 `client.pool_call(pool, "force_revoke", ...)` 调用（白名单内的管理方法会路由到调度进程的 `pool.admin`），或改用 `purser serve` 的 REST API。
 

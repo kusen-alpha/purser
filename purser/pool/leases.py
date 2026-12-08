@@ -178,6 +178,9 @@ class LeaseService:
             return cast("Lease", internal)
         return self._stateless_leases.get(token)
 
+    def stateless_lease(self, token: str) -> Lease | None:
+        return self._stateless_leases.get(token)
+
     def _rate_bucket(self, consumer: str | None) -> _TokenBucket:
         key = consumer or ""
         bucket = self._rate_buckets.get(key)
@@ -240,7 +243,7 @@ class LeaseService:
                 raise PoolExhausted(
                     f"pool {self.ctx.name} has {total} resource(s) but none is validated "
                     "(all in NEW); the pool was imported with import_validate='none'. "
-                    "Call await pool.admin.validate_now(<id>) per resource, or re-import "
+                    "Call await pool.admin.validate(<id>) per resource, or re-import "
                     "with import_validate='batch'."
                 )
             if timeout <= 0:
@@ -556,7 +559,7 @@ class LeaseService:
                 if resource.state is ResourceState.NEW and job is None:
                     raise PoolExhausted(
                         f"resource {rid} is NEW (never validated); call "
-                        f"await pool.admin.validate_now({rid!r}) or re-import with "
+                        f"await pool.admin.validate({rid!r}) or re-import with "
                         "import_validate='batch'"
                     )
                 if deadline - time.monotonic() <= 0:
@@ -900,8 +903,9 @@ class LeaseService:
             await self.state.notify_state_changed(
                 rid, old_state, result.resource.state, "acquire"
             )
-        lease.payload = deepcopy(result.resource._payload_view())
-        lease.resource = result.resource
+        leased = self.ctx.adapter.hydrate(result.resource)
+        lease.payload = deepcopy(leased._payload_view())
+        lease.resource = leased
         registered = False
         try:
             try:
@@ -948,7 +952,7 @@ class LeaseService:
             await self.ctx.storage.transition_release(self.ctx.name, rid, lease.slots)
             raise
         try:
-            await self.ctx.adapter.on_acquire(result.resource, lease)
+            await self.ctx.adapter.on_acquire(leased, lease)
         except Exception as exc:
             self.ctx.guard_error("on_acquire", exc)
         return lease
@@ -962,8 +966,9 @@ class LeaseService:
         ``release()`` can still deliver usage/health feedback.
         """
 
-        lease.payload = deepcopy(resource._payload_view())
-        lease.resource = resource
+        leased = self.ctx.adapter.hydrate(resource)
+        lease.payload = deepcopy(leased._payload_view())
+        lease.resource = leased
         self._remember_stateless(lease)
         affinity_key = req.affinity or req.consumer
         if affinity_key:
@@ -982,7 +987,7 @@ class LeaseService:
         )
         self.ctx.purser.metrics.inc(f"pool.{self.ctx.name}.lease_untracked_total")
         try:
-            await self.ctx.adapter.on_acquire(resource, lease)
+            await self.ctx.adapter.on_acquire(leased, lease)
         except Exception as exc:
             self.ctx.guard_error("on_acquire", exc)
         return lease

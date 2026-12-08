@@ -12,6 +12,7 @@ import os
 import sqlite3
 import threading
 import time
+from dataclasses import dataclass
 
 from purser import Purser
 from purser.adapters.base import ResourceAdapter
@@ -20,11 +21,16 @@ from purser.core.resource import AcquireRequest, Resource
 from purser.errors import PurserError
 
 
+@dataclass(slots=True)
+class WorkerResource(Resource):
+    kind: str = "w"
+
+
 class _WorkerAdapter(ResourceAdapter):
-    kind = "w"
+    resource_class = WorkerResource
 
     async def generate(self, spec: dict) -> Resource:
-        return Resource(id=spec["id"], kind=self.kind, payload={"host": "x", "port": 1})
+        return WorkerResource(id=spec["id"], payload={"host": "x", "port": 1})
 
     async def validate(self, resource: Resource) -> HealthReport:
         return HealthReport.ok()
@@ -80,7 +86,7 @@ def test_multiprocess_shared_sqlite_no_oversell(tmp_path):
         ps = Purser(maintenance_enabled=False, storage="sqlite", coordination="memory", sqlite_path=path)
         ps.register_adapter(_WorkerAdapter())
         pool = ps.create_pool("shared", "w", max_slots=2)
-        await pool.import_resources(
+        await pool.upsert(
             [{"id": "r0", "host": "1.1.1.1", "port": 1}], import_validate="on_import"
         )
         await ps.close()

@@ -30,7 +30,7 @@ from purser.adapters.base import ResourceAdapter
 from purser.core.bundle import BundleLease
 from purser.core.resource import UsageOutcome
 from purser.core.views import UsageReport
-from purser.errors import IsolationConflict, PoolExists
+from purser.errors import BadConfig, IsolationConflict, PoolExists
 from purser.facade import Purser, ResourcePool
 from purser.isolation import PICKLE_MESSAGE
 from purser.protocols import MISSING
@@ -429,10 +429,10 @@ class SyncPurser:
             )
         )
 
-    def bundle_gc(self) -> dict[str, int]:
+    def gc_bundles(self) -> dict[str, int]:
         """Synchronous sweep of expired bundle reservations."""
 
-        return self._submit(lambda: self._ps.bundle_gc())
+        return self._submit(lambda: self._ps.gc_bundles())
 
     async def _create_pool_async(
         self,
@@ -461,13 +461,22 @@ class SyncPurser:
         ps = self._ps
         existing = ps._pools.get(name)
         if existing is not None:
+            if existing.kind != kind:
+                raise BadConfig(
+                    f"pool {name!r} serves kind {existing.kind!r}, not {kind!r}"
+                )
             return existing
         try:
             pool = ps.create_pool(
                 name, kind, config=config, profile=profile, **overrides
             )
         except PoolExists:
-            return ps.get_pool(name)
+            existing = ps.get_pool(name)
+            if existing.kind != kind:
+                raise BadConfig(
+                    f"pool {name!r} serves kind {existing.kind!r}, not {kind!r}"
+                ) from None
+            return existing
         await self._await_pool_started(pool)
         return pool
 
@@ -564,8 +573,8 @@ class SyncPurser:
         raw = self._call_sync(lambda: dict(self._ps.pools))
         return {name: self._remember_pool(pool) for name, pool in raw.items()}
 
-    def get_pool_names(self) -> list[str]:
-        return self._call_sync(lambda: list(self._ps.get_pool_names()))
+    def pool_names(self) -> list[str]:
+        return self._call_sync(lambda: list(self._ps.pool_names()))
 
     def delete_pool(
         self, name: str, *, force: bool = False, operator: str = "system"
@@ -624,7 +633,7 @@ class SyncPurser:
 
         return self._submit(run)
 
-    def restore_backup(
+    def restore(
         self,
         document: dict[str, Any],
         *,
@@ -636,7 +645,7 @@ class SyncPurser:
 
         async def run() -> dict[str, Any]:
             return owner._snapshot(
-                await owner._ps.restore_backup(
+                await owner._ps.restore(
                     copied, conflict=conflict, operator=operator
                 )
             )

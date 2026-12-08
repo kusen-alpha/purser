@@ -36,7 +36,7 @@
 
 - 统一的资源生命周期：`生成 → 验活 → 获取 → 使用 → 回收`，外加 `封禁/解封/隔离/失联/退役`。
 - 统一的并发语义：独占（一个连接只能用一次）、并发（一个账号可开 N 会话）、按容量计数。
-- 统一的运维入口：内存或 Redis 双后端 + Web UI / CLI / REST API。
+- 统一的运维入口：内存或 Redis 双后端 + Web UI / REST API。
 - 顶尖的分配算法：健康加权、LRU 轮替、配额公平、防惊群、租约心跳与看门狗回收。
 
 ### 1.2 非目标（边界）
@@ -78,7 +78,7 @@
 - M0：纯内存内核 + 生命周期 + 单测，先验证“模型正确”；
 - M1：验活插件（代理/账号）+ 封禁退避 + 事件；
 - M2：Redis 后端 + Lua 原子性 + 多实例；
-- M3：Web UI / CLI / 指标。
+- M3：Web UI / 指标。
 
 ---
 
@@ -254,7 +254,7 @@ stateDiagram-v2
 flowchart TB
     subgraph Client["调用方（采集任务 / UI / API）"]
         C1["purser 客户端库"]
-        C2["REST API / Web UI / CLI"]
+        C2["REST API / Web UI"]
     end
 
     subgraph Core["purser 内核（与具体资源无关）"]
@@ -317,7 +317,7 @@ purser/
   ui/
     server.py            # FastAPI 应用
     static/              # 单页 UI（无构建链）
-  cli.py                 # rich 表格 CLI
+  launcher.py            # purser serve 启动入口
   metrics.py             # 计数器/直方图（可接 Prometheus）
 pyproject.toml
 tests/
@@ -776,9 +776,14 @@ registry.register(AccountAdapter())    # kind="account"
 自定义资源的最小区块链（用户只需写 2 个方法）：
 
 ```python
+@dataclass
+class SmsPoolResource(Resource):
+    kind: str = "sms"
+
+
 class SmsPoolAdapter(ResourceAdapter):
-    kind = "sms"
-    default_concurrency = 3
+    resource_class = SmsPoolResource
+    default_slots = 3
 
     async def generate(self, spec): ...          # 拉取新号
     async def validate(self, r): ...             # 探测可收码
@@ -843,10 +848,6 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 > 服务模式启用 API Key/JWT 鉴权与 `admin`/`readonly` 角色（C2）；写操作支持 `Idempotency-Key`（D1），请求透传 `X-Trace-Id`（X5）。
 > 服务停机走优雅流程：停新分配 → 等待在途租约归还（可配 `drain_timeout`）→ 超时由 `force_revoke` 保底（O17）。
 
-### 8.3 CLI
-
-`purser` 子命令：`status / ls / validate / ban / unban / lease / release`，rich 表格输出，面向运维脚本。
-
 ---
 
 ## 9. 使用场景与方案确认清单
@@ -863,7 +864,7 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 | S6 | 封禁/解封 | 仅人工解封 | TTL 自动隔离 + 阈值自动封 | 隔离+封禁+策略自动重验 | **C（解封模式可配置）**：人工/策略自动解封按资源 unban_mode 设置 |
 | S7 | 验活调度 | 后台全量循环 | 获取时按需验活 | 后台+按需混合（自适应） | **C** |
 | S8 | 持久化 | 纯内存 | Redis（AOF 开启） | 内存 + Redis 双写/迁移 | **B（后端可配置）**：memory / redis 按配置切换，默认 redis+AOF |
-| S9 | UI 形态 | Web（FastAPI+静态页） | TUI（Textual） | Web + CLI 都要 | **C**：Web 操作台 + CLI（嵌入式模式也能用 CLI 查本地池） |
+| S9 | UI 形态 | Web（FastAPI+静态页） | TUI（Textual） | Web + 专用桌面客户端 | **A**：Web 操作台；嵌入式模式通过 Python API 查询本地池 |
 | S10 | 多实例一致性 | 单实例就够 | 全局互斥 + Lua CAS | 分区自管理 | **B + 内存版**：Redis Lua CAS + 版本乐观锁；内存后端实现同语义 |
 | S11 | 资源生成 | 人工导入（文件/粘贴） | 上游 API 拉取 | 库内内置生成器 | **A+B+C**：全部支持，统一 generate(spec)，source 字段区分 |
 | S12 | 配额公平 | 简单 FIFO | 优先级队列 + 每消费者配额 | 令牌桶限流 | **A+B+C（策略可配置）**：scheduler 按池选择，默认优先级+配额 |
@@ -975,7 +976,7 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 
 **S2**：`probe_targets` 配置多个固定探针站（支持 http/socks4/socks5），默认 2/3 通过即健康，分目标记录延迟；请求级校验见 5.8。
 
-**S3**：账号等适配器默认 `validate` 不自动联网，人工在 UI/CLI 标记；需要自动化时覆写 `validate` / `on_request_check` 钩子。
+**S3**：账号等适配器默认 `validate` 不自动联网，人工在 UI 标记；需要自动化时覆写 `validate` / `on_request_check` 钩子。
 
 **S4**：`ResourceAdapter.default_concurrency` 提供默认（代理 1、账号 n），`PoolConfig.max_slots` 按池覆盖。
 
@@ -987,7 +988,7 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 
 **S8**：`backend = memory | redis` 切换，接口与行为一致；Redis 默认开 AOF。
 
-**S9**：Web（FastAPI + 无构建链单页 + SSE）+ rich CLI 双形态。
+**S9**：Web（FastAPI + 无构建链单页 + SSE）单页形态。
 
 **S10**：跨实例原子性在 Redis 后端用 Lua CAS；内存后端单进程内天然原子，语义对齐，同一套行为测试在两端执行。
 
@@ -1078,7 +1079,7 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 
 ### 14.3 P2 可选（首版不做，按需开启）
 
-`SUSPENDED`（S15）、`ARCHIVED`（S17）、按次配额完整版（S19）、站点级配额（X2）、绝对过期（S18）、亲和性（O14）、互斥组（E2）、租约 `use_limit`（X4）、防重复持有（S22）、抽样巡检（Y2）、健康分冷启动（Y6）、探针缓存、探针自检（X1）、CLI、`/healthz`+优雅停机（O17）、优先级/令牌桶（S12 完整版）、schema 配置化（S13-B）、密钥轮换（K1）、payload 访问分级（A1）、告警适配、时区（T1）、batch validate 进度（V2）、UI 二次确认。
+`SUSPENDED`（S15）、`ARCHIVED`（S17）、按次配额完整版（S19）、站点级配额（X2）、绝对过期（S18）、亲和性（O14）、互斥组（E2）、租约 `use_limit`（X4）、防重复持有（S22）、抽样巡检（Y2）、健康分冷启动（Y6）、探针缓存、探针自检（X1）、`/healthz`+优雅停机（O17）、优先级/令牌桶（S12 完整版）、schema 配置化（S13-B）、密钥轮换（K1）、payload 访问分级（A1）、告警适配、时区（T1）、batch validate 进度（V2）、UI 二次确认。
 
 ### 14.4 P3 可省（当前建议不做，接口预留）
 
@@ -1117,9 +1118,8 @@ M0 内核（P0）→ M1 插件/验活/封禁（P0+P1）→ M2 分布式（P0 收
 - **安全与类型（C1/K1）**：密文字段经 JSON 封存，int/float/bool/None 类型保真回读；
   `HealthStats.success_rate` 冗余状态移除。
 - **接口面（A2/O15）**：`validate_now` 移除未使用的 `background` 参数；REST 层
-  `admin-state/outcome/count/slots/priority` 等参数校验，坏输入返回 422；CLI 导入
-  支持 `host port` / `id host port` / `id protocol host port tags` 三档格式并修复
-  文件读取；`acquire(**kwargs)` 未知参数抛 `TypeError`。
+  `admin-state/outcome/count/slots/priority` 等参数校验，坏输入返回 422；
+  `acquire(**kwargs)` 未知参数抛 `TypeError`。
 - **SQLite 系统记录层（6.3）**：新增 `SqliteBackend` 实现同一后端契约，`resources`
   与 `resource_tags` 两表做文件持久化，`version` 乐观 CAS，payload 密文字段
   AES-GCM 落库；`AuditLog` 支持 `audit_path` 落库并在重启后恢复哈希链。
@@ -1209,7 +1209,7 @@ reaper 回收；`maintenance_enabled=True` 的启动态池在真实 reaper 循�
 过期租约（端到端）；`recall_batch` 的 `retire/requalify/isolate` 三种动作；
 `Resource.next_usable_at` 对 `next_available_at/expires_at/quarantine_until/
 cooldown:{consumer}` 取最大合并且消费者级冷却互不影响；serde 编解码往返、
-审计分页取最新 N 条、`Purser.start()` 幂等与双 close、CLI `lease/release` 处理器。
+审计分页取最新 N 条、`Purser.start()` 幂等与双 close。
 
 收敛期锁定（`tests/test_boundary_final_edges.py`）：`_on_lease_lost` 在心跳放弃
 租约时同时注销 `LeaseManager` 跟踪（此前非过期 lost 租约残留在 `_leases`，

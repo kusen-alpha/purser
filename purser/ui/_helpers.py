@@ -13,8 +13,8 @@ from purser.core.resource import Resource, UsageOutcome
 from purser.core.state import ResourceState
 from purser.crypto import mask_payload
 from purser.errors import (
+    BadConfig,
     BadPayload,
-    ConfigError,
     PoolNotFound,
     PurserError,
     ResourceNotFound,
@@ -30,7 +30,7 @@ def http_purser_error(exc: PurserError) -> HTTPException:
 
     if isinstance(exc, (ResourceNotFound, PoolNotFound)):
         status = 404
-    elif isinstance(exc, (ConfigError, BadPayload)):
+    elif isinstance(exc, (BadConfig, BadPayload)):
         status = 422
     else:
         status = 409
@@ -110,7 +110,7 @@ def clean_pool_config(raw: Any, *, mode: str = "create", base: Any = None) -> di
 
     try:
         return parse_pool_config(raw, mode=mode, base=base)
-    except ConfigError as exc:
+    except BadConfig as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 

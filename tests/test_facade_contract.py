@@ -19,23 +19,33 @@ from purser import (
     RemotePool,
     ResourcePool,
     SyncPool,
+    SyncProcessPurser,
     SyncPurser,
+    SyncRemotePool,
     ThreadPool,
     ThreadPurser,
 )
 from purser.pool.admin import PoolAdminView
 from purser.protocols import MISSING
-from purser.remote import _RemotePoolAdmin
+from purser.remote import _RemotePoolAdmin, _SyncRemotePoolAdmin
 from purser.sync_pool import SyncPoolAdminView
 from purser.thread import _ThreadPoolAdmin
 
 _ASYNC_POOLS = (ResourcePool, ThreadPool, RemotePool)
-_MANAGEMENT = (Purser, ThreadPurser, SyncPurser, ProcessPurser)
+_SYNC_POOLS = (SyncPool, SyncRemotePool)
+_MANAGEMENT = (
+    Purser,
+    ThreadPurser,
+    SyncPurser,
+    ProcessPurser,
+    SyncProcessPurser,
+)
 _POOL_ADMIN_VIEWS = (
     (ResourcePool, PoolAdminView),
     (ThreadPool, _ThreadPoolAdmin),
     (RemotePool, _RemotePoolAdmin),
     (SyncPool, SyncPoolAdminView),
+    (SyncRemotePool, _SyncRemotePoolAdmin),
 )
 _CORE_METHODS = (
     "acquire",
@@ -43,7 +53,7 @@ _CORE_METHODS = (
     "release",
     "renew",
     "stats",
-    "import_resources",
+    "upsert",
     "generate",
 )
 _ADMIN_VIEW_METHODS = (
@@ -56,13 +66,14 @@ _ADMIN_VIEW_METHODS = (
     "cancel_drain",
     "top_up",
     "force_revoke",
-    "recall_batch",
-    "run_maintenance",
-    "update_resource",
-    "switch_resource",
-    "move_resource",
-    "restore_resource",
-    "validate_now",
+    "recall",
+    "maintain",
+    "update",
+    "switch",
+    "move",
+    "restore",
+    "set_state",
+    "validate",
     "validate_check",
 )
 _POOL_SURFACE = (
@@ -84,7 +95,7 @@ _MANAGEMENT_METHODS = (
     "create_pool",
     "ensure_pool",
     "get_pool",
-    "get_pool_names",
+    "pool_names",
     "delete_pool",
     "start",
     "close",
@@ -101,8 +112,9 @@ def test_async_pools_share_the_core_data_plane(cls: type) -> None:
     assert not missing, missing
 
 
-def test_sync_pool_matches_the_sync_protocol() -> None:
-    missing = set(_CORE_METHODS) - _public_names(SyncPool)
+@pytest.mark.parametrize("cls", _SYNC_POOLS)
+def test_sync_pool_matches_the_sync_protocol(cls: type) -> None:
+    missing = set(_CORE_METHODS) - _public_names(cls)
     assert not missing, missing
 
 
@@ -143,15 +155,17 @@ def test_management_calls_are_synchronous_and_lifecycle_is_not() -> None:
         for name in ("delete_pool", "start", "close"):
             assert inspect.iscoroutinefunction(getattr(cls, name)), name
 
-    # SyncPurser blocks on the loop thread: nothing in its surface is awaitable.
-    for name in ("create_pool", "delete_pool", "start", "close"):
-        assert not inspect.iscoroutinefunction(getattr(SyncPurser, name)), name
+    # Sync facades block on the loop thread / IPC: nothing is awaitable.
+    for cls in (SyncPurser, SyncProcessPurser):
+        for name in ("create_pool", "delete_pool", "start", "close"):
+            assert not inspect.iscoroutinefunction(getattr(cls, name)), name
 
 
 def test_renew_signature_is_uniform() -> None:
     assert inspect.iscoroutinefunction(ResourcePool.renew)
     assert not inspect.iscoroutinefunction(SyncPool.renew)
-    for cls in _ASYNC_POOLS + (SyncPool,):
+    assert not inspect.iscoroutinefunction(SyncRemotePool.renew)
+    for cls in _ASYNC_POOLS + _SYNC_POOLS:
         params = inspect.signature(cls.renew).parameters
         assert list(params)[1:3] == ["lease", "used"], (cls, params)
 

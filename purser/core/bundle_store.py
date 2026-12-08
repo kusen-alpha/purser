@@ -14,7 +14,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
-from purser.errors import BackendUnavailable, ConfigError
+from purser.errors import BackendUnavailable, BadConfig
 
 if TYPE_CHECKING:
     from redis import asyncio as aioredis
@@ -188,7 +188,7 @@ class MemoryBundleStore(BundleStore):
     def _require(self, bundle_id: str) -> Reservation:
         res = self._reservations.get(bundle_id)
         if res is None:
-            raise ConfigError(f"bundle {bundle_id!r} has no reservation")
+            raise BadConfig(f"bundle {bundle_id!r} has no reservation")
         return res
 
 
@@ -205,7 +205,7 @@ class RedisBundleStore(BundleStore):
         key_prefix: str = "purser",
     ) -> None:
         if client is None and url is None:
-            raise ConfigError("RedisBundleStore requires a client or url")
+            raise BadConfig("RedisBundleStore requires a client or url")
 
         from redis import asyncio as aioredis
 

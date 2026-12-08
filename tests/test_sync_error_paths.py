@@ -15,7 +15,7 @@ import time
 import pytest
 from conftest import FakeChecker
 
-from purser import ConfigError, IsolationConflict, SyncPurser
+from purser import BadConfig, IsolationConflict, SyncPurser
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def sync_ps():
 
 
 def test_bad_kernel_kwargs_shut_the_loop_down():
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         SyncPurser(maintenance_enabled=False, storage="unknown-storage")
 
 
@@ -65,7 +65,7 @@ def test_call_sync_timeout_does_not_poison_the_loop(sync_ps):
     with pytest.raises(TimeoutError):
         sync_ps._call_sync(lambda: time.sleep(0.3), timeout=0.01)
     # The bridge still accepts calls after an outer timeout.
-    assert sync_ps.get_pool_names() == []
+    assert sync_ps.pool_names() == []
 
 
 def test_start_error_is_sticky_and_enter_closes(sync_ps):
@@ -112,9 +112,9 @@ def test_pickle_and_subscribe_reject_misuse(sync_ps):
 
 
 def test_pool_registry_handles_unknown_kind_and_close(sync_ps):
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         sync_ps.create_pool("bad", "no-such-kind")
-    assert sync_ps.get_pool_names() == []
+    assert sync_ps.pool_names() == []
 
     pool = sync_ps.create_pool("p", "fakecheck")
     assert sync_ps.ensure_pool("p", "fakecheck") is pool

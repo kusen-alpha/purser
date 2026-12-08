@@ -6,8 +6,8 @@
 
 | 形态 | 适用 | 调度进程 | 业务进程如何接入 | 状态是否跨重启 |
 | --- | --- | --- | --- | --- |
-| 嵌入式 | 单脚本、CLI 工具、测试 | 业务进程自己 | 直接持有 `Purser` | 取决于存储层 |
-| 同机多进程 | 一台机器多个 worker、需要共享槽位与租约 | 独立调度进程 | `connect()` / IPC | 取决于存储层 |
+| 嵌入式 | 单脚本、本地工具、测试 | 业务进程自己 | 直接持有 `Purser` | 取决于存储层 |
+| 同机多进程 | 一台机器多个 worker、需要共享槽位与租约 | 独立调度进程（owned `ProcessPurser`） | 地址 + attach（`ProcessPurser` / `SyncProcessPurser`） | 取决于存储层 |
 | REST 服务 | 跨机器、多语言、需要控制台 | `purser serve` | HTTP | 取决于存储层 |
 
 三种形态的池配置、适配器与调度行为一致；变化的是“谁持有 `Purser`”和“调用如何到达它”。
@@ -41,24 +41,36 @@ async def do_work(lease) -> None:
 
 先用这个形态验证业务逻辑：资源获取、异常归类、归还结果都在这一段里。后面的迁移只替换“如何获取 `pool`”，不改 `do_work()`。
 
-## 1. 同机多进程：LocalScheduler
+## 1. 同机多进程：ProcessPurser
 
-当多个 worker 需要共享同一批槽位时，不要让每个进程各自建池——`Purser` 实例不能跨进程共享，各自建池会各自计数、重复分配。改由一个调度进程独占 `Purser`：
+当多个 worker 需要共享同一批槽位时，不要让每个进程各自建池——`Purser` 实例不能跨进程共享，各自建池会各自计数、重复分配。改由父进程的 `ProcessPurser`（owned）独占一个调度进程：
 
 ```python title="scheduler.py"
-from purser import LocalScheduler, ProxyAdapter
+import asyncio
+from multiprocessing import freeze_support
 
-sched = LocalScheduler(
-    storage="sqlite",
-    sqlite_path="purser.db",
-    adapters=[ProxyAdapter(probe_targets=["https://example.com"])],
-).start()
+from purser import ProcessPurser, ProxyAdapter
 
-sched.create_pool(name="proxies", kind="proxy", lease_ttl=120)
-sched.import_resources(pool="proxies", records=[
-    {"host": "1.2.3.4", "port": 8080, "tags": ["http"]},
-])
-print(sched.address)  # worker 通过它或 PURSER_LOCAL_SCHEDULER 找到调度进程
+
+async def serve() -> None:
+    async with ProcessPurser(
+        storage="sqlite",
+        sqlite_path="purser.db",
+        adapters=[ProxyAdapter(probe_targets=["https://example.com"])],
+    ) as ps:
+        pool = ps.create_pool(
+            name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120
+        )
+        await pool.upsert(records=[
+            {"host": "1.2.3.4", "port": 8080, "tags": ["http"]},
+        ])
+        print(ps.address.to_env())    # worker 通过这个地址找到调度进程
+        await asyncio.Event().wait()  # 保持调度进程存活，直到停机
+
+
+if __name__ == "__main__":
+    freeze_support()
+    asyncio.run(serve())
 ```
 
 worker 侧：
@@ -66,11 +78,12 @@ worker 侧：
 ```python title="worker_remote.py"
 import asyncio
 
-from purser import AcquireRequest, UsageOutcome, connect
+from purser import AcquireRequest, ProcessPurser, UsageOutcome
 
 
 async def main(address) -> None:
-    pool = connect(pool="proxies", address=address)
+    ps = ProcessPurser(address=address)
+    pool = ps.ensure_pool(name="proxies", kind="proxy")
     try:
         async with pool.lease(req=AcquireRequest(consumer="worker-1")) as lease:
             try:
@@ -80,17 +93,18 @@ async def main(address) -> None:
                 lease.outcome = UsageOutcome.NETWORK_ERROR
                 raise
     finally:
-        await pool.aclose()
+        await ps.close()
 ```
 
 要点：
 
-- `connect()` 返回 `RemotePool`，数据面方法与本地池同名；`lease.resource` 默认是通用 `Resource`，传 `resource_types={"proxy": ProxyResource}` 可恢复类型化对象。
+- `ProcessPurser` owned 在父进程启动唯一的调度进程；worker 先 `attach()` 获取 Purser，再 `ensure_pool()` 获取池，最后操作资源。异步 worker 用 `ProcessPurser`，同步 worker 用 `SyncProcessPurser`。
+- `connect()` 返回 `RemotePool`，数据面方法与本地池同名；同步 worker 用 `connect_sync()` 得到 `SyncRemotePool`，语法与 `SyncPool` 一致（两者都是单池快捷方式）。`lease.resource` 默认是通用 `Resource`，传 `resource_types={"proxy": ProxyResource}` 可恢复类型化对象。
 - IPC 调用在线程池中执行，不阻塞事件循环；但每次调用有超时，调度进程挂掉会抛 `SchedulerUnavailable` / `SchedulerTimeout`。
-- `LocalScheduler` 默认 `start_method="spawn"`，Windows 与 macOS 行为一致；worker 侧不要创建新的 `Purser`。
+- `ProcessPurser` 默认 `start_method="spawn"`，Windows 与 macOS 行为一致；worker 侧不要创建新的 `Purser`。
 - 调度进程退出后，worker 的租约按 TTL 回收；重启后调度进程会对账协调层，见[重启对账](../guides/multi-instance.md#restart-reconcile)。
 
-完整 API 与地址格式见 [LocalScheduler](../reference/local-scheduler.md)。
+完整 API 与地址格式见 [LocalScheduler 参考](../reference/local-scheduler.md)（`ProcessPurser` 的底层实现）。
 
 ## 2. REST 服务：purser serve
 
@@ -104,7 +118,7 @@ export PURSER_API_KEY=admin-secret
 purser serve --host 0.0.0.0 --port 8000
 ```
 
-建池与导入可以继续用 Python 管理面，也可以走 REST/CLI：
+建池与导入可以继续用 Python 管理面，也可以走 REST（或直接在控制台操作）：
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools \
@@ -112,7 +126,10 @@ curl -X POST http://127.0.0.1:8000/pools \
   -H "Content-Type: application/json" \
   -d '{"name": "proxies", "kind": "proxy", "config": {"lease_ttl": 120}}'
 
-purser import proxies proxies.txt
+curl -X POST http://127.0.0.1:8000/pools/proxies/resources \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"records": [{"host": "1.2.3.4", "port": 8080}]}'
 ```
 
 业务侧只需要 HTTP：
@@ -122,7 +139,7 @@ import os
 
 import httpx
 
-BASE = os.environ.get("PURSER_URL", "http://127.0.0.1:8000")
+BASE = os.environ.get("PURSER_BASE_URL", "http://127.0.0.1:8000")
 TOKEN = os.environ["PURSER_API_KEY"]
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -182,7 +199,7 @@ purser serve --host 0.0.0.0 --port 8000
 - [ ] 业务代码里不再直接构造 `Purser`（服务形态）或不再每个 worker 建池（IPC 形态）。
 - [ ] `consumer` 在进程/实例间唯一，避免幂等与公平队列把两个 worker 当成同一个。
 - [ ] 失败路径都设置了 `outcome`；`finally` 或上下文管理器保证归还。
-- [ ] 关闭流程：嵌入式 `await ps.close()`；IPC `sched.close()`；服务发送 SIGTERM 并等待 `drain_timeout`。
+- [ ] 关闭流程：嵌入式 `await ps.close()`；IPC 由父进程 `await ps.close()`（owned，必须在 worker 退出之后）；服务发送 SIGTERM 并等待 `drain_timeout`。
 - [ ] 存储层不再是 `memory`（除非明确接受重启丢状态）。
 - [ ] 打开 `/readyz`、`/metrics` 与审计落盘，见[可观测性](../guides/observability.md)与[生产检查单](../guides/production-checklist.md)。
 

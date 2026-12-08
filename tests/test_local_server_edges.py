@@ -13,7 +13,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from purser.errors import ConfigError
+from purser.errors import BadConfig
 from purser.local import server as server_mod
 from purser.local.errors import SchedulerProtocolError
 from purser.local.protocol import SchedulerAddress
@@ -67,7 +67,7 @@ def test_scheduler_main_reports_startup_failure():
     _scheduler_main(address, {"storage": "bogus"}, ready, errors)
     assert ready.is_set()
     detail = errors.get(timeout=1)
-    assert "bogus" in detail or "ConfigError" in detail
+    assert "bogus" in detail or "BadConfig" in detail
 
 
 def test_scheduler_main_reports_listener_failure():
@@ -287,5 +287,5 @@ def test_serve_connection_discards_response_on_send_failure(monkeypatch):
 def test_register_adapter_requires_spec_object():
     with _purser() as ps:
         service = _Service(ps, FakeListener([]))
-        with pytest.raises(ConfigError, match="spec object"):
+        with pytest.raises(BadConfig, match="spec object"):
             service._register_adapter({"spec": "nope"})

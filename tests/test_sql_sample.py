@@ -188,7 +188,7 @@ async def test_sqlite_acquire_does_not_scan(purser, make_pool, storage_kind, mon
 
     pool = make_pool()
     names = [f"r-{i}" for i in range(5)]
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": rid, "host": "127.0.0.1", "port": 8000} for rid in names],
         import_validate="on_import",
     )

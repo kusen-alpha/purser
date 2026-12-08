@@ -83,7 +83,7 @@ async def test_redis_use_limit_expiry_reclaim_on_restart(tmp_path):
     ps = _purser(path)
     pool = ps.create_pool("ul", "fakecheck", max_slots=1, lease_ttl=1.0)
     await ps.start()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r0", "host": "10.1.1.1", "port": 7000}],
         import_validate="on_import",
     )
@@ -129,7 +129,7 @@ async def test_redis_register_failure_rolls_back_slot(tmp_path):
     ps_bad = _purser(path)
     pool_bad = ps_bad.create_pool("rb", "fakecheck", max_slots=1)
     await ps_bad.start()
-    await pool_bad.import_resources(
+    await pool_bad.upsert(
         [{"id": "r0", "host": "2.2.2.2", "port": 80}],
         import_validate="on_import",
     )
@@ -174,7 +174,7 @@ async def test_redis_partial_orphan_reconcile_real(tmp_path, shared_backend_harn
     ps_a = _purser(path)
     pool_a = ps_a.create_pool("shared", "fakecheck", max_slots=2, lease_ttl=30.0)
     await ps_a.start()
-    await pool_a.import_resources(
+    await pool_a.upsert(
         [{"id": "r0", "host": "3.3.3.3", "port": 443}],
         import_validate="on_import",
     )

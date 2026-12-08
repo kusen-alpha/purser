@@ -32,7 +32,7 @@ _POOL_METHODS = (
     "renew",
     "lease",
     "stats",
-    "import_resources",
+    "upsert",
     "generate",
     "query",
     "counts",

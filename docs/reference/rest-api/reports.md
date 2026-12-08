@@ -30,7 +30,7 @@
              "groups": [{"key": "c2", "leases": 2, "slots": 2}]},
   "pools": [
     {"name": "proxy-a", "kind": "proxy", "total": 10,
-     "counts": {"idle": 8, "active": 2}, "allocatable": 8,
+     "counts": {"idle": 8, "active": 2}, "open": 10,
      "active_leases": 2, "waiting": 0, "avg_health": 0.83}
   ]
 }

@@ -14,7 +14,7 @@
 `auto` 的阈值是 10 条。首次 `acquire()` 会等待 `NEW` / `VALIDATING` 的资源完成验活，直到请求超时；但 `none` 且没有验活任务时，`acquire()` 会立即抛 `PoolExhausted` 并提示如何推进，不会空等。
 
 ```python
-report = await pool.import_resources(records=records, import_validate="auto")
+report = await pool.upsert(records=records, import_validate="auto")
 print(report.imported, report.updated, report.skipped, report.batch_id)
 print(report.validation)   # 同步部分的逐条结果
 ```
@@ -46,13 +46,13 @@ curl -X POST "http://127.0.0.1:8000/pools/proxies/validate-jobs/<job_id>/cancel"
 ## 3. 单条验活与命名检查
 
 ```python
-await pool.admin.validate_now(rid="proxy://1.2.3.4:8080", operator="alice")
+await pool.admin.validate(rid="proxy://1.2.3.4:8080", operator="alice")
 
 # 只执行某个命名检查项，不改变状态/健康
 result = await pool.admin.validate_check(rid="proxy://1.2.3.4:8080", check="check_expiry")
 ```
 
-`validate_now()` 的边界：
+`validate()` 的边界：
 
 - `NEW` / `IDLE` 先进入 `VALIDATING`，再执行适配器校验；
 - `ACTIVE` 原地校验，不改变状态；
@@ -65,7 +65,7 @@ result = await pool.admin.validate_check(rid="proxy://1.2.3.4:8080", check="chec
 当某个导入批次整体变坏（供应商换池、账号批量失效）时：
 
 ```python
-result = await pool.admin.recall_batch(
+result = await pool.admin.recall(
     batch_id=report.batch_id,
     action="retire",
     reason="vendor batch bad",
@@ -75,7 +75,7 @@ print(result)   # {"action", "batch_id", "processed", "errors"}
 
 | `action` | 行为 |
 | --- | --- |
-| `requalify` | 逐条 `validate_now`，重新判定 |
+| `requalify` | 逐条 `validate`，重新判定 |
 | `isolate` | 按验活失败路径进入隔离，保留资源等待恢复 |
 | `retire` | 逐条 `drain`，停止新分配，存量租约归还后归档 |
 
@@ -112,7 +112,7 @@ await pool.admin.resume(rid=rid, reason="back", revalidate=False)
 await pool.admin.drain(rid=rid, reason="retire")
 await pool.admin.cancel_drain(rid=rid, reason="keep")
 
-await pool.admin.restore_resource(rid=rid)   # ARCHIVED → VALIDATING → 立即验活
+await pool.admin.restore(rid=rid)   # ARCHIVED → VALIDATING → 立即验活
 ```
 
 - `ban` 会先回收该资源的全部活跃租约（包括其他实例签发的），再置 `BANNED`。
@@ -149,9 +149,9 @@ unsubscribe()
 `maintenance_enabled=True`（默认）时以下扫描自动周期执行；也可以手动触发：
 
 ```python
-print(await pool.admin.run_maintenance(name="quarantine_gc"))
-print(await pool.admin.run_maintenance(name="validating_gc"))
-print(await pool.admin.run_maintenance(name="periodic_unban"))
+print(await pool.admin.maintain(name="quarantine_gc"))
+print(await pool.admin.maintain(name="validating_gc"))
+print(await pool.admin.maintain(name="periodic_unban"))
 ```
 
 | 任务 | 作用 |

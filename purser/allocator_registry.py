@@ -6,13 +6,13 @@ pulling in ``core.allocator`` (which imports ``config`` for ``Weights``).
 
 from __future__ import annotations
 
-DEFAULT_ALLOCATOR = "health_weighted"
+DEFAULT_ALLOCATOR = "health"
 
 ALLOCATOR_NAMES: set[str] = {
-    "health_weighted",
-    "round_robin",
-    "least_loaded",
-    "static_priority",
+    "health",
+    "rotate",
+    "least",
+    "priority",
     "random",
 }
 

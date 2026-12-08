@@ -10,7 +10,7 @@ __all__ = ["ImportReport"]
 
 @dataclass(slots=True)
 class ImportReport:
-    """Outcome of ``import_resources`` / ``generate``."""
+    """Outcome of ``upsert`` / ``generate``."""
 
     imported: int = 0
     updated: int = 0

@@ -28,7 +28,7 @@ from purser.config_schema import (
     ConfigField as ConfigField,
 )
 from purser.core.quarantine import QuarantinePolicy
-from purser.errors import ConfigError
+from purser.errors import BadConfig
 
 if TYPE_CHECKING:
     from purser.adapters.base import ResourceAdapter
@@ -49,7 +49,7 @@ MAINTENANCE_NAMES: tuple[str, ...] = (
 
 # With ``import_validate="auto"`` (the default), imports up to this many
 # records validate inline; larger batches submit a background validate job so
-# import_resources returns immediately.
+# upsert returns immediately.
 IMPORT_VALIDATE_AUTO_MAX = 10
 
 
@@ -94,7 +94,14 @@ class Weights:
 # shape of a live pool.  They may be supplied at create time, but a PATCH may
 # only repeat the current value (stats() round-trips include them).
 IMMUTABLE_POOL_FIELDS: frozenset[str] = frozenset(
-    {"storage", "coordination", "secret_fields", "event_queue_size", "schema_version"}
+    {
+        "kind",
+        "storage",
+        "coordination",
+        "secret_fields",
+        "event_queue_size",
+        "schema_version",
+    }
 )
 
 # Named starting points for the common deployment shapes.  A profile is only a
@@ -115,7 +122,7 @@ POOL_PROFILES: dict[str, dict[str, Any]] = {
     },
     # Shared accounts/proxies: spread load and only cool down the consumer.
     "shared": {
-        "allocator": "least_loaded",
+        "allocator": "least",
         "max_slots": 4,
         "cooldown_consumer_only": True,
     },
@@ -160,7 +167,7 @@ class PoolConfig:
     max_slots: int | None = None
     # ``lease`` occupies slots and needs release (or reaping); ``stateless``
     # samples a resource without tracking it, so release is a safe no-op.
-    acquire_mode: AcquireMode = AcquireMode.LEASE
+    acquire_mode: AcquireMode = AcquireMode.STATELESS
     max_leases_per_consumer: int | None = None
     # ``scheduler="token_bucket"`` admits per-consumer acquire attempts at
     # ``rate_limit`` per second with a burst of ``rate_burst``.
@@ -202,7 +209,7 @@ class PoolConfig:
     wait_timeout: float = 30.0
     fail_open: bool = False
     # ``auto`` (the default) validates small imports inline so the pool is
-    # usable the moment import_resources returns, and hands large imports to a
+    # usable the moment upsert returns, and hands large imports to a
     # background job instead. Explicit ``none`` stays available for callers
     # that pre-load data offline and validate later.
     import_validate: ImportValidate = ImportValidate.AUTO
@@ -230,7 +237,7 @@ class PoolConfig:
 
     def __post_init__(self) -> None:
         if not self.kind:
-            raise ConfigError("pool kind must not be empty")
+            raise BadConfig("pool kind must not be empty")
         self.storage = _coerce_kind(StorageKind, self.storage, "storage")
         self.coordination = _coerce_kind(
             CoordinationKind, self.coordination, "coordination"
@@ -245,35 +252,35 @@ class PoolConfig:
             ExpirePolicy, self.expire_policy, "expire_policy"
         )
         if self.max_slots is not None and self.max_slots <= 0:
-            raise ConfigError("max_slots must be > 0")
+            raise BadConfig("max_slots must be > 0")
         if self.allocator not in _ALLOCATORS:
-            raise ConfigError(f"unknown allocator {self.allocator!r}")
+            raise BadConfig(f"unknown allocator {self.allocator!r}")
         if self.max_leases_per_consumer is not None and (
             isinstance(self.max_leases_per_consumer, bool)
             or not isinstance(self.max_leases_per_consumer, int)
             or self.max_leases_per_consumer < 1
         ):
-            raise ConfigError("max_leases_per_consumer must be an integer >= 1")
+            raise BadConfig("max_leases_per_consumer must be an integer >= 1")
         if self.rate_limit is not None and (
             isinstance(self.rate_limit, bool)
             or not math.isfinite(float(self.rate_limit))
             or self.rate_limit <= 0
         ):
-            raise ConfigError("rate_limit must be a finite number > 0")
+            raise BadConfig("rate_limit must be a finite number > 0")
         if self.rate_burst is not None and (
             isinstance(self.rate_burst, bool)
             or not isinstance(self.rate_burst, int)
             or self.rate_burst < 1
         ):
-            raise ConfigError("rate_burst must be an integer >= 1")
+            raise BadConfig("rate_burst must be an integer >= 1")
         if self.scheduler is SchedulerKind.TOKEN_BUCKET and self.rate_limit is None:
-            raise ConfigError(
+            raise BadConfig(
                 "scheduler='token_bucket' requires rate_limit (requests/second)"
             )
         if not 0.0 < self.background_validate_sample <= 1.0:
-            raise ConfigError("background_validate_sample must be in (0, 1]")
+            raise BadConfig("background_validate_sample must be in (0, 1]")
         if self.lease_ttl <= 0:
-            raise ConfigError("lease_ttl must be > 0")
+            raise BadConfig("lease_ttl must be > 0")
         for name in (
             "lease_ttl",
             "wait_timeout",
@@ -285,36 +292,36 @@ class PoolConfig:
         ):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
-                raise ConfigError(f"{name} must be a finite, non-negative number")
+                raise BadConfig(f"{name} must be a finite, non-negative number")
         if self.heartbeat_interval is not None and (
             not math.isfinite(self.heartbeat_interval) or self.heartbeat_interval <= 0
         ):
-            raise ConfigError("heartbeat_interval must be finite and > 0")
+            raise BadConfig("heartbeat_interval must be finite and > 0")
         if self.heartbeat_interval is None:
             # Must stay below the TTL: the heartbeat loop stops renewing once
             # the lease looks expired, so a fixed 1s floor would make every
             # lease with lease_ttl < 1s unrenewable.
             self.heartbeat_interval = max(0.01, self.lease_ttl / 3.0)
         if self.top_k <= 0:
-            raise ConfigError("top_k must be > 0")
+            raise BadConfig("top_k must be > 0")
         if self.usage_quota is not None and (
             not isinstance(self.usage_quota, int) or self.usage_quota < 0
         ):
-            raise ConfigError("usage_quota must be a non-negative integer")
+            raise BadConfig("usage_quota must be a non-negative integer")
         if self.quota_limit is not None and (
             isinstance(self.quota_limit, bool)
             or not isinstance(self.quota_limit, int)
             or self.quota_limit <= 0
         ):
-            raise ConfigError("quota_limit must be a positive integer")
+            raise BadConfig("quota_limit must be a positive integer")
         if not isinstance(self.requalify_on_release, bool):
-            raise ConfigError("requalify_on_release must be a boolean")
+            raise BadConfig("requalify_on_release must be a boolean")
         if self.scheduler_intervals is not None:
             if not isinstance(self.scheduler_intervals, dict):
-                raise ConfigError("scheduler_intervals must be an object")
+                raise BadConfig("scheduler_intervals must be an object")
             for name, interval in self.scheduler_intervals.items():
                 if name not in MAINTENANCE_NAMES:
-                    raise ConfigError(
+                    raise BadConfig(
                         f"scheduler_intervals has unknown maintenance task {name!r}"
                     )
                 if (
@@ -323,47 +330,47 @@ class PoolConfig:
                     or not math.isfinite(float(interval))
                     or interval <= 0
                 ):
-                    raise ConfigError(
+                    raise BadConfig(
                         f"scheduler_intervals[{name!r}] must be a positive number"
                     )
         if self.expires_in is not None and (
             not math.isfinite(self.expires_in) or self.expires_in < 0
         ):
-            raise ConfigError("expires_in must be finite and >= 0")
+            raise BadConfig("expires_in must be finite and >= 0")
         if self.max_lease_duration is not None and (
             not math.isfinite(self.max_lease_duration) or self.max_lease_duration <= 0
         ):
-            raise ConfigError("max_lease_duration must be finite and > 0")
+            raise BadConfig("max_lease_duration must be finite and > 0")
         if not math.isfinite(self.quota_cooldown) or self.quota_cooldown < 0:
-            raise ConfigError("quota_cooldown must be a finite number >= 0")
+            raise BadConfig("quota_cooldown must be a finite number >= 0")
         if not math.isfinite(self.unban_after) or self.unban_after < 0:
-            raise ConfigError("unban_after must be finite and >= 0")
+            raise BadConfig("unban_after must be finite and >= 0")
         if not isinstance(self.validate_workers, int) or self.validate_workers < 1:
-            raise ConfigError("validate_workers must be an integer >= 1")
+            raise BadConfig("validate_workers must be an integer >= 1")
         if not isinstance(self.site_failure_max, int) or self.site_failure_max < 1:
-            raise ConfigError("site_failure_max must be an integer >= 1")
+            raise BadConfig("site_failure_max must be an integer >= 1")
         if not isinstance(self.event_queue_size, int) or self.event_queue_size < 1:
-            raise ConfigError("event_queue_size must be an integer >= 1")
+            raise BadConfig("event_queue_size must be an integer >= 1")
         for name in ("drain_timeout", "archive_retention", "lost_retention"):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
-                raise ConfigError(f"{name} must be a finite, non-negative number")
+                raise BadConfig(f"{name} must be a finite, non-negative number")
         if self.expired_retention is not None and (
             not math.isfinite(self.expired_retention) or self.expired_retention < 0
         ):
-            raise ConfigError("expired_retention must be a finite number >= 0")
+            raise BadConfig("expired_retention must be a finite number >= 0")
         if self.schema_version != 1:
-            raise ConfigError(f"unsupported schema_version {self.schema_version!r}")
+            raise BadConfig(f"unsupported schema_version {self.schema_version!r}")
         if not isinstance(self.preempt_threshold, int) or isinstance(
             self.preempt_threshold, bool
         ):
-            raise ConfigError("preempt_threshold must be an integer")
+            raise BadConfig("preempt_threshold must be an integer")
         if self.preempt_threshold < 0:
-            raise ConfigError("preempt_threshold must be >= 0")
+            raise BadConfig("preempt_threshold must be >= 0")
         if not isinstance(self.fail_open, bool):
-            raise ConfigError("fail_open must be a boolean")
+            raise BadConfig("fail_open must be a boolean")
         if not isinstance(self.preemptible, bool):
-            raise ConfigError("preemptible must be a boolean")
+            raise BadConfig("preemptible must be a boolean")
         if not isinstance(self.weights, Weights):
             self.weights = Weights.from_dict(self.weights)
         self.weights.affinity = self.affinity_weight
@@ -374,15 +381,17 @@ class PoolConfig:
         for name in ("base", "cap", "jitter", "trial_hours"):
             value = getattr(self.quarantine, name)
             if not math.isfinite(value) or value < 0:
-                raise ConfigError(
+                raise BadConfig(
                     f"quarantine.{name} must be a finite, non-negative number"
                 )
         if not isinstance(self.quarantine.max_failures, int) or self.quarantine.max_failures < 1:
-            raise ConfigError("quarantine.max_failures must be an integer >= 1")
+            raise BadConfig("quarantine.max_failures must be an integer >= 1")
 
     def with_overrides(self, **updates: Any) -> PoolConfig:
         """Return a shallow copy with the given knobs replaced."""
 
+        if "kind" in updates:
+            raise BadConfig("cannot change kind at runtime")
         cfg = replace(self, **updates)
         cfg.__post_init__()
         return cfg
@@ -430,11 +439,11 @@ class PoolConfig:
         """
 
         if not isinstance(data, Mapping):
-            raise ConfigError("config must be an object")
+            raise BadConfig("config must be an object")
         raw = dict(data)
         resolved_kind = kind or raw.pop("kind", None)
         if not resolved_kind:
-            raise ConfigError("pool kind must not be empty")
+            raise BadConfig("pool kind must not be empty")
         profile = raw.pop("profile", None)
         return resolve_pool_config(
             str(resolved_kind), profile=profile, config=raw
@@ -667,12 +676,12 @@ def profile_defaults(profile: str | Mapping[str, Any] | None) -> dict[str, Any]:
     if isinstance(profile, Mapping):
         return parse_pool_config(profile)
     if not isinstance(profile, str):
-        raise ConfigError("profile must be a name or an object")
+        raise BadConfig("profile must be a name or an object")
     try:
         return dict(POOL_PROFILES[profile])
     except KeyError:
         names = ", ".join(sorted(POOL_PROFILES))
-        raise ConfigError(f"unknown profile {profile!r}; available: {names}") from None
+        raise BadConfig(f"unknown profile {profile!r}; available: {names}") from None
 
 
 def _normalise_nested(data: dict[str, Any]) -> dict[str, Any]:
@@ -681,40 +690,40 @@ def _normalise_nested(data: dict[str, Any]) -> dict[str, Any]:
         if isinstance(raw, str) or not isinstance(
             raw, (list, tuple, set, frozenset)
         ):
-            raise ConfigError("secret_fields must be a list of non-empty strings")
+            raise BadConfig("secret_fields must be a list of non-empty strings")
         fields = tuple(str(item).strip() for item in raw)
         if any(not item for item in fields):
-            raise ConfigError("secret_fields must not contain empty names")
+            raise BadConfig("secret_fields must not contain empty names")
         data["secret_fields"] = fields
 
     for key in ("weights", "quarantine", "scheduler_intervals", "meta"):
         if key in data and data[key] is not None:
             if not isinstance(data[key], Mapping):
-                raise ConfigError(f"{key} must be an object")
+                raise BadConfig(f"{key} must be an object")
             data[key] = dict(data[key])
 
     if data.get("weights") is not None:
         unknown = set(data["weights"]) - set(Weights.__dataclass_fields__)
         if unknown:
-            raise ConfigError(
+            raise BadConfig(
                 f"unknown weights field(s): {', '.join(sorted(unknown))}"
             )
         for name, value in data["weights"].items():
             if isinstance(value, bool):
-                raise ConfigError(f"weights.{name} must be a number")
+                raise BadConfig(f"weights.{name} must be a number")
             try:
                 number = float(value)
             except (TypeError, ValueError):
-                raise ConfigError(f"weights.{name} must be a number") from None
+                raise BadConfig(f"weights.{name} must be a number") from None
             if not math.isfinite(number):
-                raise ConfigError(f"weights.{name} must be finite")
+                raise BadConfig(f"weights.{name} must be finite")
 
     if data.get("quarantine") is not None:
         quarantine = data["quarantine"]
         unknown = set(quarantine) - set(QuarantinePolicy.__dataclass_fields__)
         unknown.discard("rng")
         if unknown:
-            raise ConfigError(
+            raise BadConfig(
                 f"unknown quarantine field(s): {', '.join(sorted(unknown))}"
             )
         for name in ("base", "cap", "jitter", "trial_hours"):
@@ -722,15 +731,15 @@ def _normalise_nested(data: dict[str, Any]) -> dict[str, Any]:
                 continue
             value = quarantine[name]
             if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ConfigError(f"quarantine.{name} must be a number")
+                raise BadConfig(f"quarantine.{name} must be a number")
             if not math.isfinite(float(value)) or value < 0:
-                raise ConfigError(
+                raise BadConfig(
                     f"quarantine.{name} must be a finite, non-negative number"
                 )
         if "max_failures" in quarantine:
             value = quarantine["max_failures"]
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ConfigError("quarantine.max_failures must be an integer >= 1")
+                raise BadConfig("quarantine.max_failures must be an integer >= 1")
 
     if "meta" in data and data["meta"] is None:
         data["meta"] = {}
@@ -752,7 +761,7 @@ def parse_pool_config(
     """
 
     if mode not in ("create", "patch"):
-        raise ConfigError("config mode must be 'create' or 'patch'")
+        raise BadConfig("config mode must be 'create' or 'patch'")
     if raw is None:
         data: dict[str, Any] = {}
     elif isinstance(raw, PoolConfig):
@@ -760,31 +769,34 @@ def parse_pool_config(
     elif isinstance(raw, Mapping):
         data = dict(raw)
     else:
-        raise ConfigError("config must be an object")
+        raise BadConfig("config must be an object")
 
+    if mode == "patch" and "kind" in data:
+        if not isinstance(base, PoolConfig) or data["kind"] != base.kind:
+            raise BadConfig("cannot change kind at runtime")
     data.pop("kind", None)
     if "profile" in data:
-        raise ConfigError("profile is a create-time preset; pass it separately")
+        raise BadConfig("profile is a create-time preset; pass it separately")
 
     unknown = set(data) - set(POOL_CONFIG_SCHEMA)
     if unknown:
-        raise ConfigError(
+        raise BadConfig(
             f"unknown pool config field(s): {', '.join(sorted(unknown))}"
         )
 
     data = _normalise_nested(data)
     for name, value in data.items():
         if value is None and not POOL_CONFIG_SCHEMA[name].nullable:
-            raise ConfigError(f"{name} cannot be null")
+            raise BadConfig(f"{name} cannot be null")
 
     if mode == "patch":
         if not isinstance(base, PoolConfig):
-            raise ConfigError("patch mode requires the current PoolConfig")
+            raise BadConfig("patch mode requires the current PoolConfig")
         for name in sorted(IMMUTABLE_POOL_FIELDS & set(data)):
             if getattr(base, name) == data[name]:
                 data.pop(name)
             else:
-                raise ConfigError(f"cannot change {name} at runtime")
+                raise BadConfig(f"cannot change {name} at runtime")
     return data
 
 
@@ -792,13 +804,13 @@ def build_pool_config(kind: str, data: Mapping[str, Any]) -> PoolConfig:
     """Construct a PoolConfig and keep the error surface stable."""
 
     if not isinstance(data, Mapping):
-        raise ConfigError("config must be an object")
+        raise BadConfig("config must be an object")
     try:
         return PoolConfig(kind=kind, **dict(data))
-    except ConfigError:
+    except BadConfig:
         raise
     except (TypeError, ValueError) as exc:
-        raise ConfigError(f"invalid pool config: {exc}") from exc
+        raise BadConfig(f"invalid pool config: {exc}") from exc
 
 
 def resolve_pool_config(
@@ -817,7 +829,7 @@ def resolve_pool_config(
 
     if isinstance(config, PoolConfig):
         if profile is not None:
-            raise ConfigError(
+            raise BadConfig(
                 "profile cannot be combined with a PoolConfig; pass overrides instead"
             )
         cfg = config
@@ -825,7 +837,7 @@ def resolve_pool_config(
         raw: dict[str, Any] = {}
         if config is not None:
             if not isinstance(config, Mapping):
-                raise ConfigError("config must be an object or PoolConfig")
+                raise BadConfig("config must be an object or PoolConfig")
             raw = dict(config)
         embedded = raw.pop("profile", None)
         selected = profile if profile is not None else embedded
@@ -839,5 +851,5 @@ def resolve_pool_config(
         try:
             cfg = cfg.with_overrides(**normalised)
         except (TypeError, ValueError) as exc:
-            raise ConfigError(f"invalid pool config override: {exc}") from exc
+            raise BadConfig(f"invalid pool config override: {exc}") from exc
     return cfg

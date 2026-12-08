@@ -11,7 +11,7 @@ import os
 
 import pytest
 
-from purser import ConfigError, PoolExhausted, Resource, UsageOutcome
+from purser import BadConfig, PoolExhausted, Resource, UsageOutcome
 from purser.adapters import ProxyResource
 from purser.core.resource import (
     AcquireRequest,
@@ -119,7 +119,7 @@ def test_config_payload_and_dataclass_helpers():
     assert data["kind"] == "proxy" and data["max_slots"] == 2
     assert client_mod._config_payload(None, {"a": 1}) == {"a": 1}
     assert client_mod._config_payload({"b": 2}, {"a": 1}) == {"a": 1, "b": 2}
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         client_mod._config_payload(object(), {})
 
     built = client_mod._build_dataclass(
@@ -179,12 +179,12 @@ def test_resource_from_dict_restores_every_wire_field():
 
     class NeedsPositional(Resource):
         def __init__(self, required):
-            raise AssertionError("subclass constructor must not be reached")
+            raise AssertionError("class constructor must not bypass the wire shape")
 
-    fallback = client_mod._resource_from_dict(
-        {"id": "r3", "kind": "fakecheck"}, NeedsPositional
-    )
-    assert type(fallback) is Resource
+    with pytest.raises(TypeError):
+        client_mod._resource_from_dict(
+            {"id": "r3", "kind": "fakecheck"}, NeedsPositional
+        )
 
 
 def test_request_and_record_payloads_accept_documented_types():
@@ -223,7 +223,7 @@ def test_coerce_address_handles_every_documented_form():
 
 def test_resolve_address_requires_an_address(monkeypatch):
     monkeypatch.delenv(ENV_VAR, raising=False)
-    with pytest.raises(ConfigError, match="no scheduler address"):
+    with pytest.raises(BadConfig, match="no scheduler address"):
         client_mod.resolve_address(None)
 
 
@@ -232,11 +232,11 @@ def test_resolve_address_requires_an_address(monkeypatch):
 
 def test_register_resource_type_validates_input():
     client = LocalSchedulerClient(default_address())
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         client.register_resource_type("", ProxyResource)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         client.register_resource_type("proxy", 42)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         client.register_resource_type("proxy", str)
     client.register_resource_type("proxy", ProxyResource)
     assert client._resource_types["proxy"] is ProxyResource
@@ -369,7 +369,7 @@ def test_result_accessors_validate_wire_shape():
 
 def test_release_rejects_unknown_outcome_before_ipc():
     client, conn = _client_with({"ok": True})
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         client.release("p", "token", outcome="not-real")
     assert conn.messages == []
 
@@ -460,8 +460,8 @@ def test_pool_call_and_bulk_operations_return_values():
     assert conn.messages[-1]["method"] == "leases"
 
     client, conn = _client_with({"imported": 1})
-    assert client.import_resources("p", [{"id": "r1"}]) == {"imported": 1}
-    assert conn.messages[-1]["op"] == "import"
+    assert client.upsert("p", [{"id": "r1"}]) == {"imported": 1}
+    assert conn.messages[-1]["op"] == "upsert"
 
     client, conn = _client_with({"generated": 2})
     assert client.generate("p", [{"id": "r1"}]) == {"generated": 2}
@@ -508,8 +508,8 @@ def test_acquire_rejects_bad_request_and_records():
     with pytest.raises(TypeError):
         client.acquire("p", req=42)
     with pytest.raises(TypeError):
-        client.import_resources("p", [42])
-    with pytest.raises(ConfigError):
+        client.upsert("p", [42])
+    with pytest.raises(BadConfig):
         client.register_adapter(42)
     client.close()
 
@@ -528,9 +528,9 @@ def test_acquire_rejects_bad_request_and_records():
 def test_worker_helpers_require_a_usable_address(monkeypatch):
     monkeypatch.delenv(ENV_VAR, raising=False)
     monkeypatch.setattr(client_mod, "_default_address", None)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         get_client()
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         init_worker(None)
     with pytest.raises(TypeError):
         init_worker(42)

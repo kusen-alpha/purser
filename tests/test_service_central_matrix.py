@@ -62,7 +62,7 @@ def _service(shape: tuple[str, str], tmp_path: Path):
     cmd = [
         sys.executable,
         "-m",
-        "purser.cli",
+        "purser.launcher",
         "serve",
         "--host",
         "127.0.0.1",
@@ -148,8 +148,15 @@ def test_service_owns_one_shared_resource_set(shape, tmp_path):
                 status = client.get("/service").json()
                 assert (status["storage"], status["coordination"]) == shape
 
+                # The service runs in its own process: the suite-wide lease pin
+                # does not reach it, so the pool opts in explicitly.
                 created = client.post(
-                    "/pools", json={"name": pool, "kind": "account"}
+                    "/pools",
+                    json={
+                        "name": pool,
+                        "kind": "account",
+                        "config": {"acquire_mode": "lease"},
+                    },
                 )
                 assert created.status_code == 200, created.text
 

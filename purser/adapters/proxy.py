@@ -57,7 +57,6 @@ def parse_endpoint(target: str) -> tuple[str, int]:
 
 
 class ProxyAdapter(ResourceAdapter):
-    kind = "proxy"
     default_slots = 1
     resource_class = ProxyResource
 
@@ -99,7 +98,7 @@ class ProxyAdapter(ResourceAdapter):
             if key not in known and value is not None
         }
         return self.adopt(
-            ProxyResource(
+            self.resource_class(
                 id=rid,
                 kind=self.kind,
                 payload=custom,

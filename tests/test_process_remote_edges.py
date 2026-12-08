@@ -9,13 +9,19 @@ import pytest
 from conftest import FakeChecker
 from facade_adapters import FacadeAdapter, NeedsArgsAdapter
 
-from purser import AdapterSpec, ConfigError, ProcessPurser, ResourceState
+from purser import (
+    AdapterSpec,
+    BadConfig,
+    ProcessPurser,
+    ResourceState,
+    SyncPoolProtocol,
+)
 from purser.errors import PoolNotFound, ResourceNotFound
 from purser.local import LocalScheduler, SchedulerProtocolError
 from purser.local.client import resolve_address
 from purser.local.protocol import default_address
 from purser.process import _as_spec, _require_zero_arg
-from purser.remote import RemotePool, connect
+from purser.remote import RemotePool, SyncRemotePool, connect, connect_sync
 
 # -- adapter-spec coercion -------------------------------------------------
 
@@ -30,17 +36,17 @@ def test_as_spec_accepts_specs_and_mappings():
 
 
 def test_as_spec_rejects_bad_mappings():
-    with pytest.raises(ConfigError, match="'path'"):
+    with pytest.raises(BadConfig, match="'path'"):
         _as_spec({})
-    with pytest.raises(ConfigError, match="'path'"):
+    with pytest.raises(BadConfig, match="'path'"):
         _as_spec({"path": 42})
-    with pytest.raises(ConfigError, match="kwargs"):
+    with pytest.raises(BadConfig, match="kwargs"):
         _as_spec({"path": "facade_adapters:FacadeAdapter", "kwargs": ["x"]})
 
 
 @pytest.mark.parametrize("kwargs", [[], "", 0, False])
 def test_as_spec_rejects_falsy_non_mapping_kwargs(kwargs):
-    with pytest.raises(ConfigError, match="kwargs"):
+    with pytest.raises(BadConfig, match="kwargs"):
         _as_spec({"path": "facade_adapters:FacadeAdapter", "kwargs": kwargs})
 
 
@@ -59,14 +65,14 @@ def test_as_spec_uses_factory_spec_attribute():
             return "facade_adapters:FacadeAdapter"
 
     assert _as_spec(WithFactory()) == AdapterSpec.of(FacadeAdapter)
-    with pytest.raises(ConfigError, match="must return an AdapterSpec"):
+    with pytest.raises(BadConfig, match="must return an AdapterSpec"):
         _as_spec(BadFactory())
 
 
 def test_as_spec_materialises_classes_and_zero_arg_instances():
     assert _as_spec(FacadeAdapter) == AdapterSpec.of(FacadeAdapter)
     assert _as_spec(FacadeAdapter()) == AdapterSpec.of(FacadeAdapter)
-    with pytest.raises(ConfigError, match="prefix"):
+    with pytest.raises(BadConfig, match="prefix"):
         _as_spec(NeedsArgsAdapter("x"))
 
 
@@ -75,7 +81,7 @@ def test_require_zero_arg_checks_keyword_only_parameters():
         def __init__(self, *, token):
             self.token = token
 
-    with pytest.raises(ConfigError, match="token"):
+    with pytest.raises(BadConfig, match="token"):
         _require_zero_arg(KeywordOnly.__new__(KeywordOnly))
     assert _require_zero_arg(FacadeAdapter()) is FacadeAdapter
 
@@ -92,7 +98,7 @@ def test_shared_resolve_address_forms_and_misuse(monkeypatch):
     assert resolve_address(None) == address
 
     monkeypatch.delenv(ENV_VAR)
-    with pytest.raises(ConfigError, match="no scheduler address"):
+    with pytest.raises(BadConfig, match="no scheduler address"):
         resolve_address(None)
     with pytest.raises(TypeError):
         resolve_address(42)
@@ -107,11 +113,11 @@ async def test_attach_mode_rejects_owned_scheduler_options():
     assert not attached.owned and attached.address == address
     await attached.close()
 
-    with pytest.raises(ConfigError, match="storage"):
+    with pytest.raises(BadConfig, match="storage"):
         ProcessPurser(address=address, storage="sqlite")
-    with pytest.raises(ConfigError, match="sqlite_path"):
+    with pytest.raises(BadConfig, match="sqlite_path"):
         ProcessPurser(address=address, sqlite_path="state.db")
-    with pytest.raises(ConfigError, match="adapters"):
+    with pytest.raises(BadConfig, match="adapters"):
         ProcessPurser(address=address, adapters=[FacadeAdapter()])
 
 
@@ -138,7 +144,7 @@ async def test_owned_lifecycle_is_idempotent_and_closed_after_close():
     await ps.close()
     assert ps.closed and not ps.started
     await ps.close()
-    with pytest.raises(ConfigError, match="closed"):
+    with pytest.raises(BadConfig, match="closed"):
         await ps.start()
 
 
@@ -156,8 +162,10 @@ def _scheduler() -> LocalScheduler:
 
 
 def _seed_scheduler(sched: LocalScheduler) -> None:
-    sched.create_pool("p", "fakecheck", config={"max_slots": 1})
-    sched.import_resources(
+    sched.create_pool(
+        "p", "fakecheck", config={"max_slots": 1, "acquire_mode": "lease"}
+    )
+    sched.upsert(
         "p",
         [
             {"id": "r1", "host": "1.2.3.4", "port": 8080},
@@ -171,11 +179,11 @@ def test_connect_requires_a_usable_address(monkeypatch):
     from purser.local.protocol import ENV_VAR
 
     monkeypatch.delenv(ENV_VAR, raising=False)
-    with pytest.raises(ConfigError, match="no scheduler address"):
+    with pytest.raises(BadConfig, match="no scheduler address"):
         connect("p")
     with pytest.raises(TypeError):
         connect("p", 42)
-    with pytest.raises(ConfigError, match="cannot be empty"):
+    with pytest.raises(BadConfig, match="cannot be empty"):
         connect("", default_address())
 
 
@@ -210,7 +218,7 @@ async def test_remote_pool_admin_and_bulk_operations():
             await pool.admin.unban("r1", reason="cleared", revalidate=False)
             assert (await pool.stats())["counts"].get("banned", 0) == 0
 
-            imported = await pool.import_resources([{"id": "r3", "host": "h"}])
+            imported = await pool.upsert([{"id": "r3", "host": "h"}])
             assert imported["imported"] == 1
             generated = await pool.generate([{"id": "g1", "host": "h"}])
             assert generated["imported"] == 1
@@ -225,7 +233,7 @@ async def test_remote_pool_exposes_the_read_only_plane():
         try:
             assert pool.kind == "fakecheck"
             assert pool.profile is None
-            assert set(await pool.refresh_info()) >= {"kind", "profile", "counts"}
+            assert set(await pool.refresh()) >= {"kind", "profile", "counts"}
 
             resource = await pool.get("r1")
             assert resource is not None and resource.id == "r1"
@@ -268,3 +276,101 @@ async def test_connect_with_a_shared_client_keeps_it_open():
             assert (await from_env.stats())["total"] == 2
         finally:
             await from_env.aclose()
+
+
+# -- SyncRemotePool / connect_sync -----------------------------------------
+
+
+def test_connect_sync_requires_a_usable_address(monkeypatch):
+    from purser.local.protocol import ENV_VAR
+
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    with pytest.raises(BadConfig, match="no scheduler address"):
+        connect_sync("p")
+    with pytest.raises(TypeError):
+        connect_sync("p", 42)
+    with pytest.raises(BadConfig, match="cannot be empty"):
+        connect_sync("", default_address())
+
+
+def test_sync_remote_pool_lease_renew_release_and_repr():
+    with _scheduler() as sched:
+        _seed_scheduler(sched)
+        pool = connect_sync("p", sched.address)
+        assert isinstance(pool, SyncRemotePool)
+        assert isinstance(pool, SyncPoolProtocol)
+        assert pool.kind == "fakecheck" and pool.profile is None
+        assert "name='p'" in repr(pool) and not pool.closed
+        try:
+            with pool.lease(consumer="c", timeout=5) as lease:
+                assert pool.renew(lease) > 0
+                assert pool.release(lease) is True
+            assert lease.released
+            assert pool.stats()["total"] == 2
+            assert pool.acquire(consumer="d", timeout=5) is not None
+        finally:
+            pool.close()
+            pool.close()  # idempotent
+        assert pool.closed
+        assert pool._client._closed
+
+
+def test_sync_remote_pool_admin_and_bulk_operations():
+    with _scheduler() as sched:
+        _seed_scheduler(sched)
+        with connect_sync("p", sched.address) as pool:
+            pool.admin.ban("r1", reason="risk")
+            assert pool.stats()["counts"]["banned"] == 1
+            pool.admin.unban("r1", reason="cleared", revalidate=False)
+            assert pool.stats()["counts"].get("banned", 0) == 0
+
+            imported = pool.upsert([{"id": "r3", "host": "h"}])
+            assert imported["imported"] == 1
+            generated = pool.generate([{"id": "g1", "host": "h"}])
+            assert generated["imported"] == 1
+
+
+def test_sync_remote_pool_exposes_the_read_only_plane():
+    with _scheduler() as sched:
+        _seed_scheduler(sched)
+        with connect_sync("p", sched.address) as pool:
+            assert set(pool.refresh()) >= {"kind", "profile", "counts"}
+
+            resource = pool.get("r1")
+            assert resource is not None and resource.id == "r1"
+            assert pool.get("missing") is None
+            with pytest.raises(ResourceNotFound):
+                pool.require("missing")
+
+            found = {item.id for item in pool.query(limit=10)}
+            assert {"r1", "r2"} <= found
+            assert pool.count_matching() == 2
+            counts = pool.counts()
+            assert counts[ResourceState.IDLE] == 2
+            assert pool.counts(by_name=True)["idle"] == 2
+            assert isinstance(pool.batches(), list)
+            assert pool.leases() == []
+
+            described = pool.describe(resource)
+            assert described["id"] == "r1" and described["kind"] == "fakecheck"
+
+
+def test_connect_sync_with_a_shared_client_keeps_it_open():
+    with _scheduler() as sched:
+        _seed_scheduler(sched)
+        client = sched.client
+        pool = connect_sync("p", client=client)
+        assert pool.address == sched.address
+        assert pool.stats()["total"] == 2
+        pool.close()
+        assert client.health()["pools"] == ["p"]
+
+        with connect_sync("p", sched.address.to_dict()) as from_dict:
+            assert from_dict.stats()["total"] == 2
+        assert from_dict.closed
+
+        from_env = connect_sync("p", sched.address.to_env())
+        try:
+            assert from_env.stats()["total"] == 2
+        finally:
+            from_env.close()

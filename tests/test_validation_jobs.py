@@ -1,6 +1,6 @@
 """Background validation loop and batch validate jobs.
 
-Jobs are started by ``import_resources(import_validate="batch")``; the public
+Jobs are started by ``upsert(import_validate="batch")``; the public
 surface is ``pool.validate_jobs()`` / ``pool.validate_job()`` /
 ``pool.cancel_validate_job()``.
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 
 from conftest import FakeChecker
 
@@ -17,31 +18,46 @@ from purser import HealthReport, Purser, Resource, ResourceAdapter
 LOGGER = "purser"
 
 
+@dataclass(slots=True)
+class SlowResource(Resource):
+    kind: str = "slowcheck"
+
+
+@dataclass(slots=True)
+class DeadResource(Resource):
+    kind: str = "deadcheck"
+
+
+@dataclass(slots=True)
+class CountingResource(Resource):
+    kind: str = "counting"
+
+
 class SlowChecker(FakeChecker):
     """Fake checker that yields to the loop so jobs stay observably running."""
 
-    kind = "slowcheck"
+    resource_class = SlowResource
 
     def __init__(self, *, delay: float = 0.1) -> None:
         super().__init__(delay=delay)
 
 
 class DeadChecker(FakeChecker):
-    kind = "deadcheck"
+    resource_class = DeadResource
 
     def __init__(self) -> None:
         super().__init__(alive=False)
 
 
 class CountingChecker(ResourceAdapter):
-    kind = "counting"
+    resource_class = CountingResource
     default_slots = 1
 
     def __init__(self) -> None:
         self.calls: list[str] = []
 
     async def generate(self, spec: dict) -> Resource:
-        return Resource(id=spec["id"], kind=self.kind, payload={}, meta={})
+        return CountingResource(id=spec["id"], payload={}, meta={})
 
     async def validate(self, resource: Resource) -> HealthReport:
         self.calls.append(resource.id)
@@ -70,7 +86,7 @@ def _records(prefix: str, n: int) -> list[dict]:
 
 async def test_batch_import_job_completes(purser, make_pool):
     pool = make_pool("jobs", validate_workers=2)
-    await pool.import_resources(
+    await pool.upsert(
         _records("r", 3), import_validate="batch", batch_id="job-1"
     )
 
@@ -87,7 +103,7 @@ async def test_batch_import_job_completes(purser, make_pool):
 async def test_batch_job_counts_dead_resources(purser):
     purser.register_adapter(DeadChecker())
     pool = purser.ensure_pool("jobs-dead", "deadcheck")
-    await pool.import_resources(
+    await pool.upsert(
         _records("d", 2), import_validate="batch", batch_id="job-dead"
     )
 
@@ -98,10 +114,10 @@ async def test_batch_job_counts_dead_resources(purser):
 
 async def test_batch_job_records_error_for_banned_resources(purser, make_pool):
     pool = make_pool("jobs-err")
-    await pool.import_resources(_records("b", 1), import_validate="on_import")
+    await pool.upsert(_records("b", 1), import_validate="on_import")
     await pool.admin.ban("b-0", reason="risk")
 
-    await pool.import_resources(
+    await pool.upsert(
         _records("b", 1), import_validate="batch", batch_id="job-err"
     )
     view = await _wait_job(pool, "job-err")
@@ -119,11 +135,11 @@ async def test_batch_job_truncates_error_log_to_100():
     pool = ps.create_pool("jobs-many", "fakecheck", validate_workers=16)
     try:
         records = _records("m", 101)
-        await pool.import_resources(records, import_validate="on_import")
+        await pool.upsert(records, import_validate="on_import")
         for record in records:
             await pool.admin.ban(record["id"], reason="risk")
 
-        await pool.import_resources(
+        await pool.upsert(
             records, import_validate="batch", batch_id="job-many"
         )
         view = await _wait_job(pool, "job-many", timeout=30.0)
@@ -136,7 +152,7 @@ async def test_batch_job_truncates_error_log_to_100():
 async def test_cancel_job_skips_pending_items(purser):
     purser.register_adapter(SlowChecker(delay=0.2))
     pool = purser.ensure_pool("jobs-cancel", "slowcheck", validate_workers=1)
-    await pool.import_resources(
+    await pool.upsert(
         _records("c", 4), import_validate="batch", batch_id="job-cancel"
     )
 
@@ -158,10 +174,10 @@ async def test_cancel_job_skips_pending_items(purser):
 async def test_second_import_extends_a_running_job(purser):
     purser.register_adapter(SlowChecker(delay=0.2))
     pool = purser.ensure_pool("jobs-extend", "slowcheck", validate_workers=1)
-    await pool.import_resources(
+    await pool.upsert(
         _records("e", 2), import_validate="batch", batch_id="job-extend"
     )
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "e-2", "host": "127.0.0.1", "port": 9000}],
         import_validate="batch",
         batch_id="job-extend",
@@ -199,7 +215,7 @@ async def test_background_stale_refreshes_due_resources(purser):
     checker = CountingChecker()
     purser.register_adapter(checker)
     pool = purser.ensure_pool("bg", "counting", stale_after=0.0)
-    await pool.import_resources(_records("g", 3), import_validate="on_import")
+    await pool.upsert(_records("g", 3), import_validate="on_import")
     checker.calls.clear()
 
     checked = await pool._validation.background_stale()
@@ -213,7 +229,7 @@ async def test_background_loop_runs_and_stops_on_cancel(purser):
     pool = purser.ensure_pool(
         "bg-loop", "counting", stale_after=0.0, background_interval=0.5
     )
-    await pool.import_resources(_records("l", 2), import_validate="on_import")
+    await pool.upsert(_records("l", 2), import_validate="on_import")
     checker.calls.clear()
 
     task = asyncio.create_task(pool._validation.background_loop())
@@ -239,13 +255,13 @@ async def test_background_validation_swallows_per_resource_errors(
     purser, monkeypatch, caplog
 ):
     pool = purser.ensure_pool("bg-err", "fakecheck", stale_after=0.0)
-    await pool.import_resources(_records("x", 2), import_validate="on_import")
+    await pool.upsert(_records("x", 2), import_validate="on_import")
     service = pool._validation
 
     async def boom(rid: str) -> None:
         raise RuntimeError(f"cannot probe {rid}")
 
-    monkeypatch.setattr(service, "validate_now", boom)
+    monkeypatch.setattr(service, "validate", boom)
     with caplog.at_level(logging.ERROR, logger=LOGGER):
         checked = await service.background_stale()
 

@@ -23,7 +23,7 @@ from purser.pool.leases import LeaseService
 async def test_single_loop_serves_every_waiter(make_pool, monkeypatch):
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 0.02)
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}], import_validate="on_import"
     )
     holder = await pool.acquire(AcquireRequest(consumer="holder"))
@@ -51,7 +51,7 @@ async def test_serving_tick_grants_when_release_cannot_serve(
 
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 0.02)
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}], import_validate="on_import"
     )
     holder = await pool.acquire(AcquireRequest(consumer="holder"))
@@ -93,7 +93,7 @@ async def test_tick_picks_up_a_foreign_release(tmp_path, shared_backend_harness,
         p2 = ps2.create_pool("shared", "fakecheck")
         await ps1.start()
         await ps2.start()
-        await p1.import_resources(
+        await p1.upsert(
             [{"id": "r1", "host": "1.1.1.1", "port": 1}], import_validate="on_import"
         )
         holder = await p1.acquire(AcquireRequest(consumer="holder"))

@@ -79,7 +79,7 @@
 
 | 参数 | 默认 | 影响 |
 | --- | --- | --- |
-| `allocator` | `health_weighted` | `round_robin` / `least_loaded` / `static_priority` |
+| `allocator` | `health` | `rotate` / `least` / `priority` |
 | `top_k` | `8` | 随机候选数 |
 | `weights` | 见上 | 健康/空闲/负载/偏好/亲和/抖动 |
 | `lease_ttl` | `60s` | 租约寿命 |

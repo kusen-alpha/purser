@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from typing import Any, Protocol, TypeVar, overload, runtime_checkable
 
+from purser._sentinel import MISSING
 from purser.adapters.base import ResourceAdapter
 from purser.config import PoolConfig
 from purser.core.resource import (
@@ -35,16 +36,6 @@ __all__ = [
 ]
 
 _T = TypeVar("_T")
-
-
-class _Missing:
-    """Type of :data:`MISSING`; never instantiated outside this module."""
-
-    __slots__ = ()
-
-
-MISSING: Any = _Missing()
-"""Sentinel for an omitted ``get_pool(..., default=...)`` argument."""
 
 
 @runtime_checkable
@@ -75,7 +66,7 @@ class PoolProtocol(Protocol):
 
     async def stats(self) -> PoolStats: ...
 
-    async def import_resources(
+    async def upsert(
         self,
         records: Sequence[dict[str, Any] | Resource],
         **kwargs: Any,
@@ -114,7 +105,7 @@ class SyncPoolProtocol(Protocol):
 
     def stats(self) -> PoolStats: ...
 
-    def import_resources(
+    def upsert(
         self,
         records: Sequence[dict[str, Any] | Resource],
         **kwargs: Any,
@@ -167,7 +158,7 @@ class PurserProtocol(Protocol):
     @overload
     def get_pool(self, name: str, *, default: Any = MISSING) -> PoolProtocol: ...
 
-    def get_pool_names(self) -> list[str]: ...
+    def pool_names(self) -> list[str]: ...
 
     async def delete_pool(
         self, name: str, *, force: bool = False, operator: str = "system"

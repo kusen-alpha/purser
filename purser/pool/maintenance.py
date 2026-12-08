@@ -11,7 +11,7 @@ from purser.backends.base import ResourcePatch
 from purser.core.meta import ResourceMeta
 from purser.core.resource import Lease
 from purser.core.state import ResourceState
-from purser.errors import ConfigError
+from purser.errors import BadConfig
 from purser.facade._helpers import _now
 from purser.pool.context import PoolContext
 from purser.pool.state_ops import StateOps
@@ -91,7 +91,7 @@ class MaintenanceService:
             "reconcile": self._maintenance_reconcile,
         }.get(name)
         if runner is None:
-            raise ConfigError(f"unknown maintenance task {name!r}")
+            raise BadConfig(f"unknown maintenance task {name!r}")
         return await runner()
 
     async def _maintenance_reconcile(self) -> dict[str, int]:

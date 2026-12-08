@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 
 import pytest
 from fastapi.testclient import TestClient
 
 from purser import (
+    BadConfig,
     BundleAcquireFailed,
     BundleLease,
     BundleRequest,
     BundleSlot,
-    ConfigError,
     HealthReport,
     MatchRule,
     Purser,
@@ -25,10 +26,20 @@ from purser.core.resource import AcquireRequest
 from purser.ui.server import create_app
 
 
+@dataclass(slots=True)
+class SimResource(Resource):
+    kind: str = "sim"
+
+
+@dataclass(slots=True)
+class SessionResource(Resource):
+    kind: str = "session"
+
+
 class SimpleAdapter(ResourceAdapter):
     """Tiny adapter that copies the spec into the payload (tag-aware)."""
 
-    kind = "sim"
+    resource_class = SimResource
     default_slots = 1
 
     async def generate(self, spec: dict):
@@ -37,9 +48,8 @@ class SimpleAdapter(ResourceAdapter):
             for key, value in spec.items()
             if key not in ("id", "tags", "mutex_group") and value is not None
         }
-        return Resource(
+        return SimResource(
             id=spec["id"],
-            kind=self.kind,
             payload=payload,
             tags=frozenset(spec.get("tags") or ()),
             meta={},
@@ -54,11 +64,11 @@ async def _harness():
     ps.register_adapter(SimpleAdapter())
     accounts = ps.create_pool("accounts", "sim")
     proxies = ps.create_pool("proxies", "sim")
-    await accounts.import_resources(
+    await accounts.upsert(
         [{"id": "a1", "region": "us"}, {"id": "a2", "region": "eu"}],
         import_validate="on_import",
     )
-    await proxies.import_resources(
+    await proxies.upsert(
         [
             {"id": "p1", "host": "1.1.1.1", "tags": ["region:us"]},
             {"id": "p2", "host": "2.2.2.2", "tags": ["region:eu"]},
@@ -281,9 +291,9 @@ async def test_bundle_max_retries_exhausted_raises_and_rolls_back():
 
 
 def test_bundle_request_validates_slots():
-    with pytest.raises(ConfigError, match="distinct pools"):
+    with pytest.raises(BadConfig, match="distinct pools"):
         BundleRequest(slots=(BundleSlot(pool="a"), BundleSlot(pool="a")))
-    with pytest.raises(ConfigError, match="anchor pool"):
+    with pytest.raises(BadConfig, match="anchor pool"):
         BundleRequest(
             slots=(
                 BundleSlot(pool="a"),
@@ -295,14 +305,14 @@ def test_bundle_request_validates_slots():
                 ),
             )
         )
-    with pytest.raises(ConfigError, match="max_retries"):
+    with pytest.raises(BadConfig, match="max_retries"):
         BundleRequest(slots=(BundleSlot(pool="a"),), max_retries=-1)
 
 
 class SessionAdapter(ResourceAdapter):
     """Composite resource: one row models an account + proxy pair (scenario C)."""
 
-    kind = "session"
+    resource_class = SessionResource
     default_slots = 1
 
     async def generate(self, spec: dict):
@@ -311,9 +321,8 @@ class SessionAdapter(ResourceAdapter):
             for key, value in spec.items()
             if key not in ("id", "tags") and value is not None
         }
-        return Resource(
+        return SessionResource(
             id=spec["id"],
-            kind=self.kind,
             payload=payload,
             tags=frozenset(spec.get("tags") or ()),
             meta={},
@@ -327,7 +336,7 @@ async def test_composite_resource_covers_fixed_binding():
     ps = Purser(maintenance_enabled=False)
     ps.register_adapter(SessionAdapter())
     pool = ps.create_pool("sessions", "session")
-    await pool.import_resources(
+    await pool.upsert(
         [
             {
                 "id": "s1",
@@ -357,10 +366,10 @@ def test_sync_bundle_acquire_release():
         ps.register_adapter(SimpleAdapter())
         ps.create_pool("accounts", "sim")
         ps.create_pool("proxies", "sim")
-        ps.get_pool("accounts").import_resources(
+        ps.get_pool("accounts").upsert(
             [{"id": "a1", "region": "us"}], import_validate="on_import"
         )
-        ps.get_pool("proxies").import_resources(
+        ps.get_pool("proxies").upsert(
             [{"id": "p1", "host": "1.1.1.1"}], import_validate="on_import"
         )
         bundle = ps.acquire_bundle(
@@ -382,10 +391,10 @@ async def test_rest_bundle_field():
     ps.register_adapter(SimpleAdapter())
     accounts = ps.create_pool("accounts", "sim")
     proxies = ps.create_pool("proxies", "sim")
-    await accounts.import_resources(
+    await accounts.upsert(
         [{"id": "a1", "region": "us"}], import_validate="on_import"
     )
-    await proxies.import_resources(
+    await proxies.upsert(
         [{"id": "p1", "host": "1.1.1.1"}], import_validate="on_import"
     )
     headers = {"X-Operator": "tester"}

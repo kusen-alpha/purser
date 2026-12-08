@@ -46,7 +46,7 @@ curl -X POST http://127.0.0.1:8000/pools \
   "profile": "basic",
   "total": 10,
   "counts": {"idle": 8, "active": 2},
-  "allocatable": 8,
+  "open": 10,
   "active_leases": 2,
   "waiting": 0,
   "avg_health": 0.83

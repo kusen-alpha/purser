@@ -11,7 +11,7 @@ import pytest
 from purser.core.resource import Resource, describe_resource
 from purser.core.state import ResourceState
 from purser.crypto import SecretCodec, load_or_create_key, mask_payload
-from purser.errors import ConfigError
+from purser.errors import BadConfig
 
 SECRETS = ("password", "cookie")
 
@@ -105,7 +105,7 @@ def test_load_or_create_key_skips_memory_stores():
 def test_corrupt_keyfile_raises(tmp_path):
     path = str(tmp_path / "store.db")
     (tmp_path / "store.db.key").write_bytes(b"short")
-    with pytest.raises(ConfigError, match="corrupt key file"):
+    with pytest.raises(BadConfig, match="corrupt key file"):
         load_or_create_key(path)
 
 
@@ -120,7 +120,7 @@ def test_unreadable_keyfile_raises(tmp_path, monkeypatch):
         return real_open(file, mode, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", fake_open)
-    with pytest.raises(ConfigError, match="cannot read key file"):
+    with pytest.raises(BadConfig, match="cannot read key file"):
         load_or_create_key(path)
 
 
@@ -134,7 +134,7 @@ def test_unwritable_keyfile_raises(tmp_path, monkeypatch):
         return real_open(file, mode, *args, **kwargs)
 
     monkeypatch.setattr("builtins.open", fake_open)
-    with pytest.raises(ConfigError, match="cannot persist key file"):
+    with pytest.raises(BadConfig, match="cannot persist key file"):
         load_or_create_key(path)
 
 

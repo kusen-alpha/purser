@@ -22,7 +22,7 @@ REST 业务错误**不返回** `code` / `retryable`，只返回 `{"detail": "...
 <!-- catalog:errors:start -->
 | `code` | 异常 | 可重试 | REST | 含义 |
 | --- | --- | --- | --- | --- |
-| `config_error` | `ConfigError` | 否 | 422 | 池或库配置非法 |
+| `config_error` | `BadConfig` | 否 | 422 | 池或库配置非法 |
 | `isolation_conflict` | `IsolationConflict` | 否 | 422 | pickle / 跨进程传递，或同进程多个实例共享后端或适配器 |
 | `not_started` | `NotStarted` | 否 | 409 | 运行时已关闭，不能重启 |
 | `pool_not_found` | `PoolNotFound` | 否 | 404 | 池不存在 |
@@ -50,7 +50,7 @@ REST 业务错误**不返回** `code` / `retryable`，只返回 `{"detail": "...
 | `scheduler_protocol` | `SchedulerProtocolError` | 否 | — | IPC 地址/消息格式非法或响应 id 不匹配 |
 <!-- catalog:errors:end -->
 
-`Scheduler*` 来自 `purser.local`，不出现在 REST 映射里；它们只发生在 LocalScheduler / `connect()` 路径。
+`Scheduler*` 来自 `purser.local`，不出现在 REST 映射里；它们只发生在 `ProcessPurser` / `LocalScheduler` / `connect()` / `connect_sync()` 路径。
 
 ## 重试策略
 
@@ -83,7 +83,7 @@ REST 只保留四类：
 | 状态码 | 异常 |
 | --- | --- |
 | 404 | `PoolNotFound`、`ResourceNotFound` |
-| 422 | `ConfigError`（含 `IsolationConflict`）、`BadPayload`、字段校验失败 |
+| 422 | `BadConfig`（含 `IsolationConflict`）、`BadPayload`、字段校验失败 |
 | 409 | 其余业务异常，包括 `PoolExhausted`、`Lease*`、`BadState`、`NotStarted`、`BackendUnavailable` |
 | 401 / 403 | 鉴权失败或角色权限不足（不是 `PurserError`） |
 

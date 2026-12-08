@@ -6,10 +6,11 @@
 
 ```bash
 python -m venv .venv
-.venv\Scripts\pip install -e ".[dev,docs]"
+.venv\Scripts\pip install -e . -r requirements-dev.txt -r requirements-docs.txt
 ```
 
-Linux / macOS 把 `.venv\Scripts\` 换成 `.venv/bin/`。`dev` extras 包含测试、lint、类型检查与 benchmark 所需依赖。
+Linux / macOS 把 `.venv\Scripts\` 换成 `.venv/bin/`。`requirements-dev.txt` 包含测试、lint、类型检查与
+benchmark 所需依赖，`requirements-docs.txt` 提供文档站工具。
 
 ## 合入门槛
 

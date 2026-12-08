@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 from purser import AcquireRequest, SyncPurser
@@ -31,14 +32,18 @@ from purser.core.health import HealthReport
 from purser.core.resource import Resource
 
 
+@dataclass(slots=True)
+class BenchResource(Resource):
+    kind: str = "bench"
+
+
 class BenchAdapter(ResourceAdapter):
-    kind = "bench"
-    default_concurrency = 4
+    resource_class = BenchResource
+    default_slots = 4
 
     async def generate(self, spec):
-        return Resource(
+        return BenchResource(
             id=spec["id"],
-            kind=self.kind,
             payload={"host": spec["host"], "port": spec["port"]},
         )
 
@@ -87,7 +92,7 @@ def run_case(
     ps.start()
     try:
         pool = ps.create_pool(name, "bench", max_slots=max_slots)
-        pool.import_resources(
+        pool.upsert(
             [
                 {"id": f"r{i}", "host": "127.0.0.1", "port": 9200 + i}
                 for i in range(resources)

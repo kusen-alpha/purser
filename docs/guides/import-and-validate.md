@@ -15,11 +15,11 @@
 
 ```mermaid
 flowchart TD
-    A["purser import / POST resources"] --> B{"import_validate"}
+    A["POST /pools/{pool}/resources"] --> B{"import_validate"}
     B -->|none| C["NEW（不可分配）"]
     B -->|on_import / auto≤10| D["同步 validate()"]
     B -->|batch / auto>10| E["后台验活任务"]
-    C -->|"admin.validate_now()"| D
+    C -->|"admin.validate()"| D
     D -->|通过| F["IDLE / FULL（可分配）"]
     D -->|失败| G["QUARANTINED"]
     E -->|通过| F
@@ -29,12 +29,12 @@ flowchart TD
 
 ## NEW 不可分配
 
-`NEW` 不会被周期性维护任务自动推进；它只会在默认 `auto`（或显式 `batch` / `on_import`）或手动 `admin.validate_now()` 时进入验活流程。默认导入会立即创建验活流程（小批量同步、大批量后台任务），因此资源通常很快变为 `IDLE`；`acquire()` 在资源处于 `NEW`/`VALIDATING` 时会等待验活完成，直到请求超时。
+`NEW` 不会被周期性维护任务自动推进；它只会在默认 `auto`（或显式 `batch` / `on_import`）或手动 `admin.validate()` 时进入验活流程。默认导入会立即创建验活流程（小批量同步、大批量后台任务），因此资源通常很快变为 `IDLE`；`acquire()` 在资源处于 `NEW`/`VALIDATING` 时会等待验活完成，直到请求超时。
 
 只有显式使用 `import_validate="none"` 时，资源才会长期停在 `NEW`。此时池内资源全部为 `NEW` 且没有进行中的验活任务，`acquire()` 会立即抛出带操作的 `PoolExhausted`，而不是空等到 `wait_timeout`。推进方式：
 
 ```python
-await pool.admin.validate_now(rid="r1", operator="alice")
+await pool.admin.validate(rid="r1", operator="alice")
 ```
 
 或用 `on_import` / `batch` 重新导入。除非确实要离线预装数据，否则保持默认的 `auto`。
@@ -42,7 +42,7 @@ await pool.admin.validate_now(rid="r1", operator="alice")
 ## 嵌入式导入
 
 ```python
-report = await pool.import_resources(
+report = await pool.upsert(
     records=[
         {"id": "r1", "host": "1.2.3.4", "port": 8080, "tags": ["http"]},
         {"id": "r2", "host": "5.6.7.8", "port": 3128, "tags": ["http"]},
@@ -75,7 +75,7 @@ print(report.validation)   # 同步验活的逐条结果（on_import / auto 小�
 ## 去重与幂等
 
 - `dedup_key` 默认 `"id"`；同键资源视为同一条，导入会更新而非新增。
-- 需要“同一批重复提交复用首次结果”时，在 REST/CLI 层使用 `Idempotency-Key` / `--idempotency-key`。
+- 需要“同一批重复提交复用首次结果”时，在 REST 层使用 `Idempotency-Key` 请求头。
 - 后台验活任务按 `batch_id` 查询，不在 `report.validation` 中。
 
 ## 验活语义
@@ -84,17 +84,5 @@ print(report.validation)   # 同步验活的逐条结果（on_import / auto 小�
 - 命名检查项（`@validator`）先于 `validate()` 自动执行：`both=True` 的检查项失败与验活失败同流程（`QUARANTINED` / 连续失败升 `BANNED`）；`both=False` 的检查项只按名手动触发，不改状态。详见[自定义资源适配器](custom-resource-adapter.md)。
 - 请求级校验（`on_request_check`）发生在获取路径，按目标站拒绝不合适的候选；它与导入验活是两条独立路径。
 - 验活并发度由 `validate_workers` 控制；后台任务 worker 数取 `min(validate_workers, 本批资源数)`。
-
-## CLI 文本格式
-
-`purser import` 每行支持：
-
-```text
-host port
-id host port
-id protocol host port tag1 tag2
-```
-
-`#` 开头为注释；行首为 `[` 的单行 JSON 数组可直接导入。
 
 继续阅读：[Reports](../reference/rest-api/reports.md)、[状态机](../reference/state-machine.md)。

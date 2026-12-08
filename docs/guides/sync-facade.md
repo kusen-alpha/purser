@@ -17,22 +17,46 @@
 
 ## 快速开始
 
-```python
-from purser import AcquireRequest, SyncPurser, UsageOutcome
+=== "上下文管理器"
 
-with SyncPurser() as ps:
-    ps.register_adapter(adapter=MyAdapter())
-    pool = ps.create_pool(name="demo", kind="my-kind")
-    pool.import_resources(records=[{"id": "r1"}], import_validate="on_import")
+    ```python
+    from purser import AcquireRequest, SyncPurser, UsageOutcome
 
-    with pool.lease(req=AcquireRequest(consumer="worker")) as lease:
-        print(lease.rid, lease.payload)
-        lease.outcome = UsageOutcome.OK
+    with SyncPurser() as ps:
+        ps.register_adapter(adapter=MyAdapter())
+        pool = ps.create_pool(name="demo", kind="my-kind", acquire_mode="lease")
+        pool.upsert(records=[{"id": "r1"}], import_validate="on_import")
 
-    print(pool.counts(by_name=True))
-```
+        with pool.lease(req=AcquireRequest(consumer="worker")) as lease:
+            print(lease.rid, lease.payload)
+            lease.outcome = UsageOutcome.OK
 
-`SyncPurser` 与 `SyncPool` 都支持上下文管理器；`SyncPool.lease()` 是 `@contextmanager`，退出时自动归还。`SyncLease` 本身是快照代理，不是上下文管理器。
+        print(pool.counts(by_name=True))
+    ```
+
+=== "手动获取/归还"
+
+    ```python
+    from purser import AcquireRequest, SyncPurser, UsageOutcome
+
+    ps = SyncPurser()
+    try:
+        ps.register_adapter(adapter=MyAdapter())
+        pool = ps.create_pool(name="demo", kind="my-kind", acquire_mode="lease")
+        pool.upsert(records=[{"id": "r1"}], import_validate="on_import")
+
+        lease = pool.acquire(req=AcquireRequest(consumer="worker"))
+        try:
+            print(lease.rid, lease.payload)
+        finally:
+            pool.release(lease, outcome=UsageOutcome.OK, used=1)
+
+        print(pool.counts(by_name=True))
+    finally:
+        ps.close()
+    ```
+
+`SyncPurser` 与 `SyncPool` 都支持上下文管理器；`SyncPool.lease()` 是 `@contextmanager`，退出时自动归还。`SyncLease` 本身是快照代理，不是上下文管理器；不用 `with` 时记得在 `finally` 中 `release()` 并 `ps.close()`。
 
 ## 线程池示例 {#threadpool}
 
@@ -51,8 +75,8 @@ def crawl(task_id: int) -> str:
 
 
 with SyncPurser(callback_workers=8) as ps:
-    pool = ps.create_pool(name="proxies", kind="proxy")
-    pool.import_resources(records=[...], import_validate="on_import")
+    pool = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease")
+    pool.upsert(records=[...], import_validate="on_import")
 
     with ThreadPoolExecutor(max_workers=8) as ex:
         ids = list(ex.map(crawl, range(80)))
@@ -107,7 +131,7 @@ ps.close()                  # 幂等；关闭后调用其他方法抛 RuntimeErr
 | `pool.iter_resources(...)` | `pool.iter_resources(...)` → `SyncResourceIterator` |
 | `ps.bus.subscribe(listener)` | `ps.subscribe(callback)` → `SyncSubscription` |
 | `ps.report_usage(...)` | `ps.report_usage(...)` |
-| `await ps.backup()/restore_backup()` | `ps.backup()/restore_backup()` |
+| `await ps.backup()/restore()` | `ps.backup()/restore()` |
 
 `SyncBatchLease` 支持 `with` 与 `release_all()`；`SyncResourceIterator` 支持 `with` 与 `close()`；`SyncSubscription` 支持 `with` 与 `close()`。
 
@@ -131,7 +155,7 @@ sub.close()
 ## 隔离与序列化
 
 - `SyncPurser` / `SyncPool` **不可 pickle，也不可跨进程传递**，尝试序列化抛 `IsolationConflict`。
-- 每个进程各自创建实例；需要跨进程共享同一资源集合时使用 `LocalScheduler`。完整边界见[门面族：进程边界](facades.md#process-boundary)。
+- 每个进程各自创建实例；需要跨进程共享同一资源集合时使用 `SyncProcessPurser`（同步 worker）或 `ProcessPurser`（异步 worker）。完整边界见[门面族：进程边界](facades.md#process-boundary)。
 - 不能从专属事件循环线程内部调用同步 API；正常业务代码不会遇到，自定义线程回调时需注意。
 
 ## 常见问题
@@ -140,8 +164,8 @@ sub.close()
 | --- | --- | --- |
 | `TimeoutError: purser sync call timed out` | 调用超过超时，协程被取消 | 检查池是否启动、是否有可用资源 |
 | `RuntimeError: SyncPurser is closing or closed` | 在 `close()` 之后调用 | 调整生命周期 |
-| `IsolationConflict` | pickle 或跨进程传递 | 每进程独立创建；共享用 `LocalScheduler` |
+| `IsolationConflict` | pickle 或跨进程传递 | 每进程独立创建；共享用 `ProcessPurser` / `SyncProcessPurser` |
 | 回调延迟越来越大 | 回调里阻塞 | 把耗时操作放到自己的队列/线程池 |
-| 返回的 `Resource` 修改后不生效 | 返回的是深拷贝快照 | 调用 `update_resource` 等写 API |
+| 返回的 `Resource` 修改后不生效 | 返回的是深拷贝快照 | 调用 `update` 等写 API |
 
 异步用法见 [租约生命周期](lease-lifecycle.md)。

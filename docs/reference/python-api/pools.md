@@ -4,38 +4,20 @@
 
 ## 生命周期
 
-### `start()` / `started` {#pool-start}
+### `start()` / `started` / `close()` {#pool-start}
 
-**用途**：启动池的 reaper、后台验活、唤醒与周期维护；通常由 `Purser.start()` 或首次获取自动触发。
-
-**签名**
-
-```python
-async def start(self) -> None: ...
-@property
-def started(self) -> bool: ...
-```
-
-**返回与异常**：`start()` 返回 `None`；`started` 返回池运行时是否已启动且尚未关闭。启动会执行一次租约对账，把存储侧槽位对齐到协调端真实存活租约。
-
-### `close()` {#pool-close}
-
-**用途**：停止池的后台任务与等待队列，并唤醒在途等待者。
-
-**签名**：`async def close() -> None`
-
-**返回与异常**：返回 `None`。用 `PoolExhausted` 唤醒全部在途等待者；关闭后池不能再分配资源。`Purser.close()` 会依次关闭其所有池。
+池通常由 `Purser` 管理生命周期：首次 `acquire()` / `lease()` 会自动启动，`Purser.close()` 会依次关闭所有池。需要手动控制时可用 `await pool.start()`、`await pool.close()`，并以只读属性 `pool.started` 查看状态。启动会执行一次租约对账，把存储侧槽位对齐到协调端真实存活租约；关闭会用 `PoolExhausted` 唤醒在途等待者，之后池不再分配资源。
 
 ## 导入与生成
 
-### `import_resources()` {#import-resources}
+### `upsert()` {#pool-upsert}
 
 **用途**：批量导入字典规格或已构造的 `Resource`，支持去重更新、失败收集和可选验活。
 
 **签名**
 
 ```python
-async def import_resources(
+async def upsert(
     self,
     records: Sequence[dict[str, Any] | Resource],
     *,
@@ -74,7 +56,7 @@ async def import_resources(
 **示例**
 
 ```python
-report = await pool.import_resources(
+report = await pool.upsert(
     records=[{"id": "r1", "tags": ["us"]}],
     import_validate="on_import",
 )
@@ -86,7 +68,7 @@ payload = report.to_dict()
 - 字典记录中与 payload 字段并列的保留键会被拆出并应用到调度字段：`max_slots`、`usage_quota`、`quota_limit`、`expires_at`、`next_available_at`、`mutex_group`、`schedule_window`、`priority`、`preference`、`source`。
 - 重复导入同一 id 是**更新**而不是替换：保留已有状态、槽位、健康度、配额、失败标记、已用计数与 `next_available_at`；合并 `meta`，刷新 payload 与标签；`ARCHIVED` 资源计入 `skipped`，不会复活。
 - 显式 `batch`（以及默认 `auto` 下超过 10 条自动转后台）的验活结果不在 `validation` 中，需按 `batch_id` 查询验活任务。
-- 导入边界会执行 `ResourceAdapter.adopt()` 并强制必填字段；运行期 `update_resource(payload=...)` 不走这条严格路径。
+- 导入边界会执行 `ResourceAdapter.adopt()` 并强制必填字段；运行期 `update(payload=...)` 不走这条严格路径。
 
 ### `generate()` {#pool-generate}
 
@@ -112,7 +94,7 @@ async def generate(
 | `source` | `str` | `"builtin"` | 写入资源来源 |
 | `operator` | `str` | `"system"` | 审计操作者 |
 
-**返回**：`ImportReport`。等价于 `import_resources(..., import_validate="on_import")` 的生成路径。
+**返回**：`ImportReport`。等价于 `upsert(..., import_validate="on_import")` 的生成路径。
 
 ## 查询与遍历
 
@@ -163,7 +145,7 @@ async def query(
 | `sort` | <code>str &#124; None</code> | `None` | `id` / `health` / `recent`；默认 `id` 升序，其余默认降序 |
 | `order` | `"asc"` / `"desc"` / `None` | `None` | 排序方向 |
 
-**返回与异常**：返回 `list[Resource]`。非法分页、排序字段或方向会抛 `ConfigError`。
+**返回与异常**：返回 `list[Resource]`。非法分页、排序字段或方向会抛 `BadConfig`。
 
 **示例**
 
@@ -210,7 +192,7 @@ def iter_resources(
 | `counts` | `async def counts(*, by_name: bool = False) -> dict` | 状态分布；默认枚举键，`by_name=True` 返回字符串键 |
 | `stats` | `async def stats() -> PoolStats` | 池负载与健康快照 |
 
-`PoolStats` 字段：`name` / `kind` / `profile` / `total` / `counts` / `allocatable` / `active_leases` / `waiting` / `avg_health` / `config`。`avg_health` 只统计有验活样本的资源，没有样本时为 `None`。
+`PoolStats` 字段：`name` / `kind` / `profile` / `total` / `counts` / `open` / `active_leases` / `waiting` / `avg_health` / `config`。`open` 是处于开放态（`idle` + `active`）的资源数；单个资源此刻能否真正获取，以 `Resource.allocatable` 的槽位检查为准。`avg_health` 只统计有验活样本的资源，没有样本时为 `None`。
 
 ### `leases()` / `lease_by_token()` {#pool-leases}
 
@@ -236,13 +218,13 @@ async def lease_by_token(self, token: str) -> Lease | None: ...
 
 ## `pool.admin` 管理操作
 
-管理操作按用途分为“常用资源维护”和“修复/批量处置/运维”。数据面方法仍在池顶层。`SyncPool.admin` 提供全部 18 项；`ThreadPool.admin` / `RemotePool.admin` 目前只覆盖 `ban` / `unban`，其余操作可经 `client.pool_call` 路由。
+管理操作按用途分为“常用资源维护”和“修复/批量处置/运维”。数据面方法仍在池顶层。各门面 `admin` 命名空间的覆盖差异见[协议与门面契约](../protocols.md)。
 
 ### 验活
 
-#### `validate_now()` {#admin-validate-now}
+#### `validate()` {#admin-validate}
 
-**签名**：`async def validate_now(rid: str, *, operator: str = "system") -> HealthReport`
+**签名**：`async def validate(rid: str, *, operator: str = "system") -> HealthReport`
 
 **用途**：立即验活并应用结果。`NEW` / `IDLE` 先进入 `VALIDATING`；`ACTIVE` 原地校验。`BANNED`、`DRAINING`、`ARCHIVED`、`SUSPENDED`、`QUOTA_EXHAUSTED` 拒绝。
 
@@ -250,7 +232,7 @@ async def lease_by_token(self, token: str) -> Lease | None: ...
 
 **签名**：`async def validate_check(rid: str, check: str) -> HealthReport`
 
-**用途**：按名称运行单个适配器校验项，不改变资源状态。未知检查项抛 `ConfigError`。
+**用途**：按名称运行单个适配器校验项，不改变资源状态。未知检查项抛 `BadConfig`。
 
 ### 常用资源维护
 
@@ -260,34 +242,19 @@ async def lease_by_token(self, token: str) -> Lease | None: ...
 | `unban` | `async def unban(rid, *, operator="system", reason="manual unban", revalidate=True) -> None` | 必须 `BANNED`；置 `VALIDATING`，`revalidate=True` 立即验活 |
 | `suspend` | `async def suspend(rid, *, operator="system", reason) -> None` | 必须 `IDLE`；置 `SUSPENDED` |
 | `resume` | `async def resume(rid, *, operator="system", reason="manual resume", revalidate=False) -> None` | 必须 `SUSPENDED`；默认回 `IDLE`，`revalidate=True` 先验活 |
-| `top_up` | `async def top_up(rid, *, operator="system", amount=None, reason="manual top_up") -> None` | 见下方参数说明 |
+| `top_up` | `async def top_up(rid, *, operator="system", amount=None, reason="manual top_up") -> None` | 补充配额；`amount=None` 清空周期用量；没有配额配置抛 `BadState`，`amount<=0` 抛 `BadConfig` |
 | `drain` | `async def drain(rid, *, operator="system", reason) -> None` | 停止新获取；最后一租约归还后归档；已 `DRAINING` 时幂等 |
 | `cancel_drain` | `async def cancel_drain(rid, *, operator="system", reason="cancel drain") -> None` | 必须 `DRAINING`；回到 `IDLE` / `ACTIVE` / `FULL` |
-| `update_resource` | `async def update_resource(rid, *, payload=None, tags=None, max_slots=None, usage_quota=省略, quota_limit=省略, expires_at=省略, next_available_at=省略, mutex_group=省略, schedule_window=省略, priority=省略, preference=省略, operator="system", reason) -> Resource` | 有活跃租约时拒绝；省略保持，传 `None` 清空调度字段 |
+| `update` | `async def update(rid, *, payload=None, tags=None, max_slots=None, usage_quota=省略, quota_limit=省略, expires_at=省略, next_available_at=省略, mutex_group=省略, schedule_window=省略, priority=省略, preference=省略, operator="system", reason) -> Resource` | 有活跃租约时拒绝；省略保持，传 `None` 清空调度字段 |
 
-#### `top_up()` {#admin-top-up}
-
-**用途**：补充资源配额，使 `QUOTA_EXHAUSTED` 资源回到 `IDLE`。
-
-**参数**
-
-| 参数 | 类型 | 默认值 | 说明 |
-| --- | --- | --- | --- |
-| `rid` | `str` | 必填 | 资源 id |
-| `operator` | `str` | `"system"` | 审计操作者 |
-| `amount` | <code>int &#124; None</code> | `None` | 显式传正数时补充周期配额；`None` 把 `quota.used` 清零 |
-| `reason` | `str` | `"manual top_up"` | 操作原因 |
-
-**返回与异常**：返回 `None`。没有 `quota` 和 `usage_quota` 时抛 `BadState`；`amount <= 0` 抛 `ConfigError`。只有同时存在 `usage_quota` 且显式传 `amount` 时，才减少 `used_count`。
-
-#### `update_resource()` {#admin-update-resource}
+#### `update()` {#admin-update}
 
 **用途**：修改 payload、标签和调度字段，不替换资源主键。
 
 **签名**
 
 ```python
-async def update_resource(
+async def update(
     self,
     rid: str,
     *,
@@ -317,14 +284,14 @@ async def update_resource(
 | `operator` | `"system"` | 审计操作者 |
 | `reason` | 必填 | 操作原因 |
 
-**返回与异常**：返回更新后的 `Resource`。有活跃租约时抛 `BadState`；非法值抛 `ConfigError`。
+**返回与异常**：返回更新后的 `Resource`。有活跃租约时抛 `BadState`；非法值抛 `BadConfig`。
 
 **注意**：`payload` 通过 `ResourcePatch` / payload setter 更新，不走导入时的 `adopt(require=True)`，不要假设必填字段会在这里重新严格校验。`schedule_window` 必须是两个 `HH:MM` 字符串，支持跨夜。
 
 **示例**
 
 ```python
-updated = await pool.admin.update_resource(
+updated = await pool.admin.update(
     rid=rid,
     payload={"host": "10.0.0.2"},
     tags=frozenset({"us"}),
@@ -339,21 +306,16 @@ updated = await pool.admin.update_resource(
 
 | 方法 | 签名 | 关键语义 |
 | --- | --- | --- |
-| `admin_set_state` | `async def admin_set_state(rid, *, target, operator="system", reason) -> None` | 目标限 `IDLE` / `SUSPENDED` / `QUOTA_EXHAUSTED` / `VALIDATING` / `ARCHIVED`，且资源不忙 |
-| `move_resource` | `async def move_resource(rid, target_pool, *, operator="system", reason) -> Resource` | 资源必须空闲、目标 kind 相同且无同 id；先写目标再删源，非原子 |
-| `recall_batch` | `async def recall_batch(batch_id, *, action="requalify", operator="system", reason) -> dict` | `requalify` / `isolate` / `retire`；返回 `action` / `batch_id` / `processed` / `errors` |
-| `run_maintenance` | `async def run_maintenance(name) -> dict[str, int]` | 立即执行一项维护扫描，未知名称抛 `ConfigError` |
+| `set_state` | `async def set_state(rid, *, target, operator="system", reason) -> None` | 目标限 `IDLE` / `SUSPENDED` / `QUOTA_EXHAUSTED` / `VALIDATING` / `ARCHIVED`，且资源不忙 |
+| `move` | `async def move(rid, target_pool, *, operator="system", reason) -> Resource` | 资源必须空闲、目标 kind 相同且无同 id；先写目标再删源，非原子 |
+| `recall` | `async def recall(batch_id, *, action="requalify", operator="system", reason) -> dict` | `requalify` / `isolate` / `retire`；返回 `action` / `batch_id` / `processed` / `errors` |
+| `maintain` | `async def maintain(name) -> dict[str, int]` | 立即执行一项维护扫描，未知名称抛 `BadConfig` |
 | `force_revoke` | `async def force_revoke(rid, *, operator="system", reason, token=None) -> Lease` | 完整参数与失败语义见[强制撤销](acquisition.md#force-revoke) |
+| `apply_defaults` | `async def apply_defaults(*, operator="system", reason="apply pool defaults") -> dict[str, int]` | 给缺失字段的资源回填池默认值 |
+| `switch` | <code>async def switch(rid, *, operator="system", reason="manual switch") -> Resource &#124; None</code> | 调用适配器 `switch()`；同 id 原地更新，新 id 导入并归档旧行 |
+| `restore` | `async def restore(rid, *, operator="system", reason="manual restore") -> None` | 必须 `ARCHIVED`；置 `VALIDATING` 并立即验活 |
 
-`admin.resume`、`admin.top_up`、`admin.cancel_drain`、`admin.admin_set_state`、`admin.force_revoke` 会立即唤醒等待队列；`drain` 与 `restore_resource` 不主动唤醒。
-
-以下修复操作保留汇总，需要时查源码契约：
-
-| 方法 | 效果 |
-| --- | --- |
-| `apply_defaults(*, operator="system", reason="apply pool defaults")` | 给缺失字段的资源回填池默认值 |
-| `switch_resource(rid, *, operator="system", reason="manual switch")` | 调用适配器 `switch()`，同 id 原地更新，新 id 导入并归档旧行 |
-| `restore_resource(rid, *, operator="system", reason="manual restore")` | 必须 `ARCHIVED`；置 `VALIDATING` 并立即验活 |
+`admin.resume`、`admin.top_up`、`admin.cancel_drain`、`admin.set_state`、`admin.force_revoke` 会立即唤醒等待队列；`drain` 与 `restore` 不主动唤醒。
 
 ### 维护任务
 
@@ -368,7 +330,7 @@ updated = await pool.admin.update_resource(
 | `expire_gc` | 过期超过 `expired_retention` 的 `SUSPENDED` 资源归档；默认关闭 |
 | `reconcile` | 领导者选举后执行一次槽位对账 |
 
-`maintenance_enabled=True` 时这些扫描由后台周期任务自动执行；`admin.run_maintenance()` 用于手动触发或测试。
+`maintenance_enabled=True` 时这些扫描由后台周期任务自动执行；`admin.maintain()` 用于手动触发或测试。
 
 ## 验活任务
 
@@ -392,4 +354,4 @@ updated = await pool.admin.update_resource(
 
 **参数**：`updates` 为可运行时修改的池配置字段。
 
-**返回与异常**：返回新的 `PoolConfig`。`storage` / `coordination` / `secret_fields` / `event_queue_size` / `schema_version` 等不可变字段传入时抛 `ConfigError`；非法值同样抛 `ConfigError`。
+**返回与异常**：返回新的 `PoolConfig`。`storage` / `coordination` / `secret_fields` / `event_queue_size` / `schema_version` 等不可变字段传入时抛 `BadConfig`；非法值同样抛 `BadConfig`。

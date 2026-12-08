@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,14 +19,24 @@ from purser import (
     ResourceState,
 )
 from purser.adapters.base import ResourceAdapter
-from purser.adapters.proxy import ProxyAdapter
+from purser.adapters.proxy import ProxyAdapter, ProxyResource
 from purser.ui.server import create_app
+
+
+@dataclass(slots=True)
+class ProbeResource(Resource):
+    kind: str = "prob"
+
+
+@dataclass(slots=True)
+class StubProxyResource(ProxyResource):
+    kind: str = "sproxy"
 
 
 class ProbeAdapter(ResourceAdapter):
     """Records on_request_check calls; verdict programmable."""
 
-    kind = "prob"
+    resource_class = ProbeResource
     default_slots = 1
 
     def __init__(self, verdict: CheckVerdict = CheckVerdict.PASS) -> None:
@@ -33,9 +44,8 @@ class ProbeAdapter(ResourceAdapter):
         self.calls: list[tuple[str, str | None]] = []
 
     async def generate(self, spec: dict):
-        return Resource(
+        return ProbeResource(
             id=spec["id"],
-            kind=self.kind,
             payload={"host": spec.get("host", "1.2.3.4")},
             meta={},
         )
@@ -54,7 +64,7 @@ async def _pool(adapter: ResourceAdapter):
     ps = Purser(maintenance_enabled=False)
     ps.register_adapter(adapter)
     pool = ps.create_pool("px", adapter.kind)
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1"}], import_validate="on_import"
     )
     await ps.start()
@@ -139,7 +149,7 @@ async def test_probe_ban_bans_resource():
 
 async def test_proxy_probe_on_acquire_wiring(monkeypatch):
     class StubProxy(ProxyAdapter):
-        kind = "sproxy"
+        resource_class = StubProxyResource
 
         async def validate(self, resource: Resource) -> HealthReport:
             return HealthReport.ok()
@@ -148,7 +158,7 @@ async def test_proxy_probe_on_acquire_wiring(monkeypatch):
     ps = Purser(maintenance_enabled=False)
     ps.register_adapter(adapter)
     pool = ps.create_pool("px", "sproxy")
-    await pool.import_resources(
+    await pool.upsert(
         [
             {
                 "id": "p1",
@@ -192,7 +202,7 @@ async def test_rest_acquire_probe_passthrough():
     ps = Purser(maintenance_enabled=False)
     ps.register_adapter(adapter)
     pool = ps.create_pool("px", "prob")
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1"}], import_validate="on_import"
     )
     with TestClient(create_app(ps)) as client:

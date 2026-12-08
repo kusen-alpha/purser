@@ -22,7 +22,7 @@
 | `403` | 只读角色执行写操作 / 非 admin 读取密文 | — |
 | `404` | 池、资源或租约不存在 | `PoolNotFound`、`ResourceNotFound` |
 | `409` | 状态或租约冲突，可重试 | `LeaseConflict`、`PoolExhausted`、`BadState`、`PoolExists` |
-| `422` | 参数或配置非法 | `ConfigError`、`BadPayload`、字段校验失败 |
+| `422` | 参数或配置非法 | `BadConfig`、`BadPayload`、字段校验失败 |
 
 完整异常清单见 [错误处理](../errors.md)。
 

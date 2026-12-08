@@ -12,7 +12,7 @@ Quick start (the runtime auto-starts on first acquire)::
 
     ps = Purser()
     pool = ps.create_pool("proxies", "proxy")
-    await pool.import_resources([{"host": "1.2.3.4", "port": 8080}])
+    await pool.upsert([{"host": "1.2.3.4", "port": 8080}])
     async with pool.lease(consumer="crawler-a") as lease:
         print(lease.rid, lease.payload)
 
@@ -31,8 +31,6 @@ Synchronous facade (blocking calls from any thread)::
         with pool.lease(consumer="worker") as lease:
             print(lease.payload)
 """
-
-import warnings
 
 from purser.adapter_spec import AdapterSpec, load_adapter
 from purser.adapters import (
@@ -96,11 +94,11 @@ from purser.core.views import (
 )
 from purser.errors import (
     BackendUnavailable,
+    BadConfig,
     BadPayload,
     BadState,
     BundleAcquireFailed,
     BundleQuotaExceeded,
-    ConfigError,
     InvalidTransition,
     IsolationConflict,
     LeaseConflict,
@@ -135,9 +133,9 @@ from purser.local import (
     SchedulerTimeout,
     SchedulerUnavailable,
 )
-from purser.process import ProcessPurser
+from purser.process import ProcessPurser, SyncProcessPurser
 from purser.protocols import PoolProtocol, PurserProtocol, SyncPoolProtocol
-from purser.remote import RemotePool, connect
+from purser.remote import RemotePool, SyncRemotePool, connect, connect_sync
 from purser.sync import (
     SyncBatchLease,
     SyncLease,
@@ -157,7 +155,9 @@ __all__ = [
     "Purser",
     "ResourcePool",
     "connect",
+    "connect_sync",
     "RemotePool",
+    "SyncRemotePool",
     "LocalScheduler",
     "AcquireRequest",
     "Lease",
@@ -183,6 +183,7 @@ __all__ = [
     "ThreadPurser",
     "ThreadPool",
     "ProcessPurser",
+    "SyncProcessPurser",
     "SchedulerAddress",
     "SchedulerProtocolError",
     "SchedulerTimeout",
@@ -198,7 +199,7 @@ __all__ = [
     "AccountAdapter",
     "CheckVerdict",
     # Error taxonomy.
-    "ConfigError",
+    "BadConfig",
     "IsolationConflict",
     "NotStarted",
     "PoolNotFound",
@@ -250,7 +251,7 @@ __all__ = [
     "BundleFairness",
     "BundleAcquireFailed",
     "BundleQuotaExceeded",
-    # Views, protocols and compatibility aliases.
+    # Views and protocols.
     "PoolStats",
     "UsageReport",
     "UsageWindow",
@@ -268,26 +269,3 @@ __all__ = [
     "SyncPoolProtocol",
     "EmbeddedPurser",
 ]
-
-
-def __getattr__(name: str) -> object:
-    """Resolve deprecated pre-0.6 spellings with a warning."""
-
-    if name in ("LeaseRevokedError", "LeaseLostError"):
-        replacement = name.removesuffix("Error")
-        warnings.warn(
-            f"purser.{name} is deprecated; use {replacement}",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return globals()[replacement]
-    if name == "register":
-        warnings.warn(
-            "purser.register is deprecated; use purser.register_default_adapter",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        from purser.adapters.base import register_default_adapter
-
-        return register_default_adapter
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

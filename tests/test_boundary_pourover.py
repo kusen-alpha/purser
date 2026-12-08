@@ -30,7 +30,7 @@ async def test_archived_import_is_skipped(make_pool):
     await pool.release(lease)
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.ARCHIVED
-    report = await pool.import_resources([{"id": rid, "host": "9.9.9.9", "port": 9}])
+    report = await pool.upsert([{"id": rid, "host": "9.9.9.9", "port": 9}])
     assert report.skipped == 1 and report.imported == 0
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.ARCHIVED

@@ -7,10 +7,61 @@
 
 ### 变更（破坏性）
 
+- `ResourceAdapter` 与 `Resource` 强制成对绑定，`kind` 以资源类为唯一真源：
+  - `kind` 只写在 `Resource` 子类的 dataclass 字段默认值上（`kind: str = "x"`）；
+    适配器类体声明 `kind`、`resource_class` 缺失或指向非 `Resource` 子类/未声明
+    `kind` 的类，均在类创建时抛 `BadConfig`。
+  - `adapter.kind` 变为只读派生值（类级与实例级都可读，不能赋值）；类型化
+    `Resource` 实例构造或 `copy_with(kind=...)` 与类声明不一致时抛 `ValueError`。
+  - `hydrate()` 忽略存储行上的 `kind`，以适配器绑定的类型重建；dict 导入路径对
+    `generate()` 的返回值强制经过 `adopt()`。
+  - 同一注册表内一个 `kind` 不能对应两个 `Resource` 类；`register_adapter` 在已有
+    同 kind 池时抛 `BadConfig` 并列出池名（先删池再注册）；`ensure_pool` 对已存在
+    池校验 kind 一致。
+  - `PoolConfig.kind` 进入不可变字段，`reconfigure(kind=...)` 与 PATCH kind 均拒绝。
+  - `ProcessPurser` 自有模式由已注册适配器与默认目录派生 `resource_types`，显式
+    映射冲突报错；attach 模式仍使用显式映射。
 - 资源标识参数与字段统一从 `resource_id` 改为 `rid`，不保留兼容；Python API、REST、UI、
   本地 IPC、Redis 租约序列化、备份文档、测试和文档同步更新。本地 IPC 协议升至 2，
   备份 `version` / `schema_version` 升至 2。升级时需清空旧协调层租约与幂等缓存，
   旧备份不再兼容。
+- 移除 `serve` 以外的运维子命令：`status` / `ls` / `lease` / `release` / `import` /
+  `events` 与资源动作命令全部删除；日常管理改用 Web 控制台，自动化直接调用 REST API。
+  启动入口统一为 `purser.launcher`，`purser serve` 行为不变。
+- 公共方法命名收敛，不保留兼容别名：
+  - `import_resources` → `upsert`（按 `dedup_key` 新增或更新）；`ImportReport` /
+    `ImportValidate` / `import_validate` / 事件 `import_finished` 等导入域词汇不变；
+  - `get_pool_names()` → `pool_names()`，与 `LocalScheduler.pool_names()` 统一；
+  - `pool.admin` 的 `admin_set_state` / `restore_resource` / `update_resource` /
+    `switch_resource` / `move_resource` 改为 `set_state` / `restore` / `update` /
+    `switch` / `move`；审计动作同步改为 `set_state` / `update` / `move`
+    （`restore`、`switch` 原本已用短名）；
+  - 本地 IPC 的 `import` op 改为 `upsert`（沿用本次 IPC v2，不额外升版本）。
+- 运维与生命周期方法进一步收敛，不保留别名：
+  - `pool.admin.validate_now` / `run_maintenance` / `recall_batch` 改为
+    `validate` / `maintain` / `recall`；本地 IPC 白名单同步更新，REST 路径与
+    handler 名不变；
+  - `Purser.restore_backup` / `SyncPurser.restore_backup` 改为 `restore`，与
+    `backup()` 成对；
+  - `RemotePool.refresh_info` 改为 `refresh`；`Purser.bundle_gc` /
+    `SyncPurser.bundle_gc` 改为 `gc_bundles`（`bundle_gc_interval` 配置键不变）。
+- 移除 0.6.0 承诺“保留一个发布周期”的弃用别名：`LeaseRevokedError` /
+  `LeaseLostError`、`purser.register`、`Resource.next_usable_at`；访问旧名现在
+  直接抛 `AttributeError`。
+- 统计字段与异常命名校正：
+  - `PoolStats` 与 `UsageReport.pools` 的 `allocatable` 改为 `open`，值仍为
+    `idle` + `active` 资源数；单个资源能否真正获取以 `Resource.allocatable`
+    的槽位检查为准。REST 示例、UI 标签、示例代码与测试同步更新；
+  - `ConfigError` 改为 `BadConfig`，与 `BadState` / `BadPayload` 构词一致；
+    异常 `code` 仍为 `config_error`，`IsolationConflict` 的继承关系不变。
+
+### 打包与依赖
+
+- 分发名改为 `pypurser`（导入名仍为 `purser`）。发布到 PyPI 的包只依赖
+  `cryptography`（密文字段）与 Windows 下的 `tzdata`，不再提供 `server` / `cli` /
+  `mysql` / `dev` 等 extras：其余所需库由使用者按需自行安装，未安装且未使用时不受影响。
+- 服务端仅按需安装 `fastapi` / `uvicorn`。
+- 开发与文档依赖改为 `requirements-dev.txt` / `requirements-docs.txt`。
 
 ## [0.6.0] - 2026-11-26
 
@@ -121,7 +172,7 @@
 ### 移除
 
 - 删除无引用实现：`EventSink`、`HealthStats.apply_report`、
-  `AllocationContext.cursor`、CLI 不可达的 `validate` 命令分支及
+  `AllocationContext.cursor`、不可达的 `validate` 命令分支及
   `PoolConfig` 模块内 `_meta` 别名。
 
 ### 修复

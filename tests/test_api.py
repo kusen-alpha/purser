@@ -245,13 +245,13 @@ def test_patch_pool_config_hot_applies(make_client):
     client.post("/pools", json={"name": "px", "kind": "fakecheck"}, headers=head)
     resp = client.patch(
         "/pools/px",
-        json={"config": {"allocator": "round_robin", "background_interval": 5.0}},
+        json={"config": {"allocator": "rotate", "background_interval": 5.0}},
         headers=head,
     )
     assert resp.status_code == 200
     pool = ps.get_pool("px")
-    assert pool.cfg.allocator == "round_robin"
-    assert pool._allocator.name == "round_robin"
+    assert pool.cfg.allocator == "rotate"
+    assert pool._allocator.name == "rotate"
     # Invalid knob values are rejected with 422, not 500.
     bad = client.patch("/pools/px", json={"config": {"lease_ttl": -1}}, headers=head)
     assert bad.status_code == 422
@@ -471,7 +471,7 @@ def test_import_scheduling_fields_and_update_clears(make_client):
     assert bad_window.status_code == 422
 
 
-def test_move_resource_between_same_kind_pools(make_client):
+def test_move_between_same_kind_pools(make_client):
     client, _ = make_client()
     head = auth("admin-key")
     for name in ("src", "dst"):

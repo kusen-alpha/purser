@@ -71,7 +71,7 @@ POOL_METHODS = {
     "stats",
     "describe",
     "leases",
-    "import_resources",
+    "upsert",
     "generate",
     "acquire",
     "lease",
@@ -82,7 +82,7 @@ POOL_METHODS = {
 }
 
 ADMIN_METHODS = {
-    "validate_now",
+    "validate",
     "ban",
     "unban",
     "suspend",
@@ -90,13 +90,13 @@ ADMIN_METHODS = {
     "top_up",
     "drain",
     "cancel_drain",
-    "restore_resource",
-    "admin_set_state",
+    "restore",
+    "set_state",
     "force_revoke",
-    "update_resource",
-    "move_resource",
-    "recall_batch",
-    "run_maintenance",
+    "update",
+    "move",
+    "recall",
+    "maintain",
 }
 
 PURSER_METHODS = {
@@ -105,13 +105,13 @@ PURSER_METHODS = {
     "create_pool",
     "get_pool",
     "pools",
-    "get_pool_names",
+    "pool_names",
     "ensure_pool",
     "delete_pool",
     "register_adapter",
     "report_usage",
     "backup",
-    "restore_backup",
+    "restore",
 }
 
 
@@ -239,8 +239,8 @@ def test_backup_restore_roundtrip(sync_backend, pool_name):
     assert [entry["name"] for entry in backup["pools"]] == [name]
 
     ps.delete_pool(name, force=True)
-    assert ps.get_pool_names() == []
-    report = ps.restore_backup(backup)
+    assert ps.pool_names() == []
+    report = ps.restore(backup)
     assert report["ok"] is True and report["created_pools"] == [name]
     assert ps.get_pool(name).counts(by_name=True).get("idle") == 2
 
@@ -300,7 +300,7 @@ def test_wait_timeout_and_outer_timeout(sync_backend, pool_name):
 
     with pytest.raises(TimeoutError):
         ps._submit(lambda: asyncio.sleep(0.5), timeout=0.02)
-    assert ps.get_pool_names() == [name]
+    assert ps.pool_names() == [name]
     assert pool.counts(by_name=True).get("idle") == 1
 
 
@@ -377,7 +377,7 @@ def test_admin_surface(sync_backend, pool_name):
     pool.admin.ban("r0", reason="risk")
     assert pool.require("r0").state is ResourceState.BANNED
     pool.admin.unban("r0", reason="safe", revalidate=False)
-    assert pool.admin.validate_now("r0").alive is True
+    assert pool.admin.validate("r0").alive is True
     assert pool.require("r0").state is ResourceState.IDLE
 
     pool.admin.suspend("r1", reason="hold")
@@ -385,11 +385,11 @@ def test_admin_surface(sync_backend, pool_name):
     pool.admin.resume("r1", reason="back")
     assert pool.require("r1").state is ResourceState.IDLE
 
-    updated = pool.admin.update_resource("r1", tags={"eu"}, reason="retag")
+    updated = pool.admin.update("r1", tags={"eu"}, reason="retag")
     assert updated.tags == frozenset({"eu"})
 
     other = ps.create_pool(pool_name("q"), "fakecheck")
-    pool.admin.move_resource("r1", other, reason="rebalance")
+    pool.admin.move("r1", other, reason="rebalance")
     assert other.require("r1").id == "r1"
 
     lease = other.acquire(consumer="c")
@@ -397,5 +397,5 @@ def test_admin_surface(sync_backend, pool_name):
     assert revoked.token == lease.token
     assert other.leases() == []
 
-    assert isinstance(other.admin.run_maintenance("quota_reset"), dict)
+    assert isinstance(other.admin.maintain("quota_reset"), dict)
     assert isinstance(pool.validate_jobs(), list)

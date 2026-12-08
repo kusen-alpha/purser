@@ -10,7 +10,7 @@ from conftest import seed
 from purser.config import PoolConfig
 from purser.core.resource import AcquireRequest
 from purser.core.state import ResourceState
-from purser.errors import ConfigError, LeaseLost, PoolExhausted
+from purser.errors import BadConfig, LeaseLost, PoolExhausted
 
 
 async def test_acquire_many_honors_requested_slots(make_pool):
@@ -92,7 +92,7 @@ async def test_import_over_existing_preserves_state_usage(make_pool):
     await pool.release(lease, used=1)
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.QUOTA_EXHAUSTED
-    await pool.import_resources([{"id": rid, "host": "9.9.9.9", "port": 9}])
+    await pool.upsert([{"id": rid, "host": "9.9.9.9", "port": 9}])
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.QUOTA_EXHAUSTED
     assert res.used_count == 1
@@ -103,11 +103,11 @@ async def test_import_over_existing_preserves_state_usage(make_pool):
 
 
 def test_pool_config_rejects_nan_inf():
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         PoolConfig(kind="x", lease_ttl=float("nan"))
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         PoolConfig(kind="x", wait_timeout=float("inf"))
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         PoolConfig(kind="x", heartbeat_interval=-1)
     PoolConfig(kind="x")  # defaults remain valid
 
@@ -116,7 +116,7 @@ async def test_release_rejects_bad_outcome_type(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.release(lease, outcome="bogus")
     res = await pool.get(rid)
     assert res is not None and res.slots.used_slots == 1  # untouched
@@ -136,7 +136,7 @@ async def test_concurrent_import_same_records_no_duplicates(make_pool):
     pool = make_pool()
     records = [{"id": "r1", "host": "1.1.1.1", "port": 80}]
     await asyncio.gather(
-        pool.import_resources(records), pool.import_resources(records)
+        pool.upsert(records), pool.upsert(records)
     )
     assert len(await pool.query()) == 1
     assert await pool.get("r1") is not None
@@ -162,7 +162,7 @@ async def test_move_then_acquire_from_target(make_pool, purser):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
     target = purser.ensure_pool("target", "fakecheck")
-    moved = await pool.admin.move_resource(rid, target, operator="ops", reason="migrate")
+    moved = await pool.admin.move(rid, target, operator="ops", reason="migrate")
     assert moved.id == rid
     lease = await target.acquire(AcquireRequest(consumer="c"))
     assert lease.rid == rid

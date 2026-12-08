@@ -168,7 +168,7 @@ def build(ctx: UiContext) -> APIRouter:
         operator, _ = ctx.require(request, write=True)
         pool = ctx.pool_of(pool_name)
         try:
-            result = await pool.admin.run_maintenance(task)
+            result = await pool.admin.maintain(task)
         except PurserError as exc:
             raise http_purser_error(exc) from exc
         ps.audit.record(
@@ -193,7 +193,7 @@ def build(ctx: UiContext) -> APIRouter:
                 status_code=422, detail="batch_id must be a non-empty string"
             )
         try:
-            return await pool.admin.recall_batch(
+            return await pool.admin.recall(
                 batch_id,
                 action=body.get("action", "requalify"),
                 operator=operator,

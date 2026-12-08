@@ -68,6 +68,7 @@ plugins:
   - redirects:
       redirect_maps:
         guides/threading.md: guides/sync-facade.md
+        reference/python-api/backends.md: guides/backend-configuration.md
 
 markdown_extensions:
   - abbr
@@ -149,7 +150,6 @@ nav:
           - ResourcePool: reference/python-api/pools.md
           - AcquireRequest / Lease / BatchLease: reference/python-api/acquisition.md
           - Resource / ResourceAdapter: reference/python-api/resources.md
-          - StorageBackend / Coordination: reference/python-api/backends.md
       - REST API:
           - reference/rest-api/index.md
           - Pools: reference/rest-api/pools.md
@@ -158,7 +158,6 @@ nav:
           - Events: reference/rest-api/events.md
           - Reports: reference/rest-api/reports.md
           - Admin: reference/rest-api/admin.md
-      - CLI: reference/cli.md
       - 配置: reference/configuration.md
       - 内置资源适配器: reference/resource-adapters.md
       - LocalScheduler: reference/local-scheduler.md

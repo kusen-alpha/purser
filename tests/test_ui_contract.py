@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -23,16 +24,20 @@ from purser.core.resource import Resource
 from purser.ui.server import create_app
 
 
+@dataclass(slots=True)
+class UiResource(Resource):
+    kind: str = "uifake"
+
+
 class _UiChecker(ResourceAdapter):
     """Deterministic plugin for the console flow tests."""
 
-    kind = "uifake"
+    resource_class = UiResource
     default_slots = 1
 
     async def generate(self, spec: dict[str, Any]) -> Resource:
-        return Resource(
+        return UiResource(
             id=str(spec["id"]),
-            kind=self.kind,
             payload=dict(spec),
             tags=frozenset(spec.get("tags") or ()),
         )
@@ -247,9 +252,9 @@ def test_console_flow_response_shapes(client: TestClient):
     assert pools[0]["total"] == 2  # JS reads p.total
 
     stat = client.get("/pools/ui-demo").json()
-    for key in ("kind", "total", "allocatable", "active_leases", "waiting", "avg_health", "counts"):
+    for key in ("kind", "total", "open", "active_leases", "waiting", "avg_health", "counts"):
         assert key in stat, key
-    assert stat["total"] == 2 and stat["allocatable"] == 2 and stat["active_leases"] == 0
+    assert stat["total"] == 2 and stat["open"] == 2 and stat["active_leases"] == 0
     assert stat["counts"]["idle"] == 2
 
     data = client.get("/pools/ui-demo/resources").json()
@@ -525,7 +530,7 @@ def test_console_extended_console_flow(client: TestClient):
     assert audit["entries"] and audit["cursor"] == audit["entries"][-1]["seq"]
     assert isinstance(audit["has_older"], bool)
     actions = {entry["action"] for entry in audit["entries"]}
-    assert {"import_resources", "update_resource", "move_resource"} <= actions
+    assert {"upsert", "update", "move"} <= actions
     latest = client.get(
         "/audit", params={"pool": "ui-ext", "limit": 5, "tail": "true"}
     ).json()

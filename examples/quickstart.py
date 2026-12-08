@@ -11,29 +11,31 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from dataclasses import dataclass
+from typing import Annotated
+
 from purser import (
     AcquireRequest,
     HealthReport,
+    PayloadField,
     Purser,
     Resource,
     ResourceAdapter,
-    UsageOutcome,
 )
+
+
+@dataclass
+class LocalResource(Resource):
+    kind: str = "local"
+    host: Annotated[str | None, PayloadField(default="127.0.0.1")] = None
+    port: Annotated[int | None, PayloadField(coerce=int, default=80)] = None
 
 
 class LocalChecker(ResourceAdapter):
     """不联网的确定性验活器，适合本地演示与测试。"""
 
-    kind = "local"
+    resource_class = LocalResource
     default_slots = 2
-
-    async def generate(self, spec: dict):
-        return Resource(
-            id=spec["id"],
-            kind=self.kind,
-            payload={"host": spec.get("host", "127.0.0.1"), "port": spec.get("port", 80)},
-            tags=frozenset(spec.get("tags") or ()),
-        )
 
     async def validate(self, resource: Resource) -> HealthReport:
         return HealthReport.ok(latency_ms=12.0)
@@ -45,21 +47,21 @@ async def embedded() -> None:
     ps.register_adapter(LocalChecker())
     pool = ps.create_pool("demo", "local")
     # 默认 import_validate="auto"：小批量在导入时同步验活，返回即可分配
-    await pool.import_resources(
+    await pool.upsert(
         [
-            {"id": "n1", "tags": ["US"]},
-            {"id": "n2", "tags": ["EU"]},
+            {"id": "n1", "tags": ["US"], "host": "10.0.0.1", "port": 9001},
+            {"id": "n2", "tags": ["EU"], "host": "10.0.0.2"},
             {"id": "n3", "tags": ["US"]},
         ],
     )
 
     # 首次 acquire/lease 自动启动运行时，无需显式 ps.start()
     async with pool.lease(AcquireRequest(consumer="crawler", tags=["US"])) as lease:
-        print(f"拿到 {lease.rid} -> {lease.payload}")
-        lease.outcome = UsageOutcome.OK
+        resource = lease.resource
+        print(f"拿到 {lease.rid} -> {resource.host}:{resource.port}")
 
     stats = await pool.stats()
-    print(f"IDLE={stats['counts']['idle']} 可分配={stats['allocatable']} 健康={stats['avg_health']}")
+    print(f"IDLE={stats['counts']['idle']} 开放={stats['open']} 健康={stats['avg_health']}")
     await ps.close()
 
 
@@ -74,7 +76,7 @@ async def service() -> None:
 
     ps = Purser(maintenance_enabled=False)
     ps.register_adapter(LocalChecker())
-    ps.create_pool("demo", "local")
+    ps.create_pool("demo", "local", acquire_mode="lease")
     app = create_app(ps, api_key=None, readonly_key=None)
 
     config = uvicorn.Config(app, host="127.0.0.1", port=8011, log_level="error")
@@ -112,9 +114,9 @@ async def redis_backend() -> None:
     )
     ps.register_adapter(LocalChecker())
     pool = ps.create_pool("shared", "local")
-    await pool.import_resources([{"id": f"r{i}"} for i in range(3)])
+    await pool.upsert([{"id": f"r{i}", "host": f"10.0.1.{i}"} for i in range(3)])
     async with pool.lease(AcquireRequest(consumer="x")) as lease:
-        print(f"Redis 池获取 {lease.rid}，槽位 {lease.slots}")
+        print(f"Redis 池获取 {lease.rid} -> {lease.resource.host}:{lease.resource.port}，槽位 {lease.slots}")
     counts = await pool.counts(by_name=True)
     print(f"Redis 池状态分布: {counts}")
     await ps.close()

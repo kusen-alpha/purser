@@ -146,7 +146,13 @@ def _open_pool(
     # Create before start so start() awaits the pool's reconcile: assertions
     # right after it are deterministic.
     pool = ps.create_pool(
-        name, "fakecheck", max_slots=max_slots, lease_ttl=lease_ttl
+        name,
+        "fakecheck",
+        max_slots=max_slots,
+        lease_ttl=lease_ttl,
+        # Also reached from spawned shard workers, where the suite-wide lease
+        # pin does not apply.
+        acquire_mode="lease",
     )
     ps.start()
     return pool

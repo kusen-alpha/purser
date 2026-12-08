@@ -23,7 +23,7 @@ async def test_runtime_ops_auto_start_management_ops_do_not():
     try:
         assert ps.started is False and pool.started is False
         # Management plane stays usable for offline preloading.
-        report = await pool.import_resources(
+        report = await pool.upsert(
             [{"id": "p1", "host": "1.1.1.1", "port": 8080}],
             import_validate="on_import",
         )
@@ -55,7 +55,7 @@ async def test_pool_created_after_start_is_immediately_usable():
     async with Purser(maintenance_enabled=False) as ps:
         ps.register_adapter(FakeChecker())
         pool = ps.create_pool("proxies", "fakecheck")
-        await pool.import_resources(
+        await pool.upsert(
             [{"id": "p1", "host": "1.1.1.1", "port": 8080}],
             import_validate="on_import",
         )
@@ -117,8 +117,8 @@ async def test_concurrent_duplicate_maintenance_safe(make_pool):
         patch=ResourcePatch(meta_patch={"quarantine_until": time.time() - 1.0}),
     )
     results = await asyncio.gather(
-        pool.admin.run_maintenance("quarantine_gc"),
-        pool.admin.run_maintenance("quarantine_gc"),
+        pool.admin.maintain("quarantine_gc"),
+        pool.admin.maintain("quarantine_gc"),
     )
     # Concurrent duplicate sweeps are idempotent: at least one moved it and no
     # double-transition corrupts the resource (a second run re-applies IDLE).

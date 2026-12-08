@@ -141,7 +141,7 @@ def _crash_worker(sqlite_path: str, marker_path: str, ttl: float) -> None:
         ps.register_adapter(FakeChecker())
         pool = ps.create_pool("crash", "fakecheck", max_slots=1, lease_ttl=ttl)
         await ps.start()
-        await pool.import_resources(
+        await pool.upsert(
             [{"id": "r0", "host": "10.0.0.9", "port": 9001}],
             import_validate="on_import",
         )
@@ -165,7 +165,7 @@ async def test_hard_crash_reclaims_slot_after_ttl(tmp_path):
     seed = await _make_purser(storage="sqlite", coordination="memory", sqlite_path=sqlite_path)
     seed.register_adapter(FakeChecker())
     pool_seed = seed.create_pool("crash", "fakecheck", max_slots=1, lease_ttl=ttl)
-    await pool_seed.import_resources(
+    await pool_seed.upsert(
         [{"id": "r0", "host": "10.0.0.9", "port": 9001}],
         import_validate="on_import",
     )
@@ -238,7 +238,7 @@ async def test_cross_instance_visibility_revoke_and_stale_release(
     ps_a = await _make_purser(storage="sqlite", coordination="redis", sqlite_path=sqlite_path)
     ps_a.register_adapter(FakeChecker())
     pool_a = ps_a.create_pool("x", "fakecheck", max_slots=1, lease_ttl=30.0)
-    await pool_a.import_resources(
+    await pool_a.upsert(
         [{"id": "r0", "host": "5.6.7.8", "port": 3306}],
         import_validate="on_import",
     )
@@ -373,7 +373,7 @@ async def test_multiprocess_real_redis_no_oversell(tmp_path):
     seed = await _make_purser(storage="sqlite", coordination="memory", sqlite_path=sqlite_path)
     seed.register_adapter(FakeChecker())
     pool_seed = seed.create_pool("shared", "fakecheck", max_slots=2)
-    await pool_seed.import_resources(
+    await pool_seed.upsert(
         [{"id": "r0", "host": "1.1.1.1", "port": 1}],
         import_validate="on_import",
     )

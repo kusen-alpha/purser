@@ -1,6 +1,6 @@
 # Purser
 
-`Purser` 是进程级入口：持有池注册表、资源适配器注册表、事件总线、审计、指标与用量账本。一个进程通常只创建一个实例；需要同机多进程共享时使用 [LocalScheduler](../local-scheduler.md)。
+`Purser` 是进程级入口：持有池注册表、资源适配器注册表、事件总线、审计、指标与用量账本。一个进程通常只创建一个实例；需要同机多进程共享时使用 [`ProcessPurser`](../../guides/facades.md#processpurser)。
 
 本页签名以嵌入式异步 `Purser` 为准。同步、线程和远程门面的能力差异见[同步 Purser](../../guides/sync-facade.md)。
 
@@ -36,7 +36,7 @@ Purser(
 | `bundle_mode` | `"rollback"` / `"two_phase"` | `"rollback"` | 组合租约编排模式 |
 | `bundle_fairness` | <code>BundleFairness &#124; None</code> | `None` | 非空时开启跨池准入配额 |
 | `reservation_ttl` | `float` | `30.0` | 两阶段拼装期成员书签 TTL（秒） |
-| `bundle_gc_interval` | `float` | `30.0` | `bundle_gc` 崩溃回收扫批周期（秒） |
+| `bundle_gc_interval` | `float` | `30.0` | `gc_bundles` 崩溃回收扫批周期（秒） |
 | `fairness_ttl` | `float` | `300.0` | 公平计数/组合保活标记 TTL（秒）；开启 `bundle_fairness` 后接管标记 TTL |
 
 `storage` / `coordination` 只是**默认值**：建池时按“实例默认值 → `profile` → `config` → 关键字参数”合并，后出现的来源覆盖先出现的来源。传入完整 `PoolConfig` 实例时不能再同时指定 `profile`，但后续 `**overrides` 仍会覆盖实例字段。SQLite 场景下未显式给 `secret_key` 时会从 `sqlite_path` 派生或加载 key 文件；MySQL + `secret_fields` 若只有临时密钥会拒绝启动，避免其他实例无法解密。字段、预设与合并规则见[配置](../configuration.md)。
@@ -124,7 +124,7 @@ def create_pool(
 **示例**
 
 ```python
-pool = ps.create_pool(name="proxies", kind="proxy", lease_ttl=120)
+pool = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120)
 pool = ps.create_pool(name="accounts", kind="account", profile="validated")
 ```
 
@@ -215,7 +215,7 @@ async def delete_pool(
 | 成员 | 签名 | 说明 |
 | --- | --- | --- |
 | `pools` | `@property -> Mapping[str, ResourcePool]` | 本地已注册池的只读映射快照；之后的增删不会反映到已取得的对象上 |
-| `get_pool_names()` | `def get_pool_names() -> list[str]` | 返回已注册池名列表 |
+| `pool_names()` | `def pool_names() -> list[str]` | 返回已注册池名列表 |
 
 ## 注册资源适配器
 
@@ -332,11 +332,7 @@ async def release_bundle(
 
 **返回**：`None`。成员按获取的逆序归还。
 
-### `bundle_gc()` {#bundle-gc}
-
-**签名**：`async def bundle_gc() -> dict[str, int]`
-
-**用途**：刷新仍存活组合的标记，回收崩溃中的两阶段预留并清理公平计数。返回各回收任务的计数字典。
+`gc_bundles()` 由 `bundle_gc_interval` 周期执行，手动调用仅用于崩溃恢复；返回各回收任务的计数。
 
 ## 用量报表
 
@@ -368,7 +364,7 @@ async def report_usage(
 | `pool` | <code>str &#124; None</code> | `None` | 限定单个池；缺省汇总全部池 |
 | `limit` | `int` | `20` | 分组返回上限，必须 `>= 1` |
 
-**返回与异常**：返回 `UsageReport`，运行时是普通 `dict`，可直接 JSON 序列化。非法窗口、分组或 `limit` 抛 `ConfigError`；未知池抛 `PoolNotFound`。
+**返回与异常**：返回 `UsageReport`，运行时是普通 `dict`，可直接 JSON 序列化。非法窗口、分组或 `limit` 抛 `BadConfig`；未知池抛 `PoolNotFound`。
 
 | 字段 | 内容 |
 | --- | --- |
@@ -408,14 +404,14 @@ async def backup(self, *, operator: str = "system") -> dict[str, Any]: ...
 
 **注意**：备份文档包含明文 payload（含密文字段），只应交给可信调用方。租约快照仅用于审计/展示，恢复时不会迁移租约。
 
-### `restore_backup()` {#purser-restore-backup}
+### `restore()` {#purser-restore}
 
 **用途**：按备份文档重建池与资源，租约不恢复。
 
 **签名**
 
 ```python
-async def restore_backup(
+async def restore(
     self,
     document: dict[str, Any],
     *,
@@ -432,7 +428,7 @@ async def restore_backup(
 | `conflict` | `"skip"` / `"overwrite"` | `"skip"` | 已存在资源时跳过或覆盖 |
 | `operator` | `str` | `"system"` | 审计操作者 |
 
-**返回与异常**：返回 `{"ok", "format", "conflict", "created_pools", "reused_pools", "imported", "updated", "skipped", "normalized", "leases_ignored", "errors"}`。文档格式、版本或冲突策略非法时抛 `ConfigError`；单池或单资源失败会收集到 `errors`，不会让整个返回值变为失败。
+**返回与异常**：返回 `{"ok", "format", "conflict", "created_pools", "reused_pools", "imported", "updated", "skipped", "normalized", "leases_ignored", "errors"}`。文档格式、版本或冲突策略非法时抛 `BadConfig`；单池或单资源失败会收集到 `errors`，不会让整个返回值变为失败。
 
 **注意**：即使存在条目错误，`ok` 仍固定为 `True`；调用方必须检查 `errors` 判断实际恢复是否完整。占用态资源（`new` / `validating` / `active` / `full` / `draining` / `lost`）回到 `IDLE`；`banned` / `quarantined` / `suspended` / `quota_exhausted` / `archived` 保留。池的 `storage` / `coordination` 始终取当前服务配置，不取备份文档。
 
@@ -440,7 +436,7 @@ async def restore_backup(
 
 ```python
 document = await ps.backup(operator="backup-job")
-result = await ps.restore_backup(
+result = await ps.restore(
     document, conflict="skip", operator="restore-job"
 )
 if result["errors"]:
@@ -452,20 +448,16 @@ if result["errors"]:
 | 属性 | 类型 | 用途 |
 | --- | --- | --- |
 | `started` | `bool` | `start()` 后尚未 `close()` 时为 `True` |
-| `bus` | `EventBus` | `subscribe(async_listener) -> unsubscribe`；`history(after_seq=0, limit=500)` 回放；`publish()` 同步入队 |
-| `audit` | `AuditLog` | `entries(limit=None, after_seq=0)`、`verify()`、`len(audit)` |
-| `metrics` | `Metrics` | `inc(name, delta=1)`、`observe(name, value)`、`snapshot()`、`render_prometheus()` |
-| `usage` | `UsageLedger` | 用量账本，`report_usage()` 的历史来源 |
-| `idempotency` | `IdempotencyStore` | 进程内幂等结果；配置 Redis 时自动换成共享实现 |
-| `probe_guard` | `ProbeGuard` | 探针自检：单探针失败计数、冷却与集体下线暂停 |
+| `bus` | `EventBus` | 事件订阅与回放，见[事件目录](../events.md) |
+| `audit` | `AuditLog` | 审计查询与校验，见[审计目录](../audit.md) |
+| `metrics` | `Metrics` | 计数器、快照与 Prometheus 输出，见[指标目录](../metrics.md) |
 | `adapters` | `ResourceAdapterRegistry` | `register()` / `unregister(kind)` / `get(kind)` / `names()` |
 | `storage_kind` / `coordination_kind` | `str` | 构造时给出的默认平面 |
 
-事件对象的字段与事件类型见 [Events](../rest-api/events.md)；Python 侧订阅到的是 `Event` 对象，可调用 `to_dict()` 转成与 REST 一致的 JSON。
+`usage`、`idempotency`、`probe_guard` 是内部组件，不构成公开调用面。
 
-## 同步与多进程
+事件对象的字段与事件类型见[事件目录](../events.md)；Python 侧订阅到的是 `Event` 对象，可调用 `to_dict()` 转成与 REST 一致的 JSON。
 
-- 同步代码使用 [同步 Purser](../../guides/sync-facade.md) 的 `SyncPurser`：它在专属线程里运行同一个内核，方法阻塞并在超时时抛 `TimeoutError`。
-- 同机多进程共享一套池使用 [LocalScheduler](../local-scheduler.md)：调度进程独占 `Purser`，worker 通过 `multiprocessing.connection` 调用。
-- 两者都不可跨进程传递内核实例；跨进程共享存储与协调后端时，各进程仍应各自对账。
-- 门面签名并非完全一致，例如 `SyncPool.release()` 支持 `latency_ms`，`ThreadPool.release()` 与 `RemotePool.release()` 不支持。
+## 其他门面
+
+同步、线程、进程与远程门面的选型与能力差异见[门面族与运行时选择](../../guides/facades.md)与[协议与门面契约](../protocols.md)。

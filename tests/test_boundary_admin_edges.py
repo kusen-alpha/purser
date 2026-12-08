@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import fakeredis
 import pytest
 from conftest import FakeChecker, seed
@@ -10,13 +12,18 @@ from purser import Purser
 from purser.backends.base import ResourcePatch
 from purser.core.resource import AcquireRequest, CheckVerdict, Resource, UsageOutcome
 from purser.core.state import ResourceState
-from purser.errors import BadState, ConfigError, NoSuitableResource, PoolExhausted
+from purser.errors import BadConfig, BadState, NoSuitableResource, PoolExhausted
+
+
+@dataclass(slots=True)
+class BanTargetResource(Resource):
+    kind: str = "bantarget"
 
 
 class _BanOnTargetChecker(FakeChecker):
     """Request-level checker that BANs any request carrying a target (5.8)."""
 
-    kind = "bantarget"
+    resource_class = BanTargetResource
 
     async def on_request_check(
         self, resource: Resource, req: AcquireRequest
@@ -28,26 +35,26 @@ async def test_move_collision_rejected(make_pool, purser):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
     target = purser.ensure_pool("target", "fakecheck")
-    await target.import_resources([{"id": rid, "host": "9.9.9.9", "port": 9}])
+    await target.upsert([{"id": rid, "host": "9.9.9.9", "port": 9}])
     with pytest.raises(BadState):
-        await pool.admin.move_resource(rid, target, operator="ops", reason="x")
+        await pool.admin.move(rid, target, operator="ops", reason="x")
     assert await pool.get(rid) is not None
     res = await target.get(rid)
     assert res is not None and res.payload["host"] == "9.9.9.9"  # target untouched
 
 
-async def test_admin_set_state_busy_rejected(make_pool):
+async def test_set_state_busy_rejected(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     with pytest.raises(BadState):
-        await pool.admin.admin_set_state(rid, target=ResourceState.IDLE, operator="ops", reason="x")
+        await pool.admin.set_state(rid, target=ResourceState.IDLE, operator="ops", reason="x")
     with pytest.raises(BadState):
-        await pool.admin.admin_set_state(
+        await pool.admin.set_state(
             rid, target=ResourceState.SUSPENDED, operator="ops", reason="x"
         )
     await pool.release(lease)
-    await pool.admin.admin_set_state(
+    await pool.admin.set_state(
         rid, target=ResourceState.SUSPENDED, operator="ops", reason="ok"
     )
     res = await pool.get(rid)
@@ -69,7 +76,7 @@ async def test_ban_revokes_active_leases(make_pool):
 async def test_request_level_ban_records_site_failure(purser):
     purser.register_adapter(_BanOnTargetChecker())
     pool = purser.ensure_pool("bantargetpool", "bantarget")
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "host": "10.0.0.1", "port": 8081}], import_validate="on_import"
     )
     with pytest.raises(NoSuitableResource):
@@ -83,12 +90,12 @@ async def test_request_level_ban_records_site_failure(purser):
 async def test_reconfigure_immutable_planes_rejected(make_pool):
     pool = make_pool()
     await seed(pool, n=1)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         pool.reconfigure(storage="sqlite")
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         pool.reconfigure(coordination="redis")
-    pool.reconfigure(allocator="round_robin")  # runtime knobs still fine
-    assert pool._allocator.name == "round_robin"
+    pool.reconfigure(allocator="rotate")  # runtime knobs still fine
+    assert pool._allocator.name == "rotate"
 
 
 async def test_query_empty_states_equals_all(make_pool):
@@ -140,7 +147,7 @@ async def test_restart_new_state_preserved(tmp_path, storage_kind, coordination_
 
     ps1 = build()
     pool = ps1.create_pool("px", "fakecheck")
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}], import_validate="none"
     )
     rid = "r1"
@@ -153,7 +160,7 @@ async def test_restart_new_state_preserved(tmp_path, storage_kind, coordination_
         pool2 = ps2.create_pool("px", "fakecheck")
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.NEW
-        await pool2.admin.validate_now(rid)
+        await pool2.admin.validate(rid)
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.IDLE
     finally:
@@ -243,7 +250,7 @@ async def test_restart_cooldown_preserved(tmp_path, storage_kind, coordination_k
 
 async def test_import_dedup_key_non_id(make_pool):
     pool = make_pool()
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [
             {"id": "a", "host": "h1", "port": 1},
             {"id": "b", "host": "h1", "port": 2},

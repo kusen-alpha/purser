@@ -31,8 +31,8 @@ from purser.core.resource import (
 from purser.core.state import ResourceState
 from purser.errors import (
     BackendUnavailable,
+    BadConfig,
     BadState,
-    ConfigError,
     LeaseConflict,
     LeaseLimitReached,
     LeaseLost,
@@ -82,14 +82,27 @@ async def test_renew_keeps_peak_usage_and_extends_deadline(make_pool):
     await pool.release(lease)
 
 
+async def test_stateless_borrow_renews_and_releases_via_token(make_pool):
+    pool = make_pool(acquire_mode="stateless")
+    await seed(pool, n=1)
+    lease = await pool.acquire(AcquireRequest(consumer="c"))
+
+    assert await pool.lease_by_token(lease.token) is lease
+    before = lease.expires_at
+    assert await pool.renew(lease, used=2) >= before
+    assert lease.used == 2
+    assert await pool.release(lease) is True
+    assert await pool.lease_by_token(lease.token) is None
+
+
 async def test_renew_and_release_reject_negative_used(make_pool):
     pool = make_pool()
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.renew(lease, used=-1)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.release(lease, used=-1)
     await pool.release(lease)
 
@@ -336,7 +349,7 @@ async def test_release_consuming_usage_quota_applies_cooldown(make_pool):
 async def test_release_consuming_period_quota_flips_state(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
-    await pool.admin.update_resource(rid, quota_limit=1, reason="test")
+    await pool.admin.update(rid, quota_limit=1, reason="test")
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
     assert await pool.release(lease, used=1) is True
@@ -377,9 +390,9 @@ async def test_release_consumer_returns_every_lease(make_pool):
     assert {lease.token for lease in released} == {first.token, second.token}
     used = sum([await _slots(pool, rid) for rid in rids])
     assert used == 1
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.release_consumer("")
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.release_consumer("alice", outcome="not-a-real-outcome")
     await pool.release(other)
 
@@ -447,7 +460,7 @@ async def test_stateless_commit_rejects_unfit_resources(make_pool):
     assert await pool._lease._commit(
         AcquireRequest(rid=rid, required_tag="gold"), rid
     ) is None
-    await pool.admin.admin_set_state(rid, target=ResourceState.SUSPENDED, reason="test")
+    await pool.admin.set_state(rid, target=ResourceState.SUSPENDED, reason="test")
     assert await pool._lease._commit(plain, rid) is None
 
 
@@ -744,7 +757,7 @@ async def test_directed_acquire_reports_missing_and_unvalidated(make_pool):
     with pytest.raises(ResourceNotFound):
         await pool.acquire(AcquireRequest(rid="missing"))
 
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "new-1", "host": "127.0.0.1"}], import_validate="none"
     )
     with pytest.raises(PoolExhausted) as exc:
@@ -754,7 +767,7 @@ async def test_directed_acquire_reports_missing_and_unvalidated(make_pool):
 
 async def test_directed_acquire_reports_validating_resource(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "v-1", "host": "127.0.0.1"}], import_validate="none"
     )
     resource = await pool.storage.get(pool.name, "v-1")
@@ -774,7 +787,7 @@ async def test_directed_acquire_reports_validating_resource(make_pool):
 async def test_directed_acquire_reports_suspended_state(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
-    await pool.admin.admin_set_state(rid, target=ResourceState.SUSPENDED, reason="test")
+    await pool.admin.set_state(rid, target=ResourceState.SUSPENDED, reason="test")
 
     with pytest.raises(BadState):
         await pool.acquire(AcquireRequest(rid=rid))
@@ -958,7 +971,7 @@ async def test_commit_rejects_mutex_group_conflict(make_pool):
     pool = make_pool()
     rids = await seed(pool, n=2)
     for rid in rids:
-        await pool.admin.update_resource(rid, mutex_group="g", reason="test")
+        await pool.admin.update(rid, mutex_group="g", reason="test")
     held = await pool.acquire(AcquireRequest(consumer="c"))
     other = next(rid for rid in rids if rid != held.rid)
 
@@ -1128,7 +1141,7 @@ async def test_skip_reasons_cover_every_blocker(make_pool):
     ) == "contention"
 
     for rid in rids:
-        await pool.admin.update_resource(rid, mutex_group="g", reason="test")
+        await pool.admin.update(rid, mutex_group="g", reason="test")
     held = await pool.acquire(AcquireRequest(consumer="c"))
     other = next(rid for rid in rids if rid != held.rid)
     stored = await pool.storage.get(pool.name, other)
@@ -1149,7 +1162,7 @@ async def test_skip_reasons_cover_every_blocker(make_pool):
 async def test_exhausted_message_reports_unvalidated(make_pool):
     pool = make_pool()
     await seed(pool, n=1)
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "new-1", "host": "127.0.0.1"}], import_validate="none"
     )
     holder = await pool.acquire(AcquireRequest())
@@ -1179,7 +1192,7 @@ async def test_exhausted_message_lists_filters_and_truncation(make_pool, monkeyp
 
 async def test_acquire_explains_running_validate_job(make_pool, monkeypatch):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "new-1", "host": "127.0.0.1"}], import_validate="none"
     )
     monkeypatch.setattr(
@@ -1195,7 +1208,7 @@ async def test_acquire_explains_running_validate_job(make_pool, monkeypatch):
 
 async def test_acquire_reports_validating_counts(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "v-1", "host": "127.0.0.1"}], import_validate="none"
     )
     resource = await pool.storage.get(pool.name, "v-1")

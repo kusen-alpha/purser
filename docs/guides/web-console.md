@@ -1,6 +1,6 @@
 # Web 控制台
 
-`purser serve` 自带 Web 控制台，覆盖建池、加资源、获取/归还租约、验活、审计、报表与备份。控制台与 CLI、REST 共用同一套 API，不是另一条写入路径；自动化任务仍建议直接调用 REST。
+`purser serve` 自带 Web 控制台，覆盖建池、加资源、获取/归还租约、验活、审计、报表与备份。控制台与 REST 共用同一套 API，不是另一条写入路径；自动化任务仍建议直接调用 REST。
 
 <div class="screenshot">
   <img src="../../assets/screenshots/console-overview.png" alt="Web 控制台总览：资源池、KPI、资源表与租约面板">
@@ -28,7 +28,7 @@ purser serve --host 0.0.0.0 --port 8000
 | --- | --- |
 | 左栏 | 资源池列表、新建资源池、访问密钥、服务信息 |
 | 顶栏 | 池设置、排空、审计、报表、备份、刷新、添加资源 |
-| KPI | 总量、可分配、活跃租约、等待中、平均健康、异常资源 |
+| KPI | 总量、开放、活跃租约、等待中、平均健康、异常资源 |
 | 状态分布 | 按 12 个状态统计的色条，鼠标悬停查看状态与数量 |
 | 资源表 | 状态/标签/关键词筛选、健康分与最近使用排序、分页与行内操作 |
 | 右栏 | 获取租约、活跃租约、导入批次、SSE 事件流、指标快照 |
@@ -60,11 +60,11 @@ purser serve --host 0.0.0.0 --port 8000
 
 资源表单由服务端适配器 `schema` 生成：`required` 字段标红星，`secret` 字段默认掩码并可点“显示”；自定义适配器注册了什么字段，这里就出现什么字段。
 
-“调度属性”可覆盖单条资源的 `max_slots`、`usage_quota`、`quota_limit`、`expires_at`、`next_available_at`、`mutex_group`、可用时段、`priority` 与 `preference`；`priority` 供 `static_priority` 分配器使用，`preference` 是偏好加分。编辑资源时同样可修改这两项并显式清除。“自定义字段 JSON”合并进资源载荷，已由表单填写的键以表单为准。
+“调度属性”可覆盖单条资源的 `max_slots`、`usage_quota`、`quota_limit`、`expires_at`、`next_available_at`、`mutex_group`、可用时段、`priority` 与 `preference`；`priority` 字段供分层调度使用（仅 `priority` 分配器读取），`preference` 是偏好加分。编辑资源时同样可修改这两项并显式清除。“自定义字段 JSON”合并进资源载荷，已由表单填写的键以表单为准。
 
 默认勾选 **添加后立即验活**。对 `proxy` 类型会发起真实网络探测；导入大量资源并开启验活前，先确认出口网络可用，否则会成批进入隔离。
 
-控制台只做单条添加；批量导入用 `purser import` 或 `POST /pools/{pool}/resources`，导入与验活规则见[导入与验活](import-and-validate.md)。
+控制台只做单条添加；批量导入用 `POST /pools/{pool}/resources`，导入与验活规则见[导入与验活](import-and-validate.md)。
 
 ## 获取与归还租约
 
@@ -97,7 +97,7 @@ purser serve --host 0.0.0.0 --port 8000
 | 场景 | 建议入口 |
 | --- | --- |
 | 临时加一条资源、看状态、手动归还 | Web 控制台 |
-| 批量导入、定时任务、自动化脚本 | CLI 或 REST |
+| 批量导入、定时任务、自动化脚本 | REST |
 | 多实例部署与存储/协调配置 | 启动参数或环境变量，见[多实例部署](multi-instance.md) |
 | 强制操作与审计追溯 | 控制台或 `/audit`，见[运维操作](operations.md) |
 

@@ -104,7 +104,7 @@ def test_validate_fail_escalation():
     assert _validate_fail_target(ResourceState.VALIDATING, ctx) is ResourceState.BANNED
 
 
-def test_admin_set_state_guards():
+def test_set_state_guards():
     for target in ADMIN_ALLOWED:
         result = StateMachine.trigger(
             ResourceState.IDLE, Event.ADMIN_SET_STATE, ctx=StateContext(target_state=target)

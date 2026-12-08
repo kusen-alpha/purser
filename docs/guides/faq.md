@@ -26,15 +26,15 @@
 
 `Purser` 本身就是异步门面；再包一层只会增加命名负担。`SyncPurser` 是唯一需要额外门面的场景。见[门面族](facades.md)。
 
-**`pip install purser` 为什么没有 REST / CLI？**
+**`pip install pypurser` 为什么没有 REST / Web 控制台？**
 
-服务端依赖是可选的：`pip install "purser[server,cli]"`。嵌入式内核只需要基础安装。
+除 `cryptography` 与 Windows 下的 `tzdata` 外，`pypurser` 不声明其他运行时依赖：服务端按需 `pip install fastapi uvicorn`；未安装且未使用不受影响。嵌入式内核只需要基础安装。
 
 ## 资源与状态
 
 **导入成功为什么获取不到？**
 
-最常见是 `import_validate="none"`，资源停在 `NEW`。改用默认 `auto`，或调用 `pool.admin.validate_now()`。批量导入则用 `batch_id` 查看后台任务进度。见[排障](troubleshooting.md)。
+最常见是 `import_validate="none"`，资源停在 `NEW`。改用默认 `auto`，或调用 `pool.admin.validate()`。批量导入则用 `batch_id` 查看后台任务进度。见[排障](troubleshooting.md)。
 
 **`tags` 和 `required_tag` 有什么区别？**
 
@@ -42,11 +42,11 @@
 
 **一个资源能被多条租约同时占用吗？**
 
-可以，取决于 `max_slots`。`max_slots=1` 是独占（`FULL`），大于 1 时是共享（`ACTIVE`）。同一消费者重复获取同一资源默认返回已有租约，除非 `allow_duplicate=True`。
+可以，取决于 `acquire_mode` 与 `max_slots`。`lease` 模式下：`max_slots=1` 是独占（`FULL`），大于 1 时是共享（`ACTIVE`）；同一消费者重复获取同一资源默认返回已有租约，除非 `allow_duplicate=True`。`stateless` 模式不占槽位，上述约束不适用。
 
 **`stateless` 模式是什么？**
 
-`acquire_mode="stateless"` 只取样、不占槽位，也不需要归还；`release()` 仅用于反馈用量与健康。适合只读的随机取样场景，不适合需要互斥的资源。
+`acquire_mode="stateless"` 是默认模式：只取样、不占槽位，也不需要归还；`release()` 仅用于反馈用量与健康。适合只读的随机取样场景，不适合需要互斥的资源；需要容量控制时改用 `acquire_mode="lease"`。
 
 **资源被封禁后会丢数据吗？**
 
@@ -54,7 +54,7 @@
 
 **可以手动把资源改成任意状态吗？**
 
-只有 `admin_set_state` 允许的目标状态，且必须符合状态机；非法迁移抛 `InvalidTransition` / `BadState`。常规操作优先用 `ban` / `suspend` / `drain` 等具名方法。
+只有 `set_state` 允许的目标状态，且必须符合状态机；非法迁移抛 `InvalidTransition` / `BadState`。常规操作优先用 `ban` / `suspend` / `drain` 等具名方法。
 
 ## 租约
 

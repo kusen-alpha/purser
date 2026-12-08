@@ -90,6 +90,6 @@ scrape_configs:
 
 - 在业务侧包一层计时并写 `ps.metrics.observe(name="custom.acquire_ms", value=value)`；
 - 或从[事件](events.md)的 `ts` / `trace_id` 计算端到端耗时；
-- 或使用 `PoolStats`（`waiting` / `active_leases` / `allocatable`）做瞬时容量监控。
+- 或使用 `PoolStats`（`waiting` / `active_leases` / `open`）做瞬时容量监控。
 
 容量规划见[性能与容量](../guides/performance.md)。

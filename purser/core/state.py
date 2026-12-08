@@ -119,7 +119,7 @@ def _resume_target(_: ResourceState, ctx: StateContext) -> ResourceState:
 def _admin_target(_: ResourceState, ctx: StateContext) -> ResourceState:
     target = ctx.target_state
     if target is None or target not in ADMIN_ALLOWED:
-        raise InvalidTransition(f"admin_set_state disallows target {target!r}")
+        raise InvalidTransition(f"set_state disallows target {target!r}")
     return target
 
 

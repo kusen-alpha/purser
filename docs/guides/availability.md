@@ -22,7 +22,7 @@
 | 12 | 同 consumer 未持有该资源（除非 `allow_duplicate=True`） | 已持有，跳过 |
 | 13 | 消费者租约数未达 `max_leases_per_consumer` | 已达上限，跳过（失败消息中出现 `consumer_limit`） |
 
-`acquire_mode="stateless"` 时第 2、11、12、13 步跳过——取样不占槽位、不登记消费者持有，其余状态/标签/时段/冷却/失败/配额检查保持不变。
+默认 `acquire_mode="stateless"`：第 2、11、12、13 步跳过——取样不占槽位、不登记消费者持有，其余状态/标签/时段/冷却/失败/配额检查保持不变。需要容量控制、互斥或消费者上限时，显式设置 `acquire_mode="lease"`。
 
 通过硬过滤后，才进入分配器打分、Top-K 加权随机、请求级校验（`on_request_check`，默认按 `target` 缓存 2 秒）和原子占用。若开启 `preemptible`，原子占用失败还会尝试按优先级抢占一个低优先级持有者后重试一次。
 
@@ -77,7 +77,7 @@
 | 现象 | 含义 | 排查 |
 | --- | --- | --- |
 | `PoolEmpty` | 池里没有任何资源 | 先导入 |
-| `PoolExhausted`（立即） | 资源停在 `NEW` 且没有验活任务（显式 `none`），或 `slots` 超过池容量 | `validate_now` / 重新以 `batch` 导入；检查 `max_slots` |
+| `PoolExhausted`（立即） | 资源停在 `NEW` 且没有验活任务（显式 `none`），或 `slots` 超过池容量 | `validate` / 重新以 `batch` 导入；检查 `max_slots` |
 | `PoolExhausted`（等待后） | 有候选但一直无槽位/冷却未到/过滤条件不匹配 | 错误消息会列出跳过原因（`tags`、`cooldown`、`usage_quota` 等）；再看状态计数与租约 |
 | `ResourceBusy` | 定向获取的资源在 timeout 内不可用 | 换资源或增大 timeout |
 | `NoSuitableResource` | 有候选，但全被请求级校验拒绝 | 检查 `target`、站点失败与探针配置 |

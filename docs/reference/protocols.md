@@ -52,7 +52,7 @@ def summarize(lease: LeaseView) -> dict:
 | `release(lease, *, outcome=None, used=None)` | 归还 |
 | `renew(lease, *, used=None)` | 续约，返回新的 `expires_at` |
 | `stats()` | `PoolStats` |
-| `import_resources(records, **kwargs)` | 导入 |
+| `upsert(records, **kwargs)` | 导入 |
 | `generate(specs, **kwargs)` | 生成并同步验活 |
 
 查询、管理操作与事件不在这个最小协议里；具体门面提供更多方法。`SyncPoolProtocol` 是它的阻塞孪生：方法同名，去掉 `async` / `await`，`lease()` 返回同步上下文管理器。
@@ -70,23 +70,23 @@ def summarize(lease: LeaseView) -> dict:
 | `create_pool(...)` | 严格新建 |
 | `ensure_pool(...)` | 幂等取或建 |
 | `get_pool(name, *, default=...)` | 只读取 |
-| `get_pool_names()` | 池名列表 |
+| `pool_names()` | 池名列表 |
 | `delete_pool(name, *, force=False, operator="system")` | 删除 |
 | `start()` / `close()` | 生命周期 |
 
-`Purser`、`ThreadPurser`、`ProcessPurser` 共享这组方法。`ProcessPurser` 的 `delete_pool` 通过 IPC 在调度进程执行。
+`Purser`、`ThreadPurser`、`ProcessPurser` 共享这组方法。`ProcessPurser` 的 `delete_pool` 通过 IPC 在调度进程执行；阻塞版 `SyncPurser` / `SyncProcessPurser` 的管理面同名同步。
 
 ## 能力差异
 
-| 能力 | `Purser` | `SyncPurser` | `ThreadPurser` | `ProcessPurser` | `RemotePool` |
+| 能力 | `Purser` | `SyncPurser` | `ThreadPurser` | `ProcessPurser` | `RemotePool` / `SyncRemotePool` |
 | --- | --- | --- | --- | --- | --- |
-| 数据面 | 异步 | 阻塞 | 异步 | 异步 | 异步 |
+| 数据面 | 异步 | 阻塞 | 异步 | 异步 | 异步 / 阻塞 |
 | 完整 `pool.admin`（18 项） | 是 | 是 | 否（仅 `ban`/`unban`） | 否（仅 `ban`/`unban`） | 否（仅 `ban`/`unban`） |
 | 事件订阅 | 本进程 | 本进程 | 本进程 | 调度进程 | 否 |
 | 直接持有内核 | 是 | 是 | 是（专属线程） | 否 | 否 |
 | 可 pickle | 否 | 否 | 否 | attach 模式可 | 否 |
 
-跨进程的其余管理操作可以经 `client.pool_call` 路由；见 [LocalScheduler](local-scheduler.md)。完整门面选型见[门面族与运行时选择](../guides/facades.md)。
+跨进程的其余管理操作可以经 `client.pool_call` 路由；见 [LocalScheduler](local-scheduler.md)。`SyncProcessPurser` 是 `ProcessPurser` 的阻塞版：管理/生命周期同步，`ensure_pool` 返回实现 `SyncPoolProtocol` 的 `SyncRemotePool`。`RemotePool` / `SyncRemotePool` 是池对象的异步/阻塞形态，可直接用 `connect()` / `connect_sync()` 取得。完整门面选型见[门面族与运行时选择](../guides/facades.md)。
 
 ## 运行时检查
 
@@ -99,4 +99,4 @@ if isinstance(pool, PoolProtocol):
     ...
 ```
 
-但 `runtime_checkable` 只检查方法/属性是否存在，不检查签名。真正的契约由 `tests/test_facade_contract.py` 守卫。
+但 `runtime_checkable` 只检查方法/属性是否存在，不检查签名；参数签名仍需按参考页给出的定义保持一致。

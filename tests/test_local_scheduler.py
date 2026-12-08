@@ -20,7 +20,7 @@ import pytest
 from conftest import FakeChecker
 
 from purser import (
-    ConfigError,
+    BadConfig,
     LeaseLimitReached,
     LeaseLost,
     PoolExhausted,
@@ -49,12 +49,14 @@ def _scheduler(**kwargs) -> LocalScheduler:
 
 def _seed(sched: LocalScheduler, name: str = "p", count: int = 1) -> list[str]:
     prefix = uuid.uuid4().hex[:6]
-    sched.create_pool(name, "fakecheck", config={"max_slots": 1})
+    sched.create_pool(
+        name, "fakecheck", config={"max_slots": 1, "acquire_mode": "lease"}
+    )
     records = [
         {"id": f"{prefix}-{index}", "host": "127.0.0.1", "port": 9000 + index}
         for index in range(count)
     ]
-    report = sched.import_resources(name, records, import_validate="on_import")
+    report = sched.upsert(name, records, import_validate="on_import")
     assert report["imported"] == count
     return [record["id"] for record in records]
 
@@ -181,13 +183,13 @@ def test_renew_rejects_invalid_used_report():
     with _scheduler() as sched:
         _seed(sched)
         lease = sched.acquire("p", consumer="c")
-        with pytest.raises(ConfigError):
+        with pytest.raises(BadConfig):
             sched.client.renew("p", lease.token, used=-1)
         assert lease.release() is True
 
 
 def test_pool_call_exposes_pool_reads_and_admin_methods():
-    from purser.errors import ConfigError
+    from purser.errors import BadConfig
 
     with _scheduler() as sched:
         [rid] = _seed(sched)
@@ -207,7 +209,7 @@ def test_pool_call_exposes_pool_reads_and_admin_methods():
         assert sched.client.pool_call("p", "ban", rid, reason="manual") is None
         assert sched.client.pool_call("p", "counts", by_name=True)["banned"] == 1
 
-        with pytest.raises(ConfigError):
+        with pytest.raises(BadConfig):
             sched.client.pool_call("p", "acquire")
 
 

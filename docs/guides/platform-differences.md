@@ -21,16 +21,20 @@ Purser 的 Python API 跨平台一致，但**进程、IPC、文件锁与信号**
 
 ```python
 # main.py
+import asyncio
 from multiprocessing import freeze_support
-from purser import LocalScheduler
 
-def main() -> None:
-    with LocalScheduler(storage="sqlite", sqlite_path="purser.db") as sched:
+from purser import ProcessPurser
+
+
+async def main() -> None:
+    async with ProcessPurser(storage="sqlite", sqlite_path="purser.db") as ps:
         ...
+
 
 if __name__ == "__main__":
     freeze_support()      # Windows / spawn 必需
-    main()
+    asyncio.run(main())
 ```
 
 - 顶层不能创建 `Purser`、连接或线程；否则 spawn 时会重复执行。
@@ -44,7 +48,7 @@ if __name__ == "__main__":
 - 地址通过 `PURSER_LOCAL_SCHEDULER` 传递，内容是带 `authkey` 的 JSON。不要把它注入到不可信子进程。
 - 单条 IPC 消息上限为 32 MiB。资源 payload 很大时，不要整批塞进一次调用；分批导入或把大对象放在外部存储，只把引用放进 payload。
 - Unix socket 文件会在关闭时清理；Windows 命名管道随进程消失。
-- 容器内使用 `LocalScheduler` 时，worker 与调度进程必须共享同一 IPC 命名空间（同一容器或共享 socket 卷）。跨主机请改用 `purser serve` + Redis。
+- 容器内使用同机 IPC（`ProcessPurser` / `LocalScheduler`）时，worker 与调度进程必须共享同一 IPC 命名空间（同一容器或共享 socket 卷）。跨主机请改用 `purser serve` + Redis。
 
 ## 文件锁与 SQLite
 
@@ -58,7 +62,7 @@ if __name__ == "__main__":
 
 - Linux 容器/服务：SIGTERM 触发 uvicorn 的 lifespan 关闭，`Purser.close()` 执行；设置 `drain_timeout` 可等待在途租约。
 - Windows：没有 POSIX 的 SIGTERM 语义。交互式运行时用 Ctrl+C；作为服务运行时由服务管理器发送控制台事件或直接终止进程。直接终止不会等待 `drain_timeout`，在途租约要等 TTL 到期后由 reaper 回收。
-- `LocalScheduler` 的调度进程是 daemon 子进程，父进程退出时随之结束；需要独立生命周期时使用 `ProcessPurser` 的 attach 模式或 `purser serve`。
+- 调度进程是拥有者启动的 daemon 子进程，拥有者退出时随之结束（owned 的 `ProcessPurser` 与 `LocalScheduler` 行为一致）；需要独立生命周期时改用 `purser serve`。
 - 不要依赖 `atexit` 做关键清理；崩溃与 `kill -9` 都不会执行。
 
 ## 路径、权限与部署
@@ -74,7 +78,7 @@ if __name__ == "__main__":
 以下行为在两个平台上一致，不需要额外分支：
 
 - 状态机、租约语义、分配器与公平队列；
-- REST API、Web 控制台、CLI；
+- REST API 与 Web 控制台；
 - 审计哈希链与字段加密；
 - MySQL / Redis 后端协议；
 - 配置字段与错误码。

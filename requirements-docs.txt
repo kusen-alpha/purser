@@ -1,0 +1,4 @@
+# Documentation site build.
+mkdocs-material>=9.5
+# 1.2.3 起强制依赖 properdocs（mkdocs 的社区 fork），锁在 1.2.2。
+mkdocs-redirects>=1.2.2,<1.2.3

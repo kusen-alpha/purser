@@ -24,7 +24,6 @@ class AccountResource(Resource):
 
 
 class AccountAdapter(ResourceAdapter):
-    kind = "account"
     default_slots = 4
     resource_class = AccountResource
 
@@ -35,7 +34,7 @@ class AccountAdapter(ResourceAdapter):
         payload = {k: v for k, v in spec.items() if v is not None}
         rid = spec.get("id") or f"account://{username}"
         return self.adopt(
-            AccountResource(
+            self.resource_class(
                 id=rid,
                 kind=self.kind,
                 payload=payload,

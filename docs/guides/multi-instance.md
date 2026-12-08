@@ -34,7 +34,7 @@
 
 ## 隔离约束
 
-同一进程内的两个实例不能共享后端或适配器，实例也不能跨进程传递；完整规则与 `PURSER_ALLOW_SHARED_BACKENDS` 的适用范围见[门面族：进程边界](facades.md#process-boundary)。跨进程共享同一资源集合用 `LocalScheduler`。
+同一进程内的两个实例不能共享后端或适配器，实例也不能跨进程传递；完整规则与 `PURSER_ALLOW_SHARED_BACKENDS` 的适用范围见[门面族：进程边界](facades.md#process-boundary)。跨进程共享同一资源集合用 `ProcessPurser` / `SyncProcessPurser`（worker 侧 attach 后 `ensure_pool`）。
 
 ## 锁与重试
 

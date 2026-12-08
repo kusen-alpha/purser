@@ -68,14 +68,14 @@ async def test_started_pool_reaper_auto_returns_expired(storage_kind, coordinati
         await ps.close()
 
 
-async def test_recall_batch_retire(make_pool):
+async def test_recall_retire(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}],
         batch_id="b-retire",
         import_validate="on_import",
     )
-    report = await pool.admin.recall_batch(
+    report = await pool.admin.recall(
         "b-retire", action="retire", operator="ops", reason="recall"
     )
     assert report["processed"] == 1
@@ -83,14 +83,14 @@ async def test_recall_batch_retire(make_pool):
     assert res is not None and res.state is ResourceState.DRAINING
 
 
-async def test_recall_batch_requalify(make_pool):
+async def test_recall_requalify(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}],
         batch_id="b-req",
         import_validate="on_import",
     )
-    report = await pool.admin.recall_batch(
+    report = await pool.admin.recall(
         "b-req", action="requalify", operator="ops", reason="recall"
     )
     assert report["processed"] == 1
@@ -98,14 +98,14 @@ async def test_recall_batch_requalify(make_pool):
     assert res is not None and res.state is ResourceState.IDLE
 
 
-async def test_recall_batch_isolate(make_pool):
+async def test_recall_isolate(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}],
         batch_id="b-iso",
         import_validate="on_import",
     )
-    report = await pool.admin.recall_batch(
+    report = await pool.admin.recall(
         "b-iso", action="isolate", operator="ops", reason="hold"
     )
     assert report["processed"] == 1

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import os
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 import fakeredis
@@ -26,10 +27,15 @@ if os.environ.get("COVERAGE_PROCESS_START"):
     ).rstrip(os.pathsep)
 
 
+@dataclass(slots=True)
+class FakeResource(Resource):
+    kind: str = "fakecheck"
+
+
 class FakeChecker(ResourceAdapter):
     """Deterministic checker: alive unless programmed to fail."""
 
-    kind = "fakecheck"
+    resource_class = FakeResource
     default_slots = 1
 
     def __init__(
@@ -47,9 +53,8 @@ class FakeChecker(ResourceAdapter):
 
     async def generate(self, spec: dict):
         rid = spec.get("id") or f"r-{uuid.uuid4().hex[:8]}"
-        return Resource(
+        return self.resource_class(
             id=rid,
-            kind=self.kind,
             payload={"host": spec.get("host", "127.0.0.1"), "port": int(spec.get("port", 80))},
             tags=frozenset(spec.get("tags") or ()),
             mutex_group=spec.get("mutex_group"),
@@ -105,6 +110,42 @@ async def _real_redis_isolation():
         await client.aclose()
 
 
+@pytest.fixture(autouse=True)
+def _lease_mode_for_suite(monkeypatch, request):
+    """Pin lease mode as the merge base for pools created in this process.
+
+    The library default is stateless sampling; this suite was written against
+    lease semantics (slots, mutex groups, consumer caps, release validation),
+    so tests that do not choose a mode keep exercising lease behavior.
+    Explicit ``acquire_mode`` in config/overrides or a profile such as
+    ``one_shot`` still wins.  Mark a test with ``stateless_default`` to
+    exercise the real library default.
+    """
+
+    if request.node.get_closest_marker("stateless_default"):
+        return
+
+    import purser.config as config_module
+    import purser.facade.purser as facade_module
+
+    real = config_module.resolve_pool_config
+
+    def resolve(kind, *, profile=None, config=None, overrides=None, defaults=None):
+        merged = {"acquire_mode": "lease"}
+        if defaults:
+            merged.update(defaults)
+        return real(
+            kind,
+            profile=profile,
+            config=config,
+            overrides=overrides,
+            defaults=merged,
+        )
+
+    monkeypatch.setattr(config_module, "resolve_pool_config", resolve)
+    monkeypatch.setattr(facade_module, "resolve_pool_config", resolve)
+
+
 @pytest.fixture(params=["memory", "sqlite"])
 def storage_kind(request: pytest.FixtureRequest) -> str:
     return request.param
@@ -143,6 +184,9 @@ def make_pool(purser: Purser):
     created: list = []
 
     def factory(name: str = "pool", **cfg):
+        # Most suite tests exercise lease/slot semantics; the library default
+        # is stateless sampling, so opt into lease unless the test says otherwise.
+        cfg.setdefault("acquire_mode", "lease")
         pool = purser.ensure_pool(name, "fakecheck", **cfg)
         created.append(pool)
         return pool
@@ -174,5 +218,5 @@ async def seed(pool, n: int = 3, *, tags=None, prefix="r") -> list[str]:
         {"id": f"{prefix}-{i}", "host": "127.0.0.1", "port": 8000 + i, "tags": list(tags or ())}
         for i in range(n)
     ]
-    await pool.import_resources(records, import_validate="on_import")
+    await pool.upsert(records, import_validate="on_import")
     return [r["id"] for r in records]

@@ -1,6 +1,6 @@
 # 租约生命周期
 
-租约是资源使用的唯一凭据：`token` 标识一次获取，TTL 与心跳保证异常退出后资源能回到池里。
+`lease` 模式下，租约是资源使用的唯一凭据：`token` 标识一次获取，TTL 与心跳保证异常退出后资源能回到池里。默认的 `stateless` 模式只取样、不登记租约；本页除特别说明外均指 `lease` 模式。
 
 ```mermaid
 flowchart LR
@@ -30,7 +30,7 @@ async with Purser() as ps:      # 可选：提前启动 + 退出时 close()
 ```python
 ps = Purser()
 pool = ps.create_pool(name="proxies", kind="proxy")
-await pool.import_resources(records=records, import_validate="on_import")
+await pool.upsert(records=records, import_validate="on_import")
 await ps.start()                # 可选：提前启动（幂等）
 ...
 await ps.close()
@@ -38,44 +38,78 @@ await ps.close()
 
 `ps.close()` 之后再调用运行时操作会抛 `NotStarted`（已关闭，不支持重启），消息里带修复提示。导入、查询、状态变更等管理面操作无需启动即可用。
 
-## 推荐路径：上下文管理器
+## 获取与归还
 
-```python
-from purser import AcquireRequest, UsageOutcome
+日常使用上下文管理器；需要显式控制归还时机时拆成 `acquire()` / `release()`：
 
-async with pool.lease(req=AcquireRequest(consumer="crawler-a", tags=["http"])) as lease:
+=== "上下文管理器"
+
+    ```python
+    import httpx
+    from purser import AcquireRequest, UsageOutcome
+
+    async with pool.lease(req=AcquireRequest(consumer="crawler-a", tags=["http"])) as lease:
+        proxy = f"{lease.resource.protocol}://{lease.resource.host}:{lease.resource.port}"
+        try:
+            async with httpx.AsyncClient(proxy=proxy, timeout=10) as client:
+                resp = await client.get(url)
+                resp.raise_for_status()
+                lease.used = 1
+        except httpx.TimeoutException:
+            lease.outcome = UsageOutcome.TIMEOUT          # 资源慢或链路不稳定
+        except httpx.ProxyError:
+            lease.outcome = UsageOutcome.NETWORK_ERROR    # 代理链路失败，归因资源
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            if code in (403, 407):
+                lease.outcome = UsageOutcome.BANNED       # 明确被封或认证失败
+            elif code == 429:
+                lease.outcome = UsageOutcome.RATE_LIMITED # 限流，进入冷却
+            # 其余状态码与解析异常保持默认 OK：业务失败不代表资源故障
+    ```
+
+=== "手动获取/归还"
+
+    ```python
+    from purser import AcquireRequest
+
+    lease = await pool.acquire(req=AcquireRequest(consumer="crawler-b"))
     try:
-        await fetch(lease.payload)
-        lease.outcome = UsageOutcome.OK
-    except TimeoutError:
-        lease.outcome = UsageOutcome.TIMEOUT
-```
+        ...
+    finally:
+        await pool.release(lease, used=1)
+    ```
 
-退出时自动按 `lease.outcome` 归还。`lease.resource` 是 acquire 时加载的类型化快照；需要最新状态或租约由其他进程重建时，用 `await pool.require(rid=lease.rid)`。
+上下文管理器在退出时自动按 `lease.outcome` 归还。`lease.resource` 是 acquire 时加载的类型化快照；需要最新状态或租约由其他进程重建时，用 `await pool.require(rid=lease.rid)`。
 
-块内抛异常时仍按 `lease.outcome` 归还，默认是 `UsageOutcome.OK`——消费者异常不自动等同于资源故障。若异常本身说明资源不可用，请在 `except` 中显式设置 `lease.outcome = UsageOutcome.TIMEOUT / NETWORK_ERROR / BANNED`，或改用手动路径自定义 `release(outcome=...)`。
+块内抛异常时仍按 `lease.outcome` 归还，默认是 `UsageOutcome.OK`——消费者异常不自动等同于资源故障。判定原则：
 
-## 手动路径
+- **能归因到资源**：超时、连接/代理失败、封禁、限流等，在对应 `except` 分支设置 `TIMEOUT` / `NETWORK_ERROR` / `BANNED` / `RATE_LIMITED`。
+- **消费者自身的 bug 或业务错误**（解析失败、参数错误、上游返回业务错误码）：保持默认 `OK`，否则会误伤健康资源。
+- **拿不准**：不设置，交给后台验活与健康分兜底；`BANNED` 会直接触发隔离流程，代价最高，只在证据明确时使用。
 
-```python
-lease = await pool.acquire(req=AcquireRequest(consumer="crawler-b"))
-try:
-    ...
-finally:
-    await pool.release(lease, outcome=UsageOutcome.OK, used=1)
-```
+手动路径同理，可传 `release(outcome=...)` 覆盖。完整的抓取器示例见[代理池教程](../tutorials/proxy-pool.md)。
+
+### 手动路径的约定
 
 - 归还必须 token 匹配，否则 `LeaseConflict`。
 - 迟到归还（token 已不在协调端）幂等返回 `True`，不会误扣新持有者的槽位。
 - `used` 是本次实际使用次数，进入用量报表；不传时按租约累计值或 1 计。
+- 手动路径必须用 `try/finally` 保证归还；漏掉归还只能等 `lease_ttl`（默认 60 秒）后被 reaper 回收，期间槽位一直被占用。
 
-## 无占用取样（`acquire_mode="stateless"`）
+## 无占用取样（默认 `stateless`）
 
-只需要“获取一份资源、不归还、不占并发”的脚本可以整池切换模式，调用面保持不变：
+只需要“获取一份资源、不归还、不占并发”的脚本用默认模式即可，调用面保持不变：
 
 ```python
-pool = ps.create_pool(name="proxies", kind="proxy", acquire_mode="stateless", allocator="random")
+pool = ps.create_pool(name="proxies", kind="proxy", allocator="random")  # acquire_mode 默认 stateless
 proxy = await pool.acquire()        # 仍返回 Lease，但不注册租约、不占槽位
+```
+
+需要容量控制、互斥或消费者上限时显式切回租约模式：
+
+```python
+pool = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease")
 ```
 
 - 同一资源可以被无限次取样；`pool.leases()` 为空，`resource.slots` 不变。

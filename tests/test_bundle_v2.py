@@ -10,12 +10,12 @@ import pytest
 from test_bundle import SimpleAdapter
 
 from purser import (
+    BadConfig,
     BundleAcquireFailed,
     BundleFairness,
     BundleQuotaExceeded,
     BundleRequest,
     BundleSlot,
-    ConfigError,
     MatchRule,
     Purser,
     ResourceState,
@@ -35,14 +35,14 @@ async def _harness(*, bundle_mode="rollback", bundle_fairness=None, **kwargs):
     ps.register_adapter(SimpleAdapter())
     accounts = ps.create_pool("accounts", "sim")
     proxies = ps.create_pool("proxies", "sim")
-    await accounts.import_resources(
+    await accounts.upsert(
         [
             {"id": "a1", "region": "us"},
             {"id": "a2", "region": "eu"},
         ],
         import_validate="on_import",
     )
-    await proxies.import_resources(
+    await proxies.upsert(
         [
             {"id": "p1", "host": "1.1.1.1", "tags": ["region:us"]},
             {"id": "p2", "host": "2.2.2.2", "tags": ["region:eu"]},
@@ -122,7 +122,7 @@ async def test_two_phase_gc_revokes_crashed_members():
     assert res is not None
     res.expires_at = 0.0  # simulate the assembling process crashing
     try:
-        report = await ps.bundle_gc()
+        report = await ps.gc_bundles()
         assert report["revoked"] == 2
         assert (await accounts.get(lease_a.rid)).state is ResourceState.IDLE
         assert (await proxies.get(lease_p.rid)).state is ResourceState.IDLE
@@ -131,7 +131,7 @@ async def test_two_phase_gc_revokes_crashed_members():
         await ps.close()
 
 
-async def test_bundle_gc_keeps_live_bundle_marker():
+async def test_gc_bundles_keeps_live_bundle_marker():
     ps, accounts, proxies = await _harness(
         bundle_mode="two_phase", bundle_gc_interval=3600.0
     )
@@ -141,7 +141,7 @@ async def test_bundle_gc_keeps_live_bundle_marker():
         res = await store.get(bundle.bundle_id)
         assert res is not None
         res.expires_at = 0.0  # would expire without a refresh
-        report = await ps.bundle_gc()
+        report = await ps.gc_bundles()
         assert report["revived"] >= 1
         res = await store.get(bundle.bundle_id)
         assert res is not None and res.status == "committed"
@@ -153,7 +153,7 @@ async def test_bundle_gc_keeps_live_bundle_marker():
         await ps.close()
 
 
-async def test_bundle_gc_keeps_alive_committed_cross_instance():
+async def test_gc_bundles_keeps_alive_committed_cross_instance():
     ps, accounts, proxies = await _harness(
         bundle_mode="two_phase", bundle_gc_interval=3600.0
     )
@@ -176,7 +176,7 @@ async def test_bundle_gc_keeps_alive_committed_cross_instance():
     assert res is not None
     res.expires_at = 0.0
     try:
-        report = await ps.bundle_gc()
+        report = await ps.gc_bundles()
         assert report["revived"] >= 1
         assert await store.get(bid) is not None
         state = (await accounts.get(lease_a.rid)).state
@@ -188,7 +188,7 @@ async def test_bundle_gc_keeps_alive_committed_cross_instance():
         await ps.close()
 
 
-async def test_bundle_gc_prunes_dead_committed_without_revoking():
+async def test_gc_bundles_prunes_dead_committed_without_revoking():
     ps, accounts, proxies = await _harness(
         bundle_mode="two_phase", bundle_gc_interval=3600.0
     )
@@ -213,7 +213,7 @@ async def test_bundle_gc_prunes_dead_committed_without_revoking():
     assert res is not None
     res.expires_at = 0.0
     try:
-        report = await ps.bundle_gc()
+        report = await ps.gc_bundles()
         assert report["pruned"] == 1
         assert report["revoked"] == 0
         assert await store.get(bid) is None
@@ -226,14 +226,14 @@ async def test_two_phase_mode_rejects_best_effort():
         bundle_mode="two_phase", bundle_gc_interval=3600.0
     )
     try:
-        with pytest.raises(ConfigError, match="strict"):
+        with pytest.raises(BadConfig, match="strict"):
             await ps.acquire_bundle(_pair(mode="best_effort"))
     finally:
         await ps.close()
 
 
 def test_two_phase_strict_flag_rejects_best_effort():
-    with pytest.raises(ConfigError, match="strict"):
+    with pytest.raises(BadConfig, match="strict"):
         BundleRequest(
             slots=(BundleSlot(pool="a"), BundleSlot(pool="b")),
             mode="best_effort",
@@ -312,11 +312,11 @@ async def test_fairness_max_per_consumer_and_release():
     ps.register_adapter(SimpleAdapter())
     accounts = ps.create_pool("accounts", "sim")
     proxies = ps.create_pool("proxies", "sim")
-    await accounts.import_resources(
+    await accounts.upsert(
         [{"id": "a1"}, {"id": "a2"}, {"id": "a3"}],
         import_validate="on_import",
     )
-    await proxies.import_resources(
+    await proxies.upsert(
         [{"id": "p1"}, {"id": "p2"}, {"id": "p3"}],
         import_validate="on_import",
     )
@@ -384,10 +384,10 @@ async def test_fairness_marker_cleared_on_rollback():
     ps.register_adapter(SimpleAdapter())
     accounts = ps.create_pool("accounts", "sim")
     proxies = ps.create_pool("proxies", "sim")
-    await accounts.import_resources(
+    await accounts.upsert(
         [{"id": "a1", "region": "us"}], import_validate="on_import"
     )
-    await proxies.import_resources(
+    await proxies.upsert(
         [{"id": "p1", "host": "1.1.1.1", "tags": ["region:eu"]}],
         import_validate="on_import",
     )
@@ -480,7 +480,7 @@ async def test_fairness_rollback_marker_records_members_and_refreshes():
         assert res is not None and res.status == "committed"
         assert set(res.members) == {"accounts", "proxies"}
         res.expires_at = 0.0
-        report = await ps.bundle_gc()
+        report = await ps.gc_bundles()
         assert report["revived"] >= 1
         assert await store.get(bundle.bundle_id) is not None
         await ps.release_bundle(bundle)
@@ -504,10 +504,10 @@ async def test_fairness_distributed_poll_wakes_on_foreign_release():
     ps.register_adapter(SimpleAdapter())
     accounts = ps.create_pool("accounts", "sim")
     proxies = ps.create_pool("proxies", "sim")
-    await accounts.import_resources(
+    await accounts.upsert(
         [{"id": "a1"}, {"id": "a2"}], import_validate="on_import"
     )
-    await proxies.import_resources(
+    await proxies.upsert(
         [{"id": "p1"}, {"id": "p2"}], import_validate="on_import"
     )
     await ps.start()
@@ -571,10 +571,10 @@ async def test_two_phase_redis_coordination_end_to_end():
     ps.register_adapter(SimpleAdapter())
     accounts = ps.create_pool("accounts", "sim")
     proxies = ps.create_pool("proxies", "sim")
-    await accounts.import_resources(
+    await accounts.upsert(
         [{"id": "a1"}], import_validate="on_import"
     )
-    await proxies.import_resources(
+    await proxies.upsert(
         [{"id": "p1", "host": "1.1.1.1"}], import_validate="on_import"
     )
     await ps.start()
@@ -598,14 +598,14 @@ def test_sync_two_phase_bundle():
         ps.register_adapter(SimpleAdapter())
         ps.create_pool("accounts", "sim")
         ps.create_pool("proxies", "sim")
-        ps.get_pool("accounts").import_resources(
+        ps.get_pool("accounts").upsert(
             [{"id": "a1"}], import_validate="on_import"
         )
-        ps.get_pool("proxies").import_resources(
+        ps.get_pool("proxies").upsert(
             [{"id": "p1", "host": "1.1.1.1"}], import_validate="on_import"
         )
         bundle = ps.acquire_bundle(_pair())
         assert set(bundle.members) == {"accounts", "proxies"}
         ps.release_bundle(bundle)
-        report = ps.bundle_gc()
+        report = ps.gc_bundles()
         assert report["pruned"] == 0

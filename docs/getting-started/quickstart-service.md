@@ -1,11 +1,12 @@
 # 服务快速开始
 
-服务模式同时提供 REST API、Web 控制台与 CLI。`purser serve` 不需要再手写 `create_app(Purser(...))`。
+服务模式同时提供 REST API 与 Web 控制台。`purser serve` 不需要再手写 `create_app(Purser(...))`。
 
 ## 1. 启动服务
 
 ```bash
-pip install -e ".[server,cli]"
+pip install pypurser
+pip install fastapi uvicorn   # 服务端依赖，按需自行安装
 purser serve --host 0.0.0.0 --port 8000
 ```
 
@@ -32,16 +33,7 @@ curl -X POST http://127.0.0.1:8000/pools \
 
 ## 3. 导入资源
 
-CLI 方式（文本文件每行支持 `host port` / `id host port` / `id protocol host port tag...`）：
-
-```bash
-purser import proxies proxies.txt
-purser import proxies proxies.txt --import-validate on_import
-```
-
-`--import-validate` 默认 `auto`（可选 `auto` / `none` / `on_import` / `batch`）：≤10 条同步验活，导入返回即可获取；更多记录自动转后台验活任务。
-
-REST 方式：
+控制台的 **添加资源** 适合单条录入；批量导入走 REST：
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools/proxies/resources \
@@ -53,12 +45,7 @@ curl -X POST http://127.0.0.1:8000/pools/proxies/resources \
 
 ## 4. 获取与归还
 
-```bash
-purser lease proxies --consumer demo
-purser release proxies <token> --outcome ok --used 1
-```
-
-等价的 REST 调用：
+控制台右栏的 **获取租约** 面板可以直接操作；业务代码用 REST：
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools/proxies/leases \
@@ -72,15 +59,11 @@ curl -X DELETE http://127.0.0.1:8000/pools/proxies/leases/<token> \
 
 ## 5. 观察
 
-```bash
-purser status
-purser ls proxies --state idle
-purser events proxies            # SSE 事件流
-```
-
-报表与备份：
+控制台提供 KPI、状态分布、资源表、活跃租约、SSE 事件流与指标快照；REST 侧可直接查询报表与事件历史：
 
 ```bash
+curl "http://127.0.0.1:8000/pools/proxies"
+curl "http://127.0.0.1:8000/pools/proxies/events/history"
 curl "http://127.0.0.1:8000/reports/usage?group_by=consumer"
 curl -H "Authorization: Bearer $PURSER_API_KEY" http://127.0.0.1:8000/backup
 ```

@@ -31,9 +31,9 @@ from purser.core.scheduler import PeriodicScheduler
 from purser.core.state import ResourceState
 from purser.crypto import SecretCodec
 from purser.errors import (
+    BadConfig,
     BadPayload,
     BadState,
-    ConfigError,
     LeaseConflict,
     VersionConflict,
 )
@@ -68,7 +68,7 @@ async def test_quota_reset_is_not_reapplied_within_same_day(make_pool):
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.QUOTA_EXHAUSTED
 
-    assert (await pool.admin.run_maintenance("quota_reset"))["quota_reset"] == 1
+    assert (await pool.admin.maintain("quota_reset"))["quota_reset"] == 1
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.IDLE
     assert res.quota is not None and res.quota.used == 0
@@ -84,7 +84,7 @@ async def test_quota_reset_is_not_reapplied_within_same_day(make_pool):
     # Same day: reset_daily() refuses, so the resource must stay exhausted
     # instead of being flipped to IDLE with spent quota (which used to make
     # the next acquire fail with PoolExhausted).
-    assert (await pool.admin.run_maintenance("quota_reset"))["quota_reset"] == 0
+    assert (await pool.admin.maintain("quota_reset"))["quota_reset"] == 0
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.QUOTA_EXHAUSTED
     assert res.quota is not None and res.quota.used == 1
@@ -140,7 +140,7 @@ async def test_import_retries_after_stale_snapshot(make_pool, monkeypatch):
         return await real_get(name, rid)
 
     monkeypatch.setattr(pool.storage, "get", stale_get)
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [{"id": rid, "host": "10.9.9.9", "port": 1}],
         import_validate="none",
     )
@@ -208,7 +208,7 @@ def test_audit_detects_on_disk_tampering(tmp_path):
 
 
 def test_secret_codec_rejects_short_keys():
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         SecretCodec(key=b"too-short")
 
 
@@ -231,7 +231,7 @@ def test_mysql_secret_fields_require_explicit_key():
     ps = Purser(storage="mysql", mysql_url="mysql://user:pass@localhost/db")
     ps.register_adapter(FakeChecker())
     try:
-        with pytest.raises(ConfigError):
+        with pytest.raises(BadConfig):
             ps.create_pool(
                 "p", "fakecheck", storage="mysql", secret_fields=("password",)
             )
@@ -243,7 +243,7 @@ def test_sqlite_storage_requires_explicit_path():
     ps = Purser(storage="sqlite")
     ps.register_adapter(FakeChecker())
     try:
-        with pytest.raises(ConfigError):
+        with pytest.raises(BadConfig):
             ps.create_pool("p", "fakecheck")
     finally:
         ps.audit.close()
@@ -312,16 +312,16 @@ async def test_release_restores_token_when_storage_rejects(make_pool, monkeypatc
 # -- state machine ---------------------------------------------------------
 
 
-async def test_admin_set_state_rejects_unlisted_source(make_pool):
+async def test_set_state_rejects_unlisted_source(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "new-1", "host": "10.0.0.1", "port": 1}],
         import_validate="none",
     )
     res = await pool.get("new-1")
     assert res is not None and res.state is ResourceState.NEW
     with pytest.raises(BadState):
-        await pool.admin.admin_set_state(
+        await pool.admin.set_state(
             "new-1",
             target=ResourceState.SUSPENDED,
             operator="ops",
@@ -332,7 +332,7 @@ async def test_admin_set_state_rejects_unlisted_source(make_pool):
 async def test_admin_archive_from_idle(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
-    await pool.admin.admin_set_state(
+    await pool.admin.set_state(
         rid, target=ResourceState.ARCHIVED, operator="ops", reason="delete"
     )
     res = await pool.get(rid)
@@ -535,7 +535,7 @@ async def test_scheduler_tasks_run_independently():
     ],
 )
 def test_invalid_pool_config_is_rejected(overrides):
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         PoolConfig(kind="k", **overrides)
 
 

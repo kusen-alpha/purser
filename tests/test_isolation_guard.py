@@ -8,7 +8,7 @@ import fakeredis
 import pytest
 from conftest import FakeChecker
 
-from purser import ConfigError, IsolationConflict, Purser
+from purser import BadConfig, IsolationConflict, Purser
 from purser.isolation import ALLOW_SHARED_ENV, redis_identity, sqlite_file_key
 
 
@@ -190,7 +190,7 @@ async def test_failed_pool_creation_releases_claims(tmp_path):
     db = str(tmp_path / "rollback.db")
     broken = make_purser(storage="sqlite", coordination="redis", sqlite_path=db)
     try:
-        with pytest.raises(ConfigError):
+        with pytest.raises(BadConfig):
             broken.create_pool("a", "fakecheck")
         # The abandoned sqlite claim must not block a fresh owner.
         healthy = make_purser(storage="sqlite", sqlite_path=db)

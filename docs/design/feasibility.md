@@ -758,11 +758,16 @@ from purser.adapters.base import ResourceAdapter
 os.environ["PURSER_ALLOW_SHARED_BACKENDS"] = "1"
 
 
+@dataclass
+class ProbeResource(Resource):
+    kind: str = "probe"
+
+
 class ProbeAdapter(ResourceAdapter):
-    kind = "probe"
+    resource_class = ProbeResource
 
     async def generate(self, spec):
-        return Resource(id=spec["id"], kind=self.kind, payload={})
+        return ProbeResource(id=spec["id"], payload={})
 
     async def validate(self, resource):
         return HealthReport.ok()

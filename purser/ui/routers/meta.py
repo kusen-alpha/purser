@@ -84,7 +84,7 @@ def build(ctx: UiContext) -> APIRouter:
             if cached is not None:
                 return {**cached, "replayed": True}
         try:
-            report = await ps.restore_backup(body, conflict=conflict, operator=operator)
+            report = await ps.restore(body, conflict=conflict, operator=operator)
         except PurserError as exc:
             raise http_purser_error(exc) from exc
         if key:
@@ -106,7 +106,7 @@ def build(ctx: UiContext) -> APIRouter:
             "uptime_s": round(time.time() - _STARTED, 1),
             "storage": ps.storage_kind,
             "coordination": ps.coordination_kind,
-            "pools": ps.get_pool_names(),
+            "pools": ps.pool_names(),
             "adapters": sorted(ps.adapters.names()),
             "maintenance": ps.maintenance_enabled,
         }

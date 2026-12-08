@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import types as _types
+from dataclasses import dataclass
 
 import pytest
 
@@ -18,9 +19,64 @@ from purser.core.health import HealthReport
 from purser.core.resource import AcquireRequest, CheckVerdict, Resource, UsageOutcome
 from purser.core.state import ResourceState
 from purser.crypto import SecretCodec, load_or_create_key
-from purser.errors import BadState, ConfigError
+from purser.errors import BadConfig, BadState
 from purser.idempotency import IdempotencyStore
 from purser.metrics import Metrics
+
+
+@dataclass(slots=True)
+class HooksResource(Resource):
+    kind: str = "hooks"
+
+
+@dataclass(slots=True)
+class BrokenHookResource(Resource):
+    kind: str = "broken"
+
+
+@dataclass(slots=True)
+class SwitchResource(Resource):
+    kind: str = "switchkind"
+
+
+@dataclass(slots=True)
+class DefaultKindResource(Resource):
+    kind: str = "default-kind"
+
+
+@dataclass(slots=True)
+class BareDefaultResource(Resource):
+    kind: str = "bare-default"
+
+
+@dataclass(slots=True)
+class ConfDefaultResource(Resource):
+    kind: str = "conf-default"
+
+
+@dataclass(slots=True)
+class StatefulDefaultResource(Resource):
+    kind: str = "stateful-default"
+
+
+@dataclass(slots=True)
+class DupDefaultAResource(Resource):
+    kind: str = "dup-default"
+
+
+@dataclass(slots=True)
+class DupDefaultBResource(Resource):
+    kind: str = "dup-default"
+
+
+@dataclass(slots=True)
+class SkippedDefaultResource(Resource):
+    kind: str = "skipped-default"
+
+
+@dataclass(slots=True)
+class ProxyRebootResource(Resource):
+    kind: str = "proxy"
 
 
 @pytest.fixture(autouse=True)
@@ -31,7 +87,7 @@ def _clear_default_adapters():
 
 
 class HookAdapter(ResourceAdapter):
-    kind = "hooks"
+    resource_class = HooksResource
 
     def __init__(self) -> None:
         self.released: list[tuple[str, UsageOutcome]] = []
@@ -44,7 +100,9 @@ class HookAdapter(ResourceAdapter):
         self.lost: list[str] = []
 
     async def generate(self, spec: dict) -> Resource:
-        return Resource(id=spec["id"], kind=self.kind, payload={"host": "x", "port": 1})
+        return self.resource_class(
+            id=spec["id"], payload={"host": "x", "port": 1}
+        )
 
     async def validate(self, resource: Resource) -> HealthReport:
         return HealthReport.ok()
@@ -80,22 +138,20 @@ class HookAdapter(ResourceAdapter):
 
 
 class BrokenHookAdapter(HookAdapter):
-    kind = "broken"
+    resource_class = BrokenHookResource
 
     async def on_release(self, resource: Resource, outcome: UsageOutcome) -> None:
         raise RuntimeError("hook exploded")
 
 
 class SwitchAdapter(ResourceAdapter):
-    kind = "switchkind"
+    resource_class = SwitchResource
 
     def __init__(self) -> None:
         self.mode = "decline"
 
     async def generate(self, spec: dict) -> Resource:
-        return Resource(
-            id=spec["id"], kind=self.kind, payload={"host": "old", "port": 80}
-        )
+        return SwitchResource(id=spec["id"], payload={"host": "old", "port": 80})
 
     async def validate(self, resource: Resource) -> HealthReport:
         return HealthReport.ok()
@@ -106,8 +162,8 @@ class SwitchAdapter(ResourceAdapter):
         if self.mode == "inplace":
             resource.payload = {**resource.payload, "host": "new"}
             return resource
-        return Resource(
-            id=f"{resource.id}-v2", kind=self.kind, payload={"host": "v2", "port": 81}
+        return SwitchResource(
+            id=f"{resource.id}-v2", payload={"host": "v2", "port": 81}
         )
 
 
@@ -115,7 +171,7 @@ async def test_plugin_hooks_fire(make_pool, purser):
     checker = HookAdapter()
     purser.register_adapter(checker)
     pool = purser.ensure_pool("hookpool", "hooks")
-    await pool.import_resources([{"id": "r1"}], import_validate="on_import")
+    await pool.upsert([{"id": "r1"}], import_validate="on_import")
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.release(lease, outcome=UsageOutcome.RATE_LIMITED)
     assert ("r1", UsageOutcome.RATE_LIMITED) in checker.released
@@ -133,7 +189,7 @@ async def test_plugin_hook_exception_is_contained_and_reported(make_pool, purser
     checker = BrokenHookAdapter()
     purser.register_adapter(checker)
     pool = purser.ensure_pool("brokenpool", "broken")
-    await pool.import_resources([{"id": "r1"}], import_validate="on_import")
+    await pool.upsert([{"id": "r1"}], import_validate="on_import")
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     assert await pool.release(lease) is True  # hook failure must not break release
     for _ in range(50):
@@ -147,7 +203,7 @@ async def test_lease_lifecycle_hooks_fire(make_pool, purser):
     checker = HookAdapter()
     purser.register_adapter(checker)
     pool = purser.ensure_pool("lifecycle", "hooks")
-    await pool.import_resources([{"id": "r1"}], import_validate="on_import")
+    await pool.upsert([{"id": "r1"}], import_validate="on_import")
 
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     assert checker.acquired == ["r1"]
@@ -172,8 +228,8 @@ async def test_switch_declines_and_leaves_resource_untouched(purser):
     checker = SwitchAdapter()
     purser.register_adapter(checker)
     pool = purser.ensure_pool("switch-decline", "switchkind")
-    await pool.import_resources([{"id": "r1"}], import_validate="on_import")
-    assert await pool.admin.switch_resource("r1") is None
+    await pool.upsert([{"id": "r1"}], import_validate="on_import")
+    assert await pool.admin.switch("r1") is None
     assert (await pool.get("r1")).payload["host"] == "old"
 
 
@@ -182,9 +238,9 @@ async def test_switch_mutates_old_resource_in_place(purser):
     checker.mode = "inplace"
     purser.register_adapter(checker)
     pool = purser.ensure_pool("switch-inplace", "switchkind")
-    await pool.import_resources([{"id": "r1"}], import_validate="on_import")
+    await pool.upsert([{"id": "r1"}], import_validate="on_import")
 
-    switched = await pool.admin.switch_resource("r1")
+    switched = await pool.admin.switch("r1")
     assert switched is not None and switched.id == "r1"
     assert switched.payload["host"] == "new"
     assert (await pool.get("r1")).payload["host"] == "new"
@@ -199,9 +255,9 @@ async def test_switch_replaces_with_new_resource(purser):
     checker.mode = "replace"
     purser.register_adapter(checker)
     pool = purser.ensure_pool("switch-replace", "switchkind")
-    await pool.import_resources([{"id": "r1"}], import_validate="on_import")
+    await pool.upsert([{"id": "r1"}], import_validate="on_import")
 
-    switched = await pool.admin.switch_resource("r1")
+    switched = await pool.admin.switch("r1")
     assert switched is not None and switched.id == "r1-v2"
     assert (await pool.get("r1")).state is ResourceState.ARCHIVED
     assert (await pool.get("r1-v2")).payload["host"] == "v2"
@@ -211,24 +267,24 @@ async def test_switch_rejects_busy_resource(purser):
     checker = SwitchAdapter()
     purser.register_adapter(checker)
     pool = purser.ensure_pool("switch-busy", "switchkind")
-    await pool.import_resources([{"id": "r1"}], import_validate="on_import")
+    await pool.upsert([{"id": "r1"}], import_validate="on_import")
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     try:
         with pytest.raises(BadState):
-            await pool.admin.switch_resource("r1")
+            await pool.admin.switch("r1")
     finally:
         await pool.release(lease)
 
 
 class DefaultAdapter(ResourceAdapter):
-    kind = "default-kind"
+    resource_class = DefaultKindResource
 
     def __init__(self, region: str = "us") -> None:
         self.region = region
         self.seen: list[str] = []
 
     async def generate(self, spec: dict) -> Resource:
-        return Resource(id=spec["id"], kind=self.kind, payload={})
+        return self.resource_class(id=spec["id"], payload={})
 
     async def validate(self, resource: Resource) -> HealthReport:
         return HealthReport.ok()
@@ -237,7 +293,7 @@ class DefaultAdapter(ResourceAdapter):
 async def test_register_decorator_bare_registers_default():
     @register_default_adapter
     class BareAdapter(DefaultAdapter):
-        kind = "bare-default"
+        resource_class = BareDefaultResource
 
     ps = Purser(maintenance_enabled=False)
     try:
@@ -251,7 +307,7 @@ async def test_register_decorator_bare_registers_default():
 async def test_register_decorator_factory_config():
     @register_default_adapter(region="eu")
     class ConfType(DefaultAdapter):
-        kind = "conf-default"
+        resource_class = ConfDefaultResource
 
     ps = Purser(maintenance_enabled=False)
     try:
@@ -263,7 +319,7 @@ async def test_register_decorator_factory_config():
 async def test_register_defaults_are_per_purser_instances():
     @register_default_adapter
     class StatefulType(DefaultAdapter):
-        kind = "stateful-default"
+        resource_class = StatefulDefaultResource
 
     first = Purser(maintenance_enabled=False)
     second = Purser(maintenance_enabled=False)
@@ -281,31 +337,31 @@ async def test_register_defaults_are_per_purser_instances():
 def test_register_duplicate_kind_raises():
     @register_default_adapter
     class DupA(DefaultAdapter):
-        kind = "dup-default"
+        resource_class = DupDefaultAResource
 
-    with pytest.raises(ConfigError, match="duplicate"):
+    with pytest.raises(BadConfig, match="duplicate"):
         @register_default_adapter
         class DupB(DefaultAdapter):
-            kind = "dup-default"
+            resource_class = DupDefaultBResource
 
 
 def test_register_builtin_kind_conflict_raises():
-    with pytest.raises(ConfigError, match="builtin"):
+    with pytest.raises(BadConfig, match="builtin"):
 
         @register_default_adapter
         class ProxyReboot(DefaultAdapter):
-            kind = "proxy"
+            resource_class = ProxyRebootResource
 
 
 async def test_default_adapters_builtin_skips_globals():
     @register_default_adapter
     class SkippedType(DefaultAdapter):
-        kind = "skipped-default"
+        resource_class = SkippedDefaultResource
 
     ps = Purser(maintenance_enabled=False, default_adapters="builtin")
     try:
         assert {"proxy", "account"} <= set(ps.adapters.names())
-        with pytest.raises(ConfigError):
+        with pytest.raises(BadConfig):
             ps.adapters.get("skipped-default")
     finally:
         await ps.close()
@@ -315,23 +371,27 @@ async def test_default_adapters_none_starts_empty():
     ps = Purser(maintenance_enabled=False, default_adapters="none")
     try:
         assert ps.adapters.names() == []
-        with pytest.raises(ConfigError):
+        with pytest.raises(BadConfig):
             ps.create_pool("px", "proxy")
     finally:
         await ps.close()
 
 
 def test_default_adapters_rejects_unknown_mode():
-    with pytest.raises(ConfigError, match="default_adapters"):
+    with pytest.raises(BadConfig, match="default_adapters"):
         Purser(maintenance_enabled=False, default_adapters="bogus")
 
 
 def test_registry_lifecycle():
+    @dataclass(slots=True)
+    class TResource(Resource):
+        kind: str = "t"
+
     class T(ResourceAdapter):
-        kind = "t"
+        resource_class = TResource
 
         async def generate(self, spec: dict) -> Resource:
-            return Resource(id="x", kind=self.kind, payload={})
+            return TResource(id="x", payload={})
 
         async def validate(self, resource: Resource) -> HealthReport:
             return HealthReport.ok()
@@ -342,7 +402,7 @@ def test_registry_lifecycle():
     assert t.kind in reg and reg.get(t.kind) is t and reg.names() == ["t"]
     reg.unregister(t.kind)
     assert t.kind not in reg
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         reg.get(t.kind)
 
 

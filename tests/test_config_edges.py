@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import dataclass
 
 import pytest
 from conftest import FakeChecker
@@ -36,7 +37,8 @@ from purser.config_kinds import (
     UnbanMode,
 )
 from purser.core.quarantine import QuarantinePolicy
-from purser.errors import ConfigError
+from purser.core.resource import Resource
+from purser.errors import BadConfig
 
 # -- PoolConfig.__post_init__ guards --------------------------------------
 
@@ -65,7 +67,7 @@ from purser.errors import ConfigError
 def test_post_init_rejects_scheduling_knobs(kwargs, match):
     from purser.config import PoolConfig
 
-    with pytest.raises(ConfigError, match=match):
+    with pytest.raises(BadConfig, match=match):
         PoolConfig(kind="k", **kwargs)
 
 
@@ -109,7 +111,7 @@ def test_post_init_rejects_scheduling_knobs(kwargs, match):
 def test_post_init_rejects_lifecycle_knobs(kwargs, match):
     from purser.config import PoolConfig
 
-    with pytest.raises(ConfigError, match=match):
+    with pytest.raises(BadConfig, match=match):
         PoolConfig(kind="k", **kwargs)
 
 
@@ -127,7 +129,7 @@ def test_post_init_rejects_lifecycle_knobs(kwargs, match):
 def test_post_init_rejects_scheduler_interval_overrides(intervals, match):
     from purser.config import PoolConfig
 
-    with pytest.raises(ConfigError, match=match):
+    with pytest.raises(BadConfig, match=match):
         PoolConfig(kind="k", scheduler_intervals=intervals)
 
 
@@ -142,7 +144,7 @@ def test_post_init_rejects_scheduler_interval_overrides(intervals, match):
 def test_post_init_rejects_quarantine_values(quarantine, match):
     from purser.config import PoolConfig
 
-    with pytest.raises(ConfigError, match=match):
+    with pytest.raises(BadConfig, match=match):
         PoolConfig(kind="k", quarantine=quarantine)
 
 
@@ -168,7 +170,7 @@ def test_weights_dict_is_merged_and_empty_dict_keeps_defaults():
 def test_empty_kind_and_heartbeat_default():
     from purser.config import PoolConfig
 
-    with pytest.raises(ConfigError, match="kind must not be empty"):
+    with pytest.raises(BadConfig, match="kind must not be empty"):
         PoolConfig(kind="")
     cfg = PoolConfig(kind="k", lease_ttl=3.0)
     assert cfg.heartbeat_interval == pytest.approx(1.0)
@@ -182,7 +184,7 @@ def test_with_overrides_revalidates_and_recomputes_derived_values():
     assert updated.lease_ttl == 9.0
     assert updated.heartbeat_interval == pytest.approx(3.0)
     assert cfg.lease_ttl == 60.0  # original untouched
-    with pytest.raises(ConfigError, match="lease_ttl must be > 0"):
+    with pytest.raises(BadConfig, match="lease_ttl must be > 0"):
         cfg.with_overrides(lease_ttl=0)
     with pytest.raises(TypeError):
         cfg.with_overrides(not_a_field=1)
@@ -206,10 +208,14 @@ def test_adapter_defaults_fill_secret_fields_only_when_missing():
     from purser.adapters.base import ResourceAdapter
     from purser.config import PoolConfig
 
+    @dataclass
+    class SecretResource(Resource):
+        kind: str = "secretcheck"
+
     class SecretAdapter(ResourceAdapter):
-        kind = "secretcheck"
         default_slots = 2
         secret_fields = ("password",)
+        resource_class = SecretResource
 
     cfg = PoolConfig.default_for("secretcheck", adapter=SecretAdapter())
     assert cfg.max_slots == 2
@@ -248,7 +254,7 @@ def test_scheduler_intervals_accept_multiple_valid_entries():
 def test_unknown_enum_values_name_the_field_and_choices(field, bad):
     from purser.config import PoolConfig
 
-    with pytest.raises(ConfigError) as err:
+    with pytest.raises(BadConfig) as err:
         PoolConfig(kind="k", **{field: bad})
     message = str(err.value)
     assert f"unknown {field}" in message
@@ -286,28 +292,28 @@ def test_parse_accepts_none_and_poolconfig_instances():
 
 @pytest.mark.parametrize("raw", [5, "cfg", [("lease_ttl", 1)]])
 def test_parse_rejects_non_mapping_payloads(raw):
-    with pytest.raises(ConfigError, match="config must be an object"):
+    with pytest.raises(BadConfig, match="config must be an object"):
         parse_pool_config(raw)
 
 
 def test_parse_mode_and_patch_base_are_validated():
-    with pytest.raises(ConfigError, match="mode must be 'create' or 'patch'"):
+    with pytest.raises(BadConfig, match="mode must be 'create' or 'patch'"):
         parse_pool_config({}, mode="update")
-    with pytest.raises(ConfigError, match="patch mode requires"):
+    with pytest.raises(BadConfig, match="patch mode requires"):
         parse_pool_config({"lease_ttl": 1}, mode="patch")
 
 
 def test_parse_rejects_inline_profile_and_null_non_nullable_fields():
-    with pytest.raises(ConfigError, match="profile is a create-time preset"):
+    with pytest.raises(BadConfig, match="profile is a create-time preset"):
         parse_pool_config({"profile": "basic"})
-    with pytest.raises(ConfigError, match="lease_ttl cannot be null"):
+    with pytest.raises(BadConfig, match="lease_ttl cannot be null"):
         parse_pool_config({"lease_ttl": None})
 
 
 def test_parse_patch_rejects_an_immutable_change():
     from purser.config import PoolConfig
 
-    with pytest.raises(ConfigError, match="cannot change storage"):
+    with pytest.raises(BadConfig, match="cannot change storage"):
         parse_pool_config(
             {"storage": "sqlite"}, mode="patch", base=PoolConfig(kind="k")
         )
@@ -337,7 +343,7 @@ def test_parse_patch_rejects_an_immutable_change():
     ],
 )
 def test_nested_normalisers_reject_bad_shapes(payload, match):
-    with pytest.raises(ConfigError, match=match):
+    with pytest.raises(BadConfig, match=match):
         parse_pool_config(payload)
 
 
@@ -385,9 +391,9 @@ def test_profile_defaults_accepts_none_name_and_inline_mapping():
     assert profile_defaults(None) == {}
     assert profile_defaults("basic")["import_validate"] == "on_import"
     assert profile_defaults({"lease_ttl": 4}) == {"lease_ttl": 4}
-    with pytest.raises(ConfigError, match="profile must be a name or an object"):
+    with pytest.raises(BadConfig, match="profile must be a name or an object"):
         profile_defaults(5)
-    with pytest.raises(ConfigError, match="unknown profile"):
+    with pytest.raises(BadConfig, match="unknown profile"):
         profile_defaults("nope")
     assert "basic" in POOL_PROFILES
 
@@ -396,7 +402,7 @@ def test_resolve_rejects_profile_and_poolconfig_combination():
     from purser.config import PoolConfig
 
     cfg = PoolConfig(kind="k")
-    with pytest.raises(ConfigError, match="cannot be combined with a PoolConfig"):
+    with pytest.raises(BadConfig, match="cannot be combined with a PoolConfig"):
         resolve_pool_config("k", profile="basic", config=cfg)
     assert resolve_pool_config("k", config=cfg) is cfg
 
@@ -405,11 +411,11 @@ def test_resolve_reads_embedded_profile_and_validates_config_type():
     cfg = resolve_pool_config("k", config={"profile": "basic", "lease_ttl": 8})
     assert cfg.import_validate is ImportValidate.ON_IMPORT
     assert cfg.lease_ttl == 8
-    with pytest.raises(ConfigError, match="config must be an object or PoolConfig"):
+    with pytest.raises(BadConfig, match="config must be an object or PoolConfig"):
         resolve_pool_config("k", config=5)
-    with pytest.raises(ConfigError, match="config must be an object"):
+    with pytest.raises(BadConfig, match="config must be an object"):
         resolve_pool_config("k", overrides=5)
-    with pytest.raises(ConfigError, match="unknown pool config field"):
+    with pytest.raises(BadConfig, match="unknown pool config field"):
         resolve_pool_config("k", overrides={"nope": 1})
 
 
@@ -429,15 +435,15 @@ def test_resolve_applies_defaults_profile_config_and_overrides_in_order():
 
 
 def test_build_pool_config_keeps_the_error_surface_stable():
-    with pytest.raises(ConfigError, match="config must be an object"):
+    with pytest.raises(BadConfig, match="config must be an object"):
         build_pool_config("k", None)
-    with pytest.raises(ConfigError, match="invalid pool config"):
+    with pytest.raises(BadConfig, match="invalid pool config"):
         build_pool_config("k", {"lease_ttl": "soon"})
-    with pytest.raises(ConfigError, match="invalid pool config"):
+    with pytest.raises(BadConfig, match="invalid pool config"):
         build_pool_config("k", {"not_a_field": 1})
-    with pytest.raises(ConfigError, match="max_slots must be > 0"):
+    with pytest.raises(BadConfig, match="max_slots must be > 0"):
         build_pool_config("k", {"max_slots": 0})
-    with pytest.raises(ConfigError, match="kind must not be empty"):
+    with pytest.raises(BadConfig, match="kind must not be empty"):
         build_pool_config("", {})
 
 
@@ -496,9 +502,9 @@ def test_to_dict_round_trips_through_from_dict():
     again = PoolConfig.from_dict(cfg.to_dict(), kind="k")
     assert again.lease_ttl == 12
     assert again.quota_limit == 3
-    with pytest.raises(ConfigError, match="kind must not be empty"):
+    with pytest.raises(BadConfig, match="kind must not be empty"):
         PoolConfig.from_dict({"lease_ttl": 1})
-    with pytest.raises(ConfigError, match="config must be an object"):
+    with pytest.raises(BadConfig, match="config must be an object"):
         PoolConfig.from_dict(5, kind="k")
 
 

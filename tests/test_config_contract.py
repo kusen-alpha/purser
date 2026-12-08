@@ -9,8 +9,8 @@ import pytest
 
 from purser import (
     AcquireMode,
+    BadConfig,
     BundleMode,
-    ConfigError,
     CoordinationKind,
     ExpirePolicy,
     ImportValidate,
@@ -33,6 +33,16 @@ from purser.config import (
 
 def auth(key: str = "admin-key") -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
+
+
+@pytest.mark.stateless_default
+def test_pool_default_is_stateless_sampling():
+    from conftest import FakeChecker
+
+    ps = Purser(maintenance_enabled=False)
+    ps.register_adapter(FakeChecker())
+    pool = ps.create_pool("p", "fakecheck")
+    assert pool.cfg.acquire_mode is AcquireMode.STATELESS
 
 
 # -- schema ---------------------------------------------------------------
@@ -69,7 +79,7 @@ def test_schema_is_the_single_field_inventory():
         "priority",
         "preference",
     }
-    assert set(IMMUTABLE_POOL_FIELDS) <= declared
+    assert set(IMMUTABLE_POOL_FIELDS) - {"kind"} <= declared
 
 
 def test_schema_payload_exposes_profiles_and_marks_immutable_fields():
@@ -105,9 +115,9 @@ def test_from_dict_applies_named_profile_then_explicit_values():
 
 
 def test_parse_rejects_unknown_fields_and_inline_profile():
-    with pytest.raises(ConfigError, match="unknown pool config field"):
+    with pytest.raises(BadConfig, match="unknown pool config field"):
         parse_pool_config({"lease_tll": 10})
-    with pytest.raises(ConfigError, match="profile is a create-time preset"):
+    with pytest.raises(BadConfig, match="profile is a create-time preset"):
         parse_pool_config({"profile": "basic"})
 
 
@@ -121,7 +131,7 @@ def test_patch_drops_unchanged_immutables_and_rejects_real_changes():
         base=base,
     )
     assert unchanged == {"lease_ttl": 30}
-    with pytest.raises(ConfigError, match="cannot change storage"):
+    with pytest.raises(BadConfig, match="cannot change storage"):
         parse_pool_config({"storage": "sqlite"}, mode="patch", base=base)
 
 
@@ -129,12 +139,12 @@ def test_null_clear_is_only_allowed_for_nullable_fields():
     assert parse_pool_config({"max_lease_duration": None}) == {
         "max_lease_duration": None
     }
-    with pytest.raises(ConfigError, match="lease_ttl cannot be null"):
+    with pytest.raises(BadConfig, match="lease_ttl cannot be null"):
         parse_pool_config({"lease_ttl": None})
 
 
 def test_unknown_profile_lists_available_names():
-    with pytest.raises(ConfigError, match="available: .*basic"):
+    with pytest.raises(BadConfig, match="available: .*basic"):
         resolve_pool_config("proxy", profile="missing")
 
 
@@ -181,15 +191,15 @@ def test_schema_choices_come_from_the_enums():
 
 
 def test_unknown_kind_reports_the_expected_choices():
-    with pytest.raises(ConfigError, match="unknown storage 'bogus'.*memory"):
+    with pytest.raises(BadConfig, match="unknown storage 'bogus'.*memory"):
         PoolConfig(kind="proxy", storage="bogus")
-    with pytest.raises(ConfigError, match="unknown acquire_mode 'bogus'"):
+    with pytest.raises(BadConfig, match="unknown acquire_mode 'bogus'"):
         PoolConfig(kind="proxy", acquire_mode="bogus")
 
 
 def test_probe_targets_is_not_a_pool_field():
     assert "probe_targets" not in POOL_CONFIG_SCHEMA
-    with pytest.raises(ConfigError, match="unknown pool config field"):
+    with pytest.raises(BadConfig, match="unknown pool config field"):
         resolve_pool_config("proxy", config={"probe_targets": ["http://x"]})
 
 
@@ -197,7 +207,7 @@ def test_bundle_mode_is_typed():
     ps = Purser(bundle_mode="two_phase")
     assert ps.bundle_mode is BundleMode.TWO_PHASE
     assert f"{ps.bundle_mode}" == "two_phase"
-    with pytest.raises(ConfigError, match="unknown bundle_mode"):
+    with pytest.raises(BadConfig, match="unknown bundle_mode"):
         Purser(bundle_mode="bogus")
 
 

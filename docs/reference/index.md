@@ -6,7 +6,7 @@
 
 发生冲突时，按以下顺序采信：
 
-1. **源码**：`purser/` 下的公开导出、`core/state.py` 的 `TRANSITIONS`、`ui/server.py` 的路由表。
+1. **源码**：`purser` 包公开导出的实际签名与状态迁移表。
 2. **参考页**：本组页面，描述当前实现的公开契约。
 3. **指南页**：解释语义与取舍，可能滞后于实现。
 
@@ -16,10 +16,9 @@
 | --- | --- |
 | [Python API](python-api/index.md) | `Purser` / `ResourcePool` / `Lease` / `ResourceAdapter` 的签名、字段与后端契约 |
 | [REST API](rest-api/index.md) | 端点、鉴权、幂等、错误映射 |
-| [CLI](cli.md) | 命令、参数、导入文件格式 |
 | [配置](configuration.md) | 环境变量、`PoolConfig`、场景预设、`/config/schema`、热更新限制 |
 | [内置资源适配器](resource-adapters.md) | `ProxyAdapter` / `AccountAdapter` 的字段、并发与验活 |
-| [LocalScheduler](local-scheduler.md) | 同机多进程调度的 API、协议与环境变量 |
+| [LocalScheduler](local-scheduler.md) | `ProcessPurser` 的底层实现：进程管理、阻塞客户端、IPC 协议与环境变量 |
 | [错误处理](errors.md) | 异常清单与 REST 状态码 |
 | [错误码](error-codes.md) | 26 个错误码的类、可重试性与 REST 映射 |
 | [状态机](state-machine.md) | 12 个状态、事件与转移表 |
@@ -30,5 +29,5 @@
 | [分配器](allocators.md) | 内建策略、评分公式、自定义分配器 |
 | [AdapterSpec](adapter-spec.md) | 适配器目标的序列化、远程注册与加载 |
 | [协议与门面契约](protocols.md) | `PoolProtocol` / `PurserProtocol` 与各门面能力矩阵 |
-| [API 速查](api-cheatsheet.md) | 按任务查 Python / REST / CLI 入口 |
+| [API 速查](api-cheatsheet.md) | 按任务查 Python / REST 入口 |
 

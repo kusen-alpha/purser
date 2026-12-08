@@ -18,7 +18,6 @@ Each subclass declares two class-level facts:
 
 from __future__ import annotations
 
-import warnings
 from typing import Any, ClassVar
 
 
@@ -53,13 +52,13 @@ class PurserError(Exception):
         return cls(message)
 
 
-class ConfigError(PurserError):
+class BadConfig(PurserError):
     """Invalid pool or library configuration."""
 
     code = "config_error"
 
 
-class IsolationConflict(ConfigError):
+class IsolationConflict(BadConfig):
     """A Purser instance would be shared across owners or processes."""
 
     code = "isolation_conflict"
@@ -272,23 +271,3 @@ def is_retryable(exc: BaseException) -> bool:
     """Whether the same operation may succeed later without state changes."""
 
     return bool(getattr(exc, "retryable", False))
-
-
-_DEPRECATED_ALIASES = {
-    "LeaseRevokedError": "LeaseRevoked",
-    "LeaseLostError": "LeaseLost",
-}
-
-
-def __getattr__(name: str) -> Any:
-    """Resolve the pre-0.6 ``*Error`` spellings with a deprecation warning."""
-
-    replacement = _DEPRECATED_ALIASES.get(name)
-    if replacement is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    warnings.warn(
-        f"purser.errors.{name} is deprecated; use {replacement}",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return globals()[replacement]

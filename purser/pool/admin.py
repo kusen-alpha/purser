@@ -6,6 +6,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, cast
 
+from purser._sentinel import MISSING
 from purser.backends.base import ResourcePatch
 from purser.core.health import HealthReport
 from purser.core.meta import ResourceMeta
@@ -24,13 +25,12 @@ from purser.core.state import (
     StateMachine,
 )
 from purser.errors import (
+    BadConfig,
     BadState,
-    ConfigError,
     LeaseConflict,
     VersionConflict,
 )
 from purser.facade._helpers import (
-    _MISSING,
     _now,
     _optional_int,
     _schedule_window,
@@ -51,14 +51,14 @@ class AdminService:
         state: StateOps,
         *,
         consumer_holds: dict[str, set[str]],
-        validate_now: Callable[..., Awaitable[Any]],
+        validate: Callable[..., Awaitable[Any]],
         validation_fail: Callable[..., Awaitable[None]],
         serve_waiters: Callable[[], Awaitable[Any]],
     ) -> None:
         self.ctx = ctx
         self.state = state
         self._consumer_holds = consumer_holds
-        self._validate_now = validate_now
+        self._validate = validate
         self._validation_fail = validation_fail
         self._serve_waiters = serve_waiters
 
@@ -125,7 +125,7 @@ class AdminService:
             "unbanned", self.ctx.name, rid=rid, data={"reason": reason}
         )
         if revalidate:
-            await self._validate_now(rid, operator=operator)
+            await self._validate(rid, operator=operator)
 
     async def suspend(
         self, rid: str, *, operator: str = "system", reason: str
@@ -197,7 +197,7 @@ class AdminService:
         if quota is None and resource.usage_quota is None:
             raise BadState(f"resource {rid} has no quota to top up")
         if amount is not None and amount <= 0:
-            raise ConfigError("amount must be > 0")
+            raise BadConfig("amount must be > 0")
         if quota is not None:
             quota.top_up(amount)
         meta = dict(resource.meta)
@@ -288,7 +288,7 @@ class AdminService:
         )
         await self._serve_waiters()
 
-    async def restore_resource(
+    async def restore(
         self,
         rid: str,
         *,
@@ -314,9 +314,9 @@ class AdminService:
         self.ctx.audit.record(
             operator=operator, action="restore", pool=self.ctx.name, rid=rid, reason=reason
         )
-        await self._validate_now(rid, operator=operator)
+        await self._validate(rid, operator=operator)
 
-    async def admin_set_state(
+    async def set_state(
         self,
         rid: str,
         *,
@@ -325,7 +325,7 @@ class AdminService:
         reason: str,
     ) -> None:
         if target not in ADMIN_ALLOWED:
-            raise BadState(f"admin_set_state disallows {target.value}") from None
+            raise BadState(f"set_state disallows {target.value}") from None
         resource = await require_resource(self.ctx, rid)
         if resource.slots.used_slots > 0:
             raise BadState(f"cannot force-set state while {rid} is busy")
@@ -345,11 +345,11 @@ class AdminService:
                     "admin_operator": operator,
                 },
             ),
-            reason="admin_set_state",
+            reason="set_state",
         )
         self.ctx.audit.record(
             operator=operator,
-            action="admin_set_state",
+            action="set_state",
             pool=self.ctx.name,
             rid=rid,
             reason=reason,
@@ -448,21 +448,21 @@ class AdminService:
             reason="kick_cooldown",
         )
 
-    async def update_resource(
+    async def update(
         self,
         rid: str,
         *,
         payload: dict[str, Any] | None = None,
         tags: frozenset[str] | None = None,
         max_slots: int | None = None,
-        usage_quota: Any = _MISSING,
-        quota_limit: Any = _MISSING,
-        expires_at: Any = _MISSING,
-        next_available_at: Any = _MISSING,
-        mutex_group: Any = _MISSING,
-        schedule_window: Any = _MISSING,
-        priority: Any = _MISSING,
-        preference: Any = _MISSING,
+        usage_quota: Any = MISSING,
+        quota_limit: Any = MISSING,
+        expires_at: Any = MISSING,
+        next_available_at: Any = MISSING,
+        mutex_group: Any = MISSING,
+        schedule_window: Any = MISSING,
+        priority: Any = MISSING,
+        preference: Any = MISSING,
         operator: str = "system",
         reason: str,
     ) -> Resource:
@@ -471,52 +471,52 @@ class AdminService:
         ``usage_quota`` / ``quota_limit`` / ``expires_at`` /
         ``next_available_at`` / ``mutex_group`` / ``schedule_window`` /
         ``priority`` / ``preference`` accept ``None`` to clear the value and
-        ``_MISSING`` (omitted) to keep it.
+        ``MISSING`` (omitted) to keep it.
         """
 
         resource = await require_resource(self.ctx, rid)
         if resource.slots.used_slots > 0:
             raise BadState("cannot update a resource with active leases")
         if max_slots is not None and max_slots <= 0:
-            raise ConfigError("max_slots must be > 0")
+            raise BadConfig("max_slots must be > 0")
         clear: set[str] = set()
         extra: dict[str, Any] = {}
-        if usage_quota is not _MISSING:
+        if usage_quota is not MISSING:
             if usage_quota is None:
                 clear.add("usage_quota")
             else:
                 extra["usage_quota"] = _optional_int(usage_quota, "usage_quota")
-        if quota_limit is not _MISSING:
+        if quota_limit is not MISSING:
             if quota_limit is None:
                 clear.add("quota")
             else:
                 limit = _optional_int(quota_limit, "quota_limit", minimum=1)
                 if limit is not None:
                     extra["quota"] = Quota(limit=limit)
-        if expires_at is not _MISSING:
+        if expires_at is not MISSING:
             if expires_at is None:
                 clear.add("expires_at")
             else:
                 if isinstance(expires_at, bool) or not isinstance(
                     expires_at, (int, float)
                 ):
-                    raise ConfigError("expires_at must be an epoch number or null")
+                    raise BadConfig("expires_at must be an epoch number or null")
                 extra["expires_at"] = float(expires_at)
-        if next_available_at is not _MISSING:
+        if next_available_at is not MISSING:
             if next_available_at is None:
                 clear.add("next_available_at")
             else:
                 if isinstance(next_available_at, bool) or not isinstance(
                     next_available_at, (int, float)
                 ):
-                    raise ConfigError("next_available_at must be an epoch number or null")
+                    raise BadConfig("next_available_at must be an epoch number or null")
                 extra["next_available_at"] = float(next_available_at)
-        if mutex_group is not _MISSING:
+        if mutex_group is not MISSING:
             if mutex_group in (None, ""):
                 clear.add("mutex_group")
             else:
                 extra["mutex_group"] = str(mutex_group)
-        if schedule_window is not _MISSING:
+        if schedule_window is not MISSING:
             if schedule_window is None:
                 clear.add("schedule_window")
             else:
@@ -527,15 +527,15 @@ class AdminService:
             "update_reason": reason,
         }
         meta_clear: set[str] = set()
-        if priority is not _MISSING:
+        if priority is not MISSING:
             if priority is None:
                 meta_patch.pop("priority", None)
                 meta_clear.add("priority")
             else:
                 if isinstance(priority, bool) or not isinstance(priority, int):
-                    raise ConfigError("priority must be an integer or null")
+                    raise BadConfig("priority must be an integer or null")
                 meta_patch["priority"] = priority
-        if preference is not _MISSING:
+        if preference is not MISSING:
             if preference is None:
                 meta_patch.pop("preference", None)
                 meta_clear.add("preference")
@@ -543,7 +543,7 @@ class AdminService:
                 if isinstance(preference, bool) or not isinstance(
                     preference, (int, float)
                 ):
-                    raise ConfigError("preference must be a number or null")
+                    raise BadConfig("preference must be a number or null")
                 meta_patch["preference"] = float(preference)
         patch = ResourcePatch(
             payload=payload,
@@ -561,14 +561,14 @@ class AdminService:
         await self.state.cas(rid, patch)
         self.ctx.audit.record(
             operator=operator,
-            action="update_resource",
+            action="update",
             pool=self.ctx.name,
             rid=rid,
             reason=reason,
         )
         return await require_resource(self.ctx, rid)
 
-    async def switch_resource(
+    async def switch(
         self,
         rid: str,
         *,
@@ -666,7 +666,7 @@ class AdminService:
         )
         return await require_resource(self.ctx, new_id)
 
-    async def move_resource(
+    async def move(
         self,
         rid: str,
         target_pool: ResourcePool,
@@ -691,7 +691,7 @@ class AdminService:
         await self.ctx.storage.delete(self.ctx.name, rid)
         self.ctx.audit.record(
             operator=operator,
-            action="move_resource",
+            action="move",
             pool=self.ctx.name,
             rid=rid,
             reason=reason,
@@ -699,7 +699,7 @@ class AdminService:
         )
         return resource
 
-    async def recall_batch(
+    async def recall(
         self,
         batch_id: str,
         *,
@@ -710,9 +710,9 @@ class AdminService:
         """Requalify / isolate / retire every resource of a batch."""
 
         if not isinstance(batch_id, str) or not batch_id:
-            raise ConfigError("batch_id must be a non-empty string")
+            raise BadConfig("batch_id must be a non-empty string")
         if action not in ("requalify", "isolate", "retire"):
-            raise ConfigError(f"unknown recall action {action!r}")
+            raise BadConfig(f"unknown recall action {action!r}")
         report: dict[str, Any] = {
             "action": action,
             "batch_id": batch_id,
@@ -724,7 +724,7 @@ class AdminService:
                 continue
             try:
                 if action == "requalify":
-                    await self._validate_now(resource.id, operator=operator)
+                    await self._validate(resource.id, operator=operator)
                 elif action == "isolate":
                     await self._validation_fail(
                         resource.id,
@@ -752,7 +752,7 @@ class PoolAdminView:
 
     # -- validation --------------------------------------------------------
 
-    async def validate_now(
+    async def validate(
         self,
         rid: str,
         *,
@@ -760,7 +760,7 @@ class PoolAdminView:
     ) -> HealthReport:
         """Validate one resource immediately and apply the verdict."""
 
-        return await self._pool._validation.validate_now(rid, operator=operator)
+        return await self._pool._validation.validate(rid, operator=operator)
 
     async def validate_check(self, rid: str, check: str) -> HealthReport:
         """Run one named check without changing the resource state."""
@@ -849,7 +849,7 @@ class PoolAdminView:
 
         await self._pool._admin.cancel_drain(rid, operator=operator, reason=reason)
 
-    async def restore_resource(
+    async def restore(
         self,
         rid: str,
         *,
@@ -858,9 +858,9 @@ class PoolAdminView:
     ) -> None:
         """Restore an archived resource through VALIDATING."""
 
-        await self._pool._admin.restore_resource(rid, operator=operator, reason=reason)
+        await self._pool._admin.restore(rid, operator=operator, reason=reason)
 
-    async def admin_set_state(
+    async def set_state(
         self,
         rid: str,
         *,
@@ -870,7 +870,7 @@ class PoolAdminView:
     ) -> None:
         """Force a state the operator chooses; only safe targets are accepted."""
 
-        await self._pool._admin.admin_set_state(
+        await self._pool._admin.set_state(
             rid, target=target, operator=operator, reason=reason
         )
 
@@ -888,27 +888,27 @@ class PoolAdminView:
             rid, operator=operator, reason=reason, token=token
         )
 
-    async def update_resource(
+    async def update(
         self,
         rid: str,
         *,
         payload: dict[str, Any] | None = None,
         tags: frozenset[str] | None = None,
         max_slots: int | None = None,
-        usage_quota: Any = _MISSING,
-        quota_limit: Any = _MISSING,
-        expires_at: Any = _MISSING,
-        next_available_at: Any = _MISSING,
-        mutex_group: Any = _MISSING,
-        schedule_window: Any = _MISSING,
-        priority: Any = _MISSING,
-        preference: Any = _MISSING,
+        usage_quota: Any = MISSING,
+        quota_limit: Any = MISSING,
+        expires_at: Any = MISSING,
+        next_available_at: Any = MISSING,
+        mutex_group: Any = MISSING,
+        schedule_window: Any = MISSING,
+        priority: Any = MISSING,
+        preference: Any = MISSING,
         operator: str = "system",
         reason: str,
     ) -> Resource:
         """Patch scheduling fields; omitted fields keep their value."""
 
-        return await self._pool._admin.update_resource(
+        return await self._pool._admin.update(
             rid,
             payload=payload,
             tags=tags,
@@ -925,7 +925,7 @@ class PoolAdminView:
             reason=reason,
         )
 
-    async def switch_resource(
+    async def switch(
         self,
         rid: str,
         *,
@@ -934,11 +934,11 @@ class PoolAdminView:
     ) -> Resource | None:
         """Switch an ACTIVE resource to its alternate endpoint/payload."""
 
-        return await self._pool._admin.switch_resource(
+        return await self._pool._admin.switch(
             rid, operator=operator, reason=reason
         )
 
-    async def move_resource(
+    async def move(
         self,
         rid: str,
         target_pool: ResourcePool,
@@ -948,11 +948,11 @@ class PoolAdminView:
     ) -> Resource:
         """Move a resource to another pool owned by the same Purser."""
 
-        return await self._pool._admin.move_resource(
+        return await self._pool._admin.move(
             rid, target_pool, operator=operator, reason=reason
         )
 
-    async def recall_batch(
+    async def recall(
         self,
         batch_id: str,
         *,
@@ -962,13 +962,13 @@ class PoolAdminView:
     ) -> dict[str, Any]:
         """Re-quarantine or archive resources from one import batch."""
 
-        return await self._pool._admin.recall_batch(
+        return await self._pool._admin.recall(
             batch_id, action=action, operator=operator, reason=reason
         )
 
     # -- maintenance ---------------------------------------------------------
 
-    async def run_maintenance(self, name: str) -> dict[str, int]:
+    async def maintain(self, name: str) -> dict[str, int]:
         """Run one named maintenance sweep now and return its counters."""
 
         return await self._pool._maintenance.run(name)

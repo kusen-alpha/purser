@@ -16,10 +16,10 @@ from purser import Purser
 
 ps = Purser()
 
-accounts = ps.create_pool(name="accounts", kind="account", lease_ttl=300)
-proxies = ps.create_pool(name="proxies", kind="proxy", lease_ttl=300)
+accounts = ps.create_pool(name="accounts", kind="account", acquire_mode="lease", lease_ttl=300)
+proxies = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=300)
 
-await accounts.import_resources(
+await accounts.upsert(
     records=[
         {
             "id": "acct-us-1",
@@ -38,7 +38,7 @@ await accounts.import_resources(
     ]
 )
 
-await proxies.import_resources(
+await proxies.upsert(
     records=[
         {"host": "1.2.3.4", "port": 8080, "tags": ["region:us", "http"]},
         {"host": "5.6.7.8", "port": 1080, "protocol": "socks5", "tags": ["region:jp", "socks"]},
@@ -117,7 +117,7 @@ async def run_job(ps, region: str = "us"):
 | --- | --- | --- |
 | 第二个成员超时 | 释放第一个成员，抛 `BundleAcquireFailed` | 返回已获取的成员 |
 | 一个成员都未获取到 | 抛 `BundleAcquireFailed` | 同样抛错 |
-| 匹配字段缺失 | 抛 `ConfigError`（锚点资源没有该字段） | 同左 |
+| 匹配字段缺失 | 抛 `BadConfig`（锚点资源没有该字段） | 同左 |
 | 同一 `bundle_id` 重复获取 | 返回已持有的 bundle（幂等） | 同左 |
 
 `order="scarce_first"` 会优先获取候选更少的池，降低“占用热门资源后被稀缺资源阻塞”的概率；`match` 槽始终排在锚点之后。
@@ -162,7 +162,7 @@ print(await accounts.stats())
 print((await ps.report_usage(group_by="consumer"))["totals"])
 ```
 
-bundle 不迁移在途成员：备份/恢复只保存资源，不保存组合关系。进程崩溃后，成员按普通租约的 TTL 与心跳回收；`bundle_gc` 负责清理两阶段模式下的残留书签。
+bundle 不迁移在途成员：备份/恢复只保存资源，不保存组合关系。进程崩溃后，成员按普通租约的 TTL 与心跳回收；`gc_bundles` 负责清理两阶段模式下的残留书签。
 
 ## 下一步
 

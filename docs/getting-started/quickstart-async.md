@@ -7,24 +7,28 @@
 内置 `proxy` / `account` 需要真实网络或登录态才能验活。离线演示可以注册一个 `validate()` 恒为 OK 的适配器：
 
 ```python
-from purser import HealthReport, Purser, Resource, ResourceAdapter
+from dataclasses import dataclass
+from typing import Annotated
+
+from purser import HealthReport, PayloadField, Purser, Resource, ResourceAdapter
+
+
+@dataclass
+class LocalResource(Resource):
+    kind: str = "local"
+    host: Annotated[str | None, PayloadField(default="127.0.0.1")] = None
+    port: Annotated[int | None, PayloadField(coerce=int, default=80)] = None
 
 
 class LocalAdapter(ResourceAdapter):
-    kind = "local"
+    resource_class = LocalResource
     default_slots = 2
-
-    async def generate(self, spec):
-        return Resource(
-            id=spec["id"],
-            kind=self.kind,
-            payload={"host": spec.get("host", "127.0.0.1")},
-            tags=frozenset(spec.get("tags") or ()),
-        )
 
     async def validate(self, resource):
         return HealthReport.ok(latency_ms=1.0)
 ```
+
+`host` / `port` 是自定义的类型化字段：默认 `generate` 按字段名从 spec 取值，缺省时用声明的默认值，未声明的键仍进入 `payload`。spec 未带 `id` 时自动生成 uuid4 字符串。
 
 ## 2. 建池并导入资源
 
@@ -33,41 +37,57 @@ ps = Purser(maintenance_enabled=False)
 ps.register_adapter(adapter=LocalAdapter())
 pool = ps.create_pool(name="demo", kind="local")
 
-await pool.import_resources(
+await pool.upsert(
     records=[
-        {"id": "r1", "tags": ["US"]},
-        {"id": "r2", "tags": ["EU"]},
+        {"id": "r1", "tags": ["US"], "host": "10.0.0.1", "port": 9001},
+        {"id": "r2", "tags": ["EU"], "host": "10.0.0.2"},
     ]
 )
 ```
 
-导入默认 `import_validate="auto"`：这种小批量会在导入时同步验活，`import_resources`
+`host` / `port` 直接写入类型化字段；`r2` 省略 `port`，导入时按声明默认值填 80。
+
+导入默认 `import_validate="auto"`：这种小批量会在导入时同步验活，`upsert`
 返回即可分配；大批量（>10 条）自动转后台任务。导入、查询等管理面操作始终可以
 在启动之前执行，适合离线预装数据。
 
-## 3. 获取与归还
+## 3. 获取资源
 
 首次 `acquire` 会自动启动运行时，不需要显式调用 `ps.start()`：
 
-```python
-from purser import AcquireRequest, UsageOutcome
+=== "上下文管理器"
 
-async with pool.lease(req=AcquireRequest(consumer="crawler", tags=["US"])) as lease:
-    print(lease.rid, lease.payload)
-    lease.outcome = UsageOutcome.OK
+    ```python
+    from purser import AcquireRequest
 
-await ps.close()
-```
+    async with pool.lease(req=AcquireRequest(consumer="crawler", tags=["US"])) as lease:
+        print(lease.rid, lease.resource.host, lease.resource.port)
 
-`pool.lease()` 退出时自动按 `lease.outcome` 归还。需要显式控制时使用手动路径：
+    await ps.close()
+    ```
 
-```python
-lease = await pool.acquire(req=AcquireRequest(consumer="crawler-b"))
-try:
-    ...
-finally:
-    await pool.release(lease, outcome=UsageOutcome.OK, used=1)
-```
+=== "手动获取/归还"
+
+    ```python
+    from purser import AcquireRequest
+
+    lease = await pool.acquire(req=AcquireRequest(consumer="crawler", tags=["US"]))
+    try:
+        print(lease.rid, lease.resource.host, lease.resource.port)
+    finally:
+        await pool.release(lease, used=1)
+
+    await ps.close()
+    ```
+
+默认 `acquire_mode="stateless"`：租约不占槽位、不需要归还，`lease()` 退出时只把
+`outcome` 与用量反馈给调度器；手动路径的 `release()` 同样可省略。需要容量上限、
+互斥或消费者并发限制时，建池时显式传 `acquire_mode="lease"`，此时漏归还只能等
+`lease_ttl`（默认 60 秒）后被回收。`lease.resource` 是类型化快照，可直接读
+`host` / `port`；`lease.payload` 仍提供合并后的 dict 视图。
+`outcome` 默认是 `OK`，块内抛异常也不会自动改分类；只有判定资源本身不可用时才在
+`except` 中显式设置（如 `TIMEOUT` / `NETWORK_ERROR` / `BANNED`），完整分类示例见
+[租约生命周期](../guides/lease-lifecycle.md)。
 
 ## 4. 查看状态与用量
 

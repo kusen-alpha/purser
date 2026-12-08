@@ -442,7 +442,7 @@
           <label class="field"><span>quota_limit</span><input id="addQuotaLimit" type="number" min="1" placeholder="不限"></label>
           <label class="field"><span>expires_at</span><input id="addExpiresAt" type="datetime-local"></label>
           <label class="field"><span>next_available_at</span><input id="addNextAvailable" type="datetime-local"></label>
-          <label class="field"><span>priority</span><input id="addPriority" type="number" step="1" placeholder="static_priority 排序"></label>
+          <label class="field"><span>priority</span><input id="addPriority" type="number" step="1" placeholder="priority 排序"></label>
           <label class="field"><span>preference</span><input id="addPreference" type="number" step="0.1" placeholder="偏好加分"></label>
           <label class="field"><span>mutex_group</span><input id="addMutex" placeholder="同组互斥"></label>
           <label class="field"><span>可用时段开始</span><input id="addWindowStart" type="time"></label>
@@ -733,8 +733,8 @@ function renderPoolKindOptions(){
   const prev = sel.value;
   sel.innerHTML = "";
   const list = ADAPTERS.length ? ADAPTERS : [
-    {kind:"proxy", resource_class:"ProxyAdapter", default_slots:1, fields:[]},
-    {kind:"account", resource_class:"AccountAdapter", default_slots:4, fields:[]}
+    {kind:"proxy", resource_class:"ProxyResource", default_slots:1, fields:[]},
+    {kind:"account", resource_class:"AccountResource", default_slots:4, fields:[]}
   ];
   for(const t of list){
     const opt = document.createElement("option");
@@ -937,7 +937,7 @@ async function loadReport(){
       const c = p.counts || {};
       const abnormal = (c.banned || 0) + (c.quarantined || 0) + (c.quota_exhausted || 0);
       return `<tr><td class="k">${esc(p.name)}</td>` +
-        `<td>${esc(p.kind)} · 总量 ${esc(p.total || 0)} · 可分配 ${esc(p.allocatable || 0)} · ` +
+        `<td>${esc(p.kind)} · 总量 ${esc(p.total || 0)} · 开放 ${esc(p.open || 0)} · ` +
         `活跃租约 ${esc(p.active_leases || 0)} · 等待 ${esc(p.waiting || 0)} · ` +
         `异常 ${esc(abnormal)} · 平均健康 ${p.avg_health === null || p.avg_health === undefined ? "-" : esc(p.avg_health)}</td></tr>`;
     }).join("");
@@ -1487,7 +1487,7 @@ function renderKpis(stat){
     ? "-" : Math.round(Number(stat.avg_health) * 100) + "%";
   const cards = [
     ["总量", stat.total || 0, ""],
-    ["可分配", stat.allocatable || 0, "ok"],
+    ["开放", stat.open || 0, "ok"],
     ["活跃租约", stat.active_leases || 0, ""],
     ["等待中", stat.waiting || 0, stat.waiting ? "warn" : ""],
     ["平均健康", health, ""],
@@ -1567,7 +1567,7 @@ async function loadResources(){
       return loadResources();
     }
     document.getElementById("resMeta").textContent =
-      `${resTotal} 条 · 可分配 ${(counts.idle || 0) + (counts.active || 0) + (counts.full || 0)}`;
+      `${resTotal} 条 · 在役 ${(counts.idle || 0) + (counts.active || 0) + (counts.full || 0)}`;
     const rows = document.getElementById("resRows");
     if(!resources.length){
       rows.innerHTML = '<tr><td colspan="8" class="empty">没有匹配的资源</td></tr>';

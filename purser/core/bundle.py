@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from purser.core.resource import AcquireRequest, Lease
-from purser.errors import ConfigError
+from purser.errors import BadConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,25 +50,25 @@ class BundleRequest:
 
     def __post_init__(self) -> None:
         if not self.slots:
-            raise ConfigError("bundle requires at least one slot")
+            raise BadConfig("bundle requires at least one slot")
         if self.mode not in ("atomic", "best_effort"):
-            raise ConfigError("bundle mode must be 'atomic' or 'best_effort'")
+            raise BadConfig("bundle mode must be 'atomic' or 'best_effort'")
         if self.order not in ("scarce_first", "declared"):
-            raise ConfigError("bundle order must be 'scarce_first' or 'declared'")
+            raise BadConfig("bundle order must be 'scarce_first' or 'declared'")
         if self.max_retries < 0:
-            raise ConfigError("bundle max_retries must be >= 0")
+            raise BadConfig("bundle max_retries must be >= 0")
         if not isinstance(self.priority, int) or isinstance(self.priority, bool):
-            raise ConfigError("bundle priority must be an integer")
+            raise BadConfig("bundle priority must be an integer")
         if self.strict is True and self.mode == "best_effort":
-            raise ConfigError("strict (two-phase) bundles cannot use best_effort")
+            raise BadConfig("strict (two-phase) bundles cannot use best_effort")
         pools = [slot.pool for slot in self.slots]
         if len(pools) != len(set(pools)):
-            raise ConfigError("bundle slots must use distinct pools")
+            raise BadConfig("bundle slots must use distinct pools")
         for slot in self.slots:
             if slot.match is not None and not any(
                 other.pool == slot.match.anchor_pool for other in self.slots
             ):
-                raise ConfigError(
+                raise BadConfig(
                     f"bundle match anchor pool {slot.match.anchor_pool!r} "
                     "must be one of the slots"
                 )
@@ -86,13 +86,13 @@ class BundleFairness:
 
     def __post_init__(self) -> None:
         if self.per_pool_headroom < 0:
-            raise ConfigError("bundle_fairness.per_pool_headroom must be >= 0")
+            raise BadConfig("bundle_fairness.per_pool_headroom must be >= 0")
         for name in ("max_per_consumer", "max_total"):
             value = getattr(self, name)
             if value is not None and (not isinstance(value, int) or value < 1):
-                raise ConfigError(f"bundle_fairness.{name} must be a positive int or None")
+                raise BadConfig(f"bundle_fairness.{name} must be a positive int or None")
         if self.timeout is not None and self.timeout < 0:
-            raise ConfigError("bundle_fairness.timeout must be >= 0 or None")
+            raise BadConfig("bundle_fairness.timeout must be >= 0 or None")
 
 
 @dataclass(slots=True)
@@ -115,28 +115,28 @@ def bundle_request_from_dict(data: dict[str, Any]) -> BundleRequest:
 
     slots_raw = data.get("slots")
     if not isinstance(slots_raw, list) or not slots_raw:
-        raise ConfigError("bundle requires a non-empty slots list")
+        raise BadConfig("bundle requires a non-empty slots list")
     slots: list[BundleSlot] = []
     for item in slots_raw:
         if not isinstance(item, dict):
-            raise ConfigError("bundle slot must be an object")
+            raise BadConfig("bundle slot must be an object")
         pool = item.get("pool")
         if not isinstance(pool, str) or not pool:
-            raise ConfigError("bundle slot requires a pool name")
+            raise BadConfig("bundle slot requires a pool name")
         req = None
         req_raw = item.get("req")
         if req_raw is not None:
             if not isinstance(req_raw, dict):
-                raise ConfigError("bundle slot req must be an object")
+                raise BadConfig("bundle slot req must be an object")
             req = AcquireRequest(**req_raw)
         match = None
         match_raw = item.get("match")
         if match_raw is not None:
             if not isinstance(match_raw, dict):
-                raise ConfigError("bundle slot match must be an object")
+                raise BadConfig("bundle slot match must be an object")
             for key in ("anchor_pool", "from_field", "to_tag"):
                 if not isinstance(match_raw.get(key), str) or not match_raw[key]:
-                    raise ConfigError(f"bundle slot match requires {key}")
+                    raise BadConfig(f"bundle slot match requires {key}")
             match = MatchRule(
                 anchor_pool=match_raw["anchor_pool"],
                 from_field=match_raw["from_field"],
@@ -144,7 +144,7 @@ def bundle_request_from_dict(data: dict[str, Any]) -> BundleRequest:
             )
         rid = item.get("rid")
         if rid is not None and not isinstance(rid, str):
-            raise ConfigError("bundle slot rid must be a string")
+            raise BadConfig("bundle slot rid must be a string")
         slots.append(
             BundleSlot(
                 pool=pool,
@@ -158,13 +158,13 @@ def bundle_request_from_dict(data: dict[str, Any]) -> BundleRequest:
     priority = data.get("priority", 0)
     strict = data.get("strict")
     if mode not in ("atomic", "best_effort"):
-        raise ConfigError("bundle mode must be 'atomic' or 'best_effort'")
+        raise BadConfig("bundle mode must be 'atomic' or 'best_effort'")
     if order not in ("scarce_first", "declared"):
-        raise ConfigError("bundle order must be 'scarce_first' or 'declared'")
+        raise BadConfig("bundle order must be 'scarce_first' or 'declared'")
     if not isinstance(priority, int) or isinstance(priority, bool):
-        raise ConfigError("bundle priority must be an integer")
+        raise BadConfig("bundle priority must be an integer")
     if strict is not None and not isinstance(strict, bool):
-        raise ConfigError("bundle strict must be a boolean or null")
+        raise BadConfig("bundle strict must be a boolean or null")
     return BundleRequest(
         slots=tuple(slots),
         consumer=data.get("consumer"),

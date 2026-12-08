@@ -22,7 +22,7 @@ from typing import Any
 from purser.adapter_spec import load_adapter
 from purser.config import PoolConfig, parse_pool_config
 from purser.core.resource import AcquireRequest, Resource, UsageOutcome
-from purser.errors import ConfigError, LeaseLost, PurserError
+from purser.errors import BadConfig, LeaseLost, PurserError
 from purser.local.errors import SchedulerProtocolError
 from purser.local.protocol import (
     SchedulerAddress,
@@ -51,8 +51,8 @@ _POOL_CALL_METHODS = frozenset(
         "validate_jobs",
         "validate_job",
         "cancel_validate_job",
-        "validate_now",
-        "import_resources",
+        "validate",
+        "upsert",
         "generate",
         "reconfigure",
         "ban",
@@ -62,22 +62,22 @@ _POOL_CALL_METHODS = frozenset(
         "top_up",
         "drain",
         "cancel_drain",
-        "restore_resource",
-        "admin_set_state",
+        "restore",
+        "set_state",
         "force_revoke",
-        "update_resource",
-        "switch_resource",
-        "move_resource",
-        "recall_batch",
+        "update",
+        "switch",
+        "move",
+        "recall",
         "release_consumer",
-        "run_maintenance",
+        "maintain",
     }
 )
 
 # Admin methods resolve against ``pool.admin`` instead of the pool itself.
 _POOL_ADMIN_METHODS = frozenset(
     {
-        "validate_now",
+        "validate",
         "ban",
         "unban",
         "suspend",
@@ -85,14 +85,14 @@ _POOL_ADMIN_METHODS = frozenset(
         "top_up",
         "drain",
         "cancel_drain",
-        "restore_resource",
-        "admin_set_state",
+        "restore",
+        "set_state",
         "force_revoke",
-        "update_resource",
-        "switch_resource",
-        "move_resource",
-        "recall_batch",
-        "run_maintenance",
+        "update",
+        "switch",
+        "move",
+        "recall",
+        "maintain",
     }
 )
 
@@ -312,14 +312,14 @@ class _Service:
         op = request.get("op")
         try:
             if not isinstance(op, str):
-                raise ConfigError("request is missing a string 'op'")
+                raise BadConfig("request is missing a string 'op'")
             if op == "health":
                 result = self._health()
             elif op == "shutdown":
                 self._stop.set()
                 result = {"ok": True}
             elif op == "pool_names":
-                result = {"pools": self._purser.get_pool_names()}
+                result = {"pools": self._purser.pool_names()}
             elif op == "register_adapter":
                 result = self._register_adapter(request)
             elif op == "create_pool":
@@ -334,8 +334,8 @@ class _Service:
                 )
             elif op == "stats":
                 result = {"stats": self._stats(str(request["pool"]))}
-            elif op == "import":
-                result = self._import(request)
+            elif op == "upsert":
+                result = self._upsert(request)
             elif op == "generate":
                 result = self._generate(request)
             elif op == "acquire":
@@ -347,7 +347,7 @@ class _Service:
             elif op == "pool_call":
                 result = self._pool_call(request)
             else:
-                raise ConfigError(f"unknown scheduler operation {op!r}")
+                raise BadConfig(f"unknown scheduler operation {op!r}")
             return {"id": request_id, "ok": True, "result": result}
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
@@ -377,13 +377,13 @@ class _Service:
             "uptime_s": round(time.time() - self._started_at, 1),
             "storage": self._purser.storage_kind,
             "coordination": self._purser.coordination_kind,
-            "pools": self._purser.get_pool_names(),
+            "pools": self._purser.pool_names(),
         }
 
     def _register_adapter(self, request: dict[str, Any]) -> dict[str, Any]:
         spec = request.get("spec")
         if not isinstance(spec, dict):
-            raise ConfigError("register_adapter requires an adapter spec object")
+            raise BadConfig("register_adapter requires an adapter spec object")
         adapter = load_adapter(spec)
         self._purser.register_adapter(adapter)
         return {"kind": str(getattr(adapter, "kind", ""))}
@@ -393,7 +393,7 @@ class _Service:
         kind = str(request["kind"])
         raw_config = request.get("config") or {}
         if not isinstance(raw_config, dict):
-            raise ConfigError("config must be an object")
+            raise BadConfig("config must be an object")
         config = dict(raw_config)
         profile = request.get("profile")
         embedded = config.pop("profile", None)
@@ -411,7 +411,7 @@ class _Service:
         pool = self._purser.get_pool(str(request["name"]))
         config = request.get("config") or {}
         if not isinstance(config, dict):
-            raise ConfigError("config must be an object")
+            raise BadConfig("config must be an object")
         base = pool.config
         if not isinstance(base, PoolConfig):
             base = PoolConfig.from_dict(base)
@@ -434,13 +434,13 @@ class _Service:
         method = str(request.get("method") or "")
         target = pool.admin if method in _POOL_ADMIN_METHODS else pool
         if method not in _POOL_CALL_METHODS or not hasattr(target, method):
-            raise ConfigError(
+            raise BadConfig(
                 f"pool method {method!r} is not exposed over the local scheduler"
             )
         args = request.get("args") or []
         kwargs = request.get("kwargs") or {}
         if not isinstance(args, list) or not isinstance(kwargs, dict):
-            raise ConfigError("args must be a list and kwargs an object")
+            raise BadConfig("args must be a list and kwargs an object")
         if method == "describe" and args and isinstance(args[0], dict):
             # Workers send resource snapshots because live objects cannot
             # cross the IPC boundary; rebuild a generic Resource for describe.
@@ -450,12 +450,12 @@ class _Service:
         value = getattr(target, method)(*args, **kwargs)
         return {"value": _pool_value(value, pool)}
 
-    def _import(self, request: dict[str, Any]) -> dict[str, Any]:
+    def _upsert(self, request: dict[str, Any]) -> dict[str, Any]:
         pool = self._purser.get_pool(str(request["pool"]))
         records = request.get("records")
         if not isinstance(records, list):
-            raise ConfigError("records must be a list")
-        report = pool.import_resources(
+            raise BadConfig("records must be a list")
+        report = pool.upsert(
             records,
             dedup_key=str(request.get("dedup_key", "id")),
             source=str(request.get("source", "manual")),
@@ -470,7 +470,7 @@ class _Service:
         pool = self._purser.get_pool(str(request["pool"]))
         specs = request.get("specs")
         if not isinstance(specs, list):
-            raise ConfigError("specs must be a list")
+            raise BadConfig("specs must be a list")
         report = pool.generate(
             specs,
             source=str(request.get("source", "builtin")),
@@ -482,7 +482,7 @@ class _Service:
         pool_name = str(request["pool"])
         raw_request = request.get("request") or {}
         if not isinstance(raw_request, dict):
-            raise ConfigError("request must be an object")
+            raise BadConfig("request must be an object")
         key = request.get("idempotency_key")
         idem_key = f"acquire:{pool_name}:{key}" if key else None
 
@@ -519,7 +519,7 @@ class _Service:
                 try:
                     outcome = UsageOutcome(str(raw_outcome))
                 except ValueError as exc:
-                    raise ConfigError(
+                    raise BadConfig(
                         f"unknown usage outcome {raw_outcome!r}"
                     ) from exc
             result = self._release_token(
@@ -577,7 +577,7 @@ class _Service:
         if used is not None and (
             isinstance(used, bool) or not isinstance(used, int) or used < 0
         ):
-            raise ConfigError("used must be a non-negative integer")
+            raise BadConfig("used must be a non-negative integer")
         pool.renew(lease, used=used)
         return {
             "ok": True,
@@ -650,12 +650,12 @@ def _acquire_request(raw: dict[str, Any]) -> AcquireRequest:
     unknown = set(raw) - set(fields)
     if unknown:
         names = ", ".join(sorted(unknown))
-        raise ConfigError(f"acquire() got unexpected field(s): {names}")
+        raise BadConfig(f"acquire() got unexpected field(s): {names}")
     data = dict(raw)
     if "tags" in data and data["tags"] is not None:
         tags = data["tags"]
         if isinstance(tags, str) or not isinstance(tags, (list, tuple, set, frozenset)):
-            raise ConfigError("tags must be a list of strings")
+            raise BadConfig("tags must be a list of strings")
         data["tags"] = frozenset(str(tag) for tag in tags)
     return AcquireRequest(**data)
 

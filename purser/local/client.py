@@ -28,7 +28,7 @@ from purser.core.resource import (
     UsageOutcome,
 )
 from purser.core.state import ResourceState
-from purser.errors import ConfigError
+from purser.errors import BadConfig
 from purser.local.errors import (
     SchedulerProtocolError,
     SchedulerTimeout,
@@ -55,7 +55,7 @@ def _config_payload(config: Any, overrides: Mapping[str, Any]) -> dict[str, Any]
         elif isinstance(config, Mapping):
             data.update(config)
         else:
-            raise ConfigError("config must be an object or PoolConfig")
+            raise BadConfig("config must be an object or PoolConfig")
     data.update(overrides)
     return data
 
@@ -111,14 +111,9 @@ def _resource_from_dict(
         ),
         "meta": dict(data.get("meta") or {}),
     }
-    if cls is None or cls is Resource:
+    if cls is None:
         return Resource(**kwargs)
-    try:
-        return cls(**kwargs)
-    except TypeError:
-        # A custom subclass may require extra positional fields that are not
-        # part of the wire shape; fall back to the generic snapshot.
-        return Resource(**kwargs)
+    return cls(**kwargs)
 
 
 class RemoteLease:
@@ -335,9 +330,9 @@ class LocalSchedulerClient:
         """Restore ``cls`` for resources of ``kind`` acquired by this client."""
 
         if not kind:
-            raise ConfigError("resource kind must be non-empty")
+            raise BadConfig("resource kind must be non-empty")
         if not isinstance(cls, type) or not issubclass(cls, Resource):
-            raise ConfigError("resource type must be a Resource subclass")
+            raise BadConfig("resource type must be a Resource subclass")
         self._resource_types[str(kind)] = cls
 
     def _resource_cls_for(
@@ -478,7 +473,7 @@ class LocalSchedulerClient:
             try:
                 outcome = UsageOutcome(outcome)
             except ValueError as exc:
-                raise ConfigError(f"unknown usage outcome {outcome!r}") from exc
+                raise BadConfig(f"unknown usage outcome {outcome!r}") from exc
         result = self._request(
             "release",
             pool=pool,
@@ -539,7 +534,7 @@ class LocalSchedulerClient:
         elif isinstance(spec, Mapping):
             payload = dict(spec)
         else:
-            raise ConfigError("spec must be an AdapterSpec or mapping")
+            raise BadConfig("spec must be an AdapterSpec or mapping")
         return self._request("register_adapter", spec=payload, timeout=30.0)
 
     def create_pool(
@@ -622,7 +617,7 @@ class LocalSchedulerClient:
         )
         return result.get("value")
 
-    def import_resources(
+    def upsert(
         self,
         pool: str,
         records: Any,
@@ -636,7 +631,7 @@ class LocalSchedulerClient:
     ) -> dict[str, Any]:
         payload = [_record_payload(record) for record in records]
         return self._request(
-            "import",
+            "upsert",
             pool=pool,
             records=payload,
             dedup_key=dedup_key,
@@ -740,7 +735,7 @@ def resolve_address(
 ) -> SchedulerAddress:
     resolved = SchedulerAddress.from_env() if address is None else _coerce_address(address)
     if resolved is None:
-        raise ConfigError(
+        raise BadConfig(
             "no scheduler address; pass address or set "
             "PURSER_LOCAL_SCHEDULER"
         )
@@ -757,7 +752,7 @@ def init_worker(address: SchedulerAddress | dict[str, Any] | str | None = None) 
 
     resolved = _coerce_address(address) or SchedulerAddress.from_env()
     if resolved is None:
-        raise ConfigError(
+        raise BadConfig(
             "no scheduler address; pass SchedulerAddress or set "
             "PURSER_LOCAL_SCHEDULER"
         )
@@ -773,7 +768,7 @@ def get_client(
     if resolved is None:
         resolved = SchedulerAddress.from_env()
     if resolved is None:
-        raise ConfigError(
+        raise BadConfig(
             "no local scheduler address; call init_worker(address), "
             "set_default_address(address), or set PURSER_LOCAL_SCHEDULER"
         )

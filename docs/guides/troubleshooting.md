@@ -4,9 +4,9 @@
 
 ## 先确认三件事
 
-1. **运行形态**：嵌入式、LocalScheduler、REST 服务？异常类型与看日志的位置不同。
-2. **后端组合**：`storage` 与 `coordination` 是否符合预期？控制台左栏、`purser status` 或 `/service` 都会显示。
-3. **资源状态**：`purser ls <pool>` 或 `GET /pools/{pool}/resources`，先看是 `NEW`、`QUARANTINED` 还是根本没有资源。
+1. **运行形态**：嵌入式、同机多进程（`ProcessPurser`）、REST 服务？异常类型与看日志的位置不同。
+2. **后端组合**：`storage` 与 `coordination` 是否符合预期？控制台左栏或 `/service` 都会显示。
+3. **资源状态**：`GET /pools/{pool}/resources` 或控制台资源表，先看是 `NEW`、`QUARANTINED` 还是根本没有资源。
 
 ## 获取不到资源
 
@@ -15,7 +15,7 @@
 池内没有任何资源。
 
 ```bash
-purser ls proxies
+curl "http://127.0.0.1:8000/pools/proxies/resources"
 ```
 
 先导入资源。注意 `Archived` 资源仍存在但不可分配；用 `state=archived` 过滤确认。
@@ -26,7 +26,7 @@ purser ls proxies
 
 | 消息片段 | 含义 | 动作 |
 | --- | --- | --- |
-| `state=new` | 资源停在 `NEW`，没有验活任务 | `admin.validate_now()`，或改用 `import_validate="auto"` |
+| `state=new` | 资源停在 `NEW`，没有验活任务 | `admin.validate()`，或改用 `import_validate="auto"` |
 | `state=validating` | 验活尚未完成 | 等待；检查验活任务是否卡住 |
 | `tags=N` | 没有任何资源包含全部请求标签 | 检查标签拼写与导入时的 `tags` |
 | `cooldown=N` | 资源或消费者仍在冷却 | 等冷却结束，或确认是否误用了 `RATE_LIMITED` |
@@ -65,14 +65,13 @@ print(await pool.leases(rid=rid))
 
 **`IsolationConflict`**
 
-同一个 `Purser` 实例被跨线程/进程共享，或 sync 对象被 pickle。每个进程/拥有者单独创建实例；同机多进程用 `LocalScheduler` + `connect()`，见[多进程使用](multiprocessing.md)。
+同一个 `Purser` 实例被跨线程/进程共享，或 sync 对象被 pickle。每个进程/拥有者单独创建实例；同机多进程用 `ProcessPurser` / `SyncProcessPurser`（worker 侧 attach 后取池），见[多进程使用](multiprocessing.md)。
 
 ### `BackendUnavailable`
 
 存储或协调后端不可用，默认 fail-closed（`fail_open=False`）。检查：
 
 ```bash
-purser status          # 服务健康
 curl http://127.0.0.1:8000/readyz
 ```
 
@@ -82,7 +81,7 @@ curl http://127.0.0.1:8000/readyz
 
 ### 调度器通信异常
 
-只出现在 LocalScheduler / `connect()` 路径，涉及 `SchedulerUnavailable` / `SchedulerTimeout` / `SchedulerProtocolError`：
+只出现在 `ProcessPurser` / `LocalScheduler` / `connect()` / `connect_sync()` 路径，涉及 `SchedulerUnavailable` / `SchedulerTimeout` / `SchedulerProtocolError`：
 
 | 异常 | 常见原因 |
 | --- | --- |
@@ -181,12 +180,12 @@ await pool.admin.validate_check(rid=rid, check="check_name")
 - SQLite 下的 `<db>.key` 是否被删除、替换或不可读？
 - 轮换时旧密钥是否放进了 `previous_secret_keys`？
 
-密钥文件存在但不可读/损坏会直接抛 `ConfigError`，不会静默生成新钥。
+密钥文件存在但不可读/损坏会直接抛 `BadConfig`，不会静默生成新钥。
 
 ## 性能与阻塞
 
 - 获取路径上的同步 I/O 会拖垮整个事件循环；CPU 密集任务放线程池。
-- 大量同步管理操作会占满 LocalScheduler 的 IPC 队列，表现为 worker 侧 `SchedulerTimeout`。
+- 大量同步管理操作会占满调度进程的 IPC 队列，表现为 worker 侧 `SchedulerTimeout`。
 - 事件监听器超时会被暂停 10 秒；不要在监听器里做长任务。
 - 验活并发过高会打满出口带宽，表现为大量超时与隔离。
 
@@ -201,5 +200,5 @@ await pool.admin.validate_check(rid=rid, check="check_name")
    curl "http://127.0.0.1:8000/audit?limit=200"
    curl "http://127.0.0.1:8000/audit/verify"
    ```
-3. 最小化复现：单池、单资源、`import_validate="none"` + 手动 `validate_now()`，排除并发与标签因素。
+3. 最小化复现：单池、单资源、`import_validate="none"` + 手动 `validate()`，排除并发与标签因素。
 4. 附上版本、后端组合、异常类型与 `trace_id` 提问，见[常见问题](faq.md)。

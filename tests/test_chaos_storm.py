@@ -48,7 +48,7 @@ async def test_chaos_storm_invariants(storage_kind, coordination_kind):
     pool = ps.create_pool("chaos", "fakecheck", max_slots=3)
     try:
         records = [{"id": f"r{i}", "host": "127.0.0.1", "port": i} for i in range(5)]
-        await pool.import_resources(records, import_validate="on_import")
+        await pool.upsert(records, import_validate="on_import")
 
         # Fault rain: register/renew may fail ~5% of the time.
         orig_register = pool._coordination.register_lease
@@ -107,13 +107,13 @@ async def test_chaos_storm_invariants(storage_kind, coordination_kind):
                 elif op == "unban":
                     await pool.admin.unban(rid, operator="chaos", reason="rain")
                 elif op == "validate":
-                    await pool.admin.validate_now(rid)
+                    await pool.admin.validate(rid)
                 elif op == "drain":
                     await pool.admin.drain(rid, operator="chaos", reason="rain")
                 elif op == "top-up":
                     await pool.admin.top_up(rid, operator="chaos", amount=1)
                 elif op == "gc":
-                    await pool.admin.run_maintenance("quarantine_gc")
+                    await pool.admin.maintain("quarantine_gc")
             except ALLOWED_ERRORS:
                 pass
             resources = await pool.query(limit=10_000)
@@ -154,7 +154,7 @@ async def test_chaos_restart_across_churn(tmp_path, storage_kind, coordination_k
     ps1 = build()
     pool = ps1.create_pool("px", "fakecheck", max_slots=2)
     records = [{"id": f"r{i}", "host": f"1.1.1.{i}", "port": i} for i in range(4)]
-    await pool.import_resources(records, import_validate="on_import")
+    await pool.upsert(records, import_validate="on_import")
     held: list = []
     for _ in range(60):
         rid = f"r{rng.randrange(4)}"
@@ -216,7 +216,7 @@ async def test_multi_instance_chaos_no_oversell(
     pools = [ps.create_pool("shared", "fakecheck", max_slots=2) for ps in instances]
     held: list[list] = [[] for _ in range(3)]
     try:
-        await pools[0].import_resources(
+        await pools[0].upsert(
             [{"id": "r0", "host": "1.1.1.1", "port": 1}], import_validate="on_import"
         )
         for _ in range(90):

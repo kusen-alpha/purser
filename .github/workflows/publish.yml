@@ -53,6 +53,15 @@ jobs:
               lines = archive.read(metadata).decode().splitlines()
           requires = [line for line in lines if line.startswith("Requires-Python")]
           assert requires == ["Requires-Python: >=3.10"], requires
+          dist_requires = {
+              line.removeprefix("Requires-Dist: ")
+              for line in lines
+              if line.startswith("Requires-Dist: ")
+          }
+          assert dist_requires == {
+              "cryptography>=42",
+              'tzdata>=2024.1; platform_system == "Windows"',
+          }, dist_requires
           assert not any("backports.zoneinfo" in line for line in lines), lines
           PY
       - uses: actions/upload-artifact@v4

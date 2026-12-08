@@ -136,11 +136,11 @@ async def test_latency_is_ignored_for_failure_outcomes(make_pool):
 
 
 async def test_negative_latency_rejected(make_pool):
-    from purser.errors import ConfigError
+    from purser.errors import BadConfig
 
     pool = make_pool(cooldown_after_release=0.0)
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.release(lease, latency_ms=-1.0)
     await pool.release(lease)

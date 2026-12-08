@@ -20,7 +20,7 @@ def build(ctx: UiContext) -> APIRouter:
 
     @router.get("/readyz", response_model=None)
     async def readyz() -> dict[str, Any]:
-        return {"status": "ready", "pools": ps.get_pool_names()}
+        return {"status": "ready", "pools": ps.pool_names()}
 
     @router.get("/metrics")
     async def metrics() -> Response:

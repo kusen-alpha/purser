@@ -86,8 +86,18 @@ ps.register_adapter(adapter=AccountAdapter())
 默认 `validate()` **恒返回健康**，不访问网络：账号是否可用通常取决于业务系统，库不替业务做登录判断。需要真实校验时继承 `AccountAdapter` 并覆写：
 
 ```python
+from dataclasses import dataclass
+
+from purser import AccountAdapter, AccountResource, HealthReport
+
+
+@dataclass
+class MyAccountResource(AccountResource):
+    kind: str = "my-account"
+
+
 class MyAccountAdapter(AccountAdapter):
-    kind = "my-account"
+    resource_class = MyAccountResource
 
     async def validate(self, resource):
         ok = await check_login(resource.cookie)

@@ -34,10 +34,10 @@ ps = Purser(audit_path="/var/lib/purser/audit.db")
 | 动作 | 触发 |
 | --- | --- |
 | `create_pool` / `delete_pool` / `update_pool_config` | 池的创建、删除、配置热更新 |
-| `import_resources` | 导入资源 |
-| `update_resource` / `move_resource` / `switch` | 修改资源、迁移到其他池、适配器切换 |
+| `upsert` | 导入资源 |
+| `update` / `move` / `switch` | 修改资源、迁移到其他池、适配器切换 |
 | `ban` / `unban` / `suspend` / `resume` / `drain` / `cancel_drain` | 生命周期管理 |
-| `admin_set_state` / `apply_defaults` | 强制状态、补齐适配器默认值 |
+| `set_state` / `apply_defaults` | 强制状态、补齐适配器默认值 |
 | `top_up` | 配额充值 |
 | `force_revoke` | 强制撤销租约 |
 | `release_consumer` | 按消费者批量归还 |

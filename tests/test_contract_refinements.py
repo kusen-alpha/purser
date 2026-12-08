@@ -5,17 +5,16 @@ from __future__ import annotations
 import time
 
 import pytest
-from conftest import FakeChecker, seed
+from conftest import FakeChecker, FakeResource, seed
 
 from purser import (
     BackendUnavailable,
-    ConfigError,
+    BadConfig,
     LeaseView,
     NoSuitableResource,
     NotStarted,
     PoolConfig,
     PoolExhausted,
-    ProxyResource,
     PurserError,
     QuotaExceeded,
     Resource,
@@ -44,7 +43,7 @@ async def test_async_release_rejects_unknown_outcome(purser, make_pool):
     await seed(pool, 1)
     lease = await pool.acquire()
     try:
-        with pytest.raises(ConfigError):
+        with pytest.raises(BadConfig):
             await pool.release(lease, outcome="not-a-real-outcome")
     finally:
         await pool.release(lease)
@@ -54,7 +53,7 @@ def test_sync_release_accepts_wire_outcome():
     with SyncPurser(maintenance_enabled=False) as ps:
         ps.register_adapter(FakeChecker())
         pool = ps.create_pool("p", "fakecheck")
-        pool.import_resources(
+        pool.upsert(
             [{"id": "r1", "host": "127.0.0.1", "port": 8080}],
             import_validate="on_import",
         )
@@ -79,7 +78,7 @@ def test_error_registry_is_complete_and_late_bindings_work():
         SchedulerUnavailable,
     )
 
-    assert error_by_code(ConfigError.code) is ConfigError
+    assert error_by_code(BadConfig.code) is BadConfig
     assert error_by_code(NotStarted.code) is NotStarted
     assert error_by_code(SchedulerUnavailable.code) is SchedulerUnavailable
     assert error_by_code(SchedulerTimeout.code) is SchedulerTimeout
@@ -134,8 +133,11 @@ def _local_scheduler() -> LocalScheduler:
 
 
 def _seed_scheduler(sched: LocalScheduler, **config) -> None:
+    # The spawned scheduler process sees the library's stateless default; these
+    # tests assert lease semantics, so opt in explicitly.
+    config.setdefault("acquire_mode", "lease")
     sched.create_pool("p", "fakecheck", config=config)
-    sched.import_resources(
+    sched.upsert(
         "p",
         [{"id": "r1", "host": "1.2.3.4", "port": 8080}],
         import_validate="on_import",
@@ -147,13 +149,13 @@ def test_remote_lease_can_restore_a_typed_resource():
         _seed_scheduler(sched)
         client = LocalSchedulerClient(
             sched.address,
-            resource_types={"fakecheck": ProxyResource},
+            resource_types={"fakecheck": FakeResource},
         )
         try:
             lease = client.acquire("p", consumer="c", timeout=5)
-            assert isinstance(lease.resource, ProxyResource)
-            assert lease.resource.host == "1.2.3.4"
-            assert lease.resource.port == 8080
+            assert isinstance(lease.resource, FakeResource)
+            assert lease.resource.payload["host"] == "1.2.3.4"
+            assert lease.resource.payload["port"] == 8080
             lease.release()
         finally:
             client.close()
@@ -202,12 +204,12 @@ async def test_connect_exposes_an_async_pool_facade():
         pool = connect(
             "p",
             sched.address,
-            resource_types={"fakecheck": ProxyResource},
+            resource_types={"fakecheck": FakeResource},
         )
         try:
             async with pool.lease(consumer="c", timeout=5) as lease:
-                assert isinstance(lease.resource, ProxyResource)
-                assert lease.resource.host == "1.2.3.4"
+                assert isinstance(lease.resource, FakeResource)
+                assert lease.resource.payload["host"] == "1.2.3.4"
                 assert isinstance(lease, LeaseView)
             stats = await pool.stats()
             assert isinstance(stats, dict)
@@ -240,7 +242,7 @@ def test_sync_lease_matches_lease_view():
     with SyncPurser(maintenance_enabled=False) as ps:
         ps.register_adapter(FakeChecker())
         pool = ps.create_pool("p", "fakecheck")
-        pool.import_resources(
+        pool.upsert(
             [{"id": "r1", "host": "127.0.0.1", "port": 8080}],
             import_validate="on_import",
         )

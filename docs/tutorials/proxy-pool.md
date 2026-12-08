@@ -7,7 +7,8 @@
 ## 0. 准备
 
 ```bash
-pip install purser httpx
+pip install pypurser
+pip install httpx
 # 需要 SOCKS 代理时：pip install "httpx[socks]"
 ```
 
@@ -35,10 +36,11 @@ async def build_pool() -> Purser:
     pool = ps.create_pool(
         name="proxies",
         kind="proxy",
+        acquire_mode="lease",   # 本教程用到槽位、消费者上限与归还，显式启用租约模式
         lease_ttl=120,   # 一次抓取通常不超过 2 分钟
         wait_timeout=15,
     )
-    await pool.import_resources(records=PROXIES, source="tutorial")
+    await pool.upsert(records=PROXIES, source="tutorial")
     return ps
 ```
 
@@ -186,12 +188,12 @@ print(await pool.counts(by_name=True))
 print((await ps.report_usage(group_by="consumer"))["totals"])
 ```
 
-服务模式下等价入口：
+服务模式下等价入口（控制台同样提供资源表、筛选与事件流）：
 
 ```bash
-purser status
-purser ls proxies --state quarantined
-purser events proxies
+curl "http://127.0.0.1:8000/pools"
+curl "http://127.0.0.1:8000/pools/proxies/resources?state=quarantined"
+curl -N "http://127.0.0.1:8000/pools/proxies/events"
 curl "http://127.0.0.1:8000/reports/usage?group_by=consumer"
 ```
 

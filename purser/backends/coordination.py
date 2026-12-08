@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from purser.backends.base import Coordination
 from purser.core.resource import Lease
-from purser.errors import BackendUnavailable, ConfigError
+from purser.errors import BackendUnavailable, BadConfig
 
 if TYPE_CHECKING:
     from redis import asyncio as aioredis
@@ -174,7 +174,7 @@ class RedisCoordination(Coordination):
         key_prefix: str = "purser",
     ) -> None:
         if client is None and url is None:
-            raise ConfigError("RedisCoordination requires a client or url")
+            raise BadConfig("RedisCoordination requires a client or url")
 
         from redis import asyncio as aioredis
 

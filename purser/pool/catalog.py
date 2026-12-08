@@ -7,6 +7,7 @@ import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Literal, overload
 
+from purser._sentinel import MISSING
 from purser.backends.base import ResourcePatch
 from purser.config import IMPORT_VALIDATE_AUTO_MAX, ImportValidate, _coerce_kind
 from purser.core.health import Action
@@ -22,10 +23,9 @@ from purser.core.resource import (
 )
 from purser.core.state import ResourceState
 from purser.core.views import PoolStats
-from purser.errors import ConfigError, VersionConflict
+from purser.errors import BadConfig, VersionConflict
 from purser.facade._helpers import (
     _IMPORT_RESERVED,
-    _MISSING,
     _RESTORE_IDLE_STATES,
     _RESTORE_TRANSIENT_META,
     _apply_import_fields,
@@ -51,13 +51,13 @@ class CatalogService:
         state: StateOps,
         *,
         waiters: list[Any],
-        validate_now: Callable[..., Awaitable[Any]],
+        validate: Callable[..., Awaitable[Any]],
         start_validate_job: Callable[..., Any],
     ) -> None:
         self.ctx = ctx
         self.state = state
         self.waiters = waiters
-        self.validate_now = validate_now
+        self.validate = validate
         self.start_validate_job = start_validate_job
 
     async def query(
@@ -72,13 +72,13 @@ class CatalogService:
         order: str | None = None,
     ) -> list[Resource]:
         if limit < 0 or offset < 0:
-            raise ConfigError("limit and offset must be >= 0")
+            raise BadConfig("limit and offset must be >= 0")
         sort_key = sort or "id"
         if sort_key not in ("id", "health", "recent"):
-            raise ConfigError(f"unsupported sort {sort_key!r}")
+            raise BadConfig(f"unsupported sort {sort_key!r}")
         direction = (order or ("asc" if sort_key == "id" else "desc")).lower()
         if direction not in ("asc", "desc"):
-            raise ConfigError(f"unsupported order {order!r}")
+            raise BadConfig(f"unsupported order {order!r}")
         if search or sort:
             matched = await self._search_resources(states=states, tags=tags, search=search)
             if sort:
@@ -117,7 +117,7 @@ class CatalogService:
         """
 
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
-            raise ConfigError("batch_size must be an integer >= 1")
+            raise BadConfig("batch_size must be an integer >= 1")
         tag_filter: frozenset[str] | None = None
         if tags is not None:
             if isinstance(tags, str):
@@ -232,7 +232,7 @@ class CatalogService:
             "profile": self.ctx.profile,
             "total": sum(counts.values()),
             "counts": counts,
-            "allocatable": counts[ResourceState.IDLE.value]
+            "open": counts[ResourceState.IDLE.value]
             + counts[ResourceState.ACTIVE.value],
             "active_leases": len(await self.ctx.coordination.active(self.ctx.name)),
             "waiting": len(self.waiters),
@@ -259,7 +259,7 @@ class CatalogService:
 
     # -- import / generate ------------------------------------------------
 
-    async def import_resources(
+    async def upsert(
         self,
         records: Sequence[dict[str, Any] | Resource],
         *,
@@ -297,7 +297,9 @@ class CatalogService:
                     reserved = {
                         key: spec.pop(key) for key in _IMPORT_RESERVED if key in spec
                     }
-                    resource = await self.ctx.adapter.generate(spec)
+                    resource = self.ctx.adapter.adopt(
+                        await self.ctx.adapter.generate(spec)
+                    )
                     _apply_import_fields(resource, reserved)
                     explicit_slots = "max_slots" in reserved
                 else:
@@ -308,8 +310,8 @@ class CatalogService:
                 if fail_fast:
                     break
                 continue
-            value = _record_value(record, dedup_key) if dedup_key else _MISSING
-            if value is not _MISSING:
+            value = _record_value(record, dedup_key) if dedup_key else MISSING
+            if value is not MISSING:
                 resource.id = str(value)
             resource.meta.setdefault("source", source)
             resource.meta["batch_id"] = report.batch_id
@@ -362,7 +364,7 @@ class CatalogService:
                 # path must too, or re-importing a QUOTA_EXHAUSTED/SUSPENDED
                 # resource aborts the whole import.
                 try:
-                    verdict = await self.validate_now(resource.id, operator=operator)
+                    verdict = await self.validate(resource.id, operator=operator)
                 except Exception as exc:
                     report.validation.append(
                         {
@@ -398,14 +400,14 @@ class CatalogService:
         )
         self.ctx.purser.audit.record(
             operator=operator,
-            action="import_resources",
+            action="upsert",
             pool=self.ctx.name,
             detail={"report": report.to_dict(), "batch_id": report.batch_id},
         )
         return report
 
     async def generate(self, specs: Sequence[dict[str, Any] | Resource], *, source: str = "builtin", operator: str = "system") -> ImportReport:
-        return await self.import_resources(
+        return await self.upsert(
             specs, source=source, operator=operator, import_validate="on_import"
         )
 

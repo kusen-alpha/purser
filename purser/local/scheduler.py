@@ -237,8 +237,8 @@ class LocalScheduler:
     def stats(self, pool: str) -> dict[str, Any]:
         return self.client.stats(pool)
 
-    def import_resources(self, pool: str, records: Any, **kwargs: Any) -> dict[str, Any]:
-        return self.client.import_resources(pool, records, **kwargs)
+    def upsert(self, pool: str, records: Any, **kwargs: Any) -> dict[str, Any]:
+        return self.client.upsert(pool, records, **kwargs)
 
     def generate(self, pool: str, specs: Any, **kwargs: Any) -> dict[str, Any]:
         return self.client.generate(pool, specs, **kwargs)

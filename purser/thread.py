@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, TypeVar, overload
 
-from purser.errors import ConfigError, IsolationConflict
+from purser.errors import BadConfig, IsolationConflict
 from purser.isolation import PICKLE_MESSAGE
 from purser.protocols import MISSING
 from purser.sync import SyncLease, SyncPool, SyncPurser
@@ -86,10 +86,10 @@ class ThreadPool:
         value = self._pool.profile
         return None if value is None else str(value)
 
-    async def import_resources(self, records: Any, **kwargs: Any) -> Any:
+    async def upsert(self, records: Any, **kwargs: Any) -> Any:
         """Bulk import dict specs or Resources with dedup and optional validation."""
 
-        return await asyncio.to_thread(self._pool.import_resources, records, **kwargs)
+        return await asyncio.to_thread(self._pool.upsert, records, **kwargs)
 
     async def generate(self, specs: Any, **kwargs: Any) -> Any:
         """Build resources from adapter specs and import them with validation."""
@@ -97,7 +97,7 @@ class ThreadPool:
         return await asyncio.to_thread(self._pool.generate, specs, **kwargs)
 
     async def stats(self) -> Any:
-        """Totals, state counts, allocatable slots and health summary."""
+        """Totals, state counts, open resources and health summary."""
 
         return await asyncio.to_thread(self._pool.stats)
 
@@ -147,7 +147,7 @@ class ThreadPurser:
 
     def __init__(self, *, sync: SyncPurser | None = None, **kwargs: Any) -> None:
         if sync is not None and kwargs:
-            raise ConfigError("pass either sync= or SyncPurser kwargs, not both")
+            raise BadConfig("pass either sync= or SyncPurser kwargs, not both")
         self._sync = sync if sync is not None else SyncPurser(**kwargs)
         self._owned = sync is None
         self._closed = False
@@ -226,8 +226,8 @@ class ThreadPurser:
 
         return {name: ThreadPool(pool) for name, pool in self._sync.pools.items()}
 
-    def get_pool_names(self) -> list[str]:
-        return [str(name) for name in self._sync.get_pool_names()]
+    def pool_names(self) -> list[str]:
+        return [str(name) for name in self._sync.pool_names()]
 
     async def delete_pool(
         self, name: str, *, force: bool = False, operator: str = "system"

@@ -9,7 +9,7 @@ from __future__ import annotations
 import enum
 from typing import TypeVar
 
-from purser.errors import ConfigError
+from purser.errors import BadConfig
 
 
 class _Kind(str, enum.Enum):
@@ -78,6 +78,6 @@ def _coerce_kind(kind: type[_EnumT], value: object, name: str) -> _EnumT:
         return kind(value)
     except ValueError:
         choices = ", ".join(_values(kind))
-        raise ConfigError(
+        raise BadConfig(
             f"unknown {name} {value!r}; expected one of: {choices}"
         ) from None

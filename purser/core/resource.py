@@ -6,7 +6,6 @@ import enum
 import inspect
 import time
 import uuid
-import warnings
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import InitVar, asdict, dataclass, field, replace
@@ -22,10 +21,10 @@ from typing import (
 )
 from zoneinfo import ZoneInfo
 
+from purser._sentinel import MISSING
 from purser.core.meta import ResourceMeta
 from purser.core.state import ResourceState
 
-_MISSING = object()
 ResourceT = TypeVar("ResourceT", bound="Resource")
 
 # Keys the framework itself writes into ``meta`` for bookkeeping.  Users can
@@ -87,6 +86,21 @@ def _now() -> float:
 
 def new_trace_id() -> str:
     return uuid.uuid4().hex
+
+
+def declared_kind(cls: type) -> str | None:
+    """The non-empty ``kind`` default a Resource dataclass declares, if any.
+
+    Reads ``__dataclass_fields__`` rather than ``getattr(cls, "kind")``:
+    ``slots=True`` replaces the class attribute with a slot descriptor, so
+    the attribute itself no longer carries the declared default.
+    """
+
+    field_spec = getattr(cls, "__dataclass_fields__", {}).get("kind")
+    if field_spec is None:
+        return None
+    default = field_spec.default
+    return default if isinstance(default, str) and default else None
 
 
 class UsageOutcome(str, enum.Enum):
@@ -424,6 +438,12 @@ class Resource:
         cls._payload_field_map = merged
 
     def __post_init__(self, payload: dict[str, Any] | None = None) -> None:
+        expected_kind = declared_kind(type(self))
+        if expected_kind is not None and self.kind != expected_kind:
+            raise ValueError(
+                f"{type(self).__name__} kind must be {expected_kind!r}, "
+                f"got {self.kind!r}"
+            )
         # The property shadows the InitVar default, so dataclasses passes the
         # property object itself when the caller omits ``payload``.
         if not isinstance(payload, dict):
@@ -438,8 +458,8 @@ class Resource:
     ) -> None:
         data = dict(value or {})
         for name in self.typed_payload_fields:
-            incoming = data.pop(name, _MISSING)
-            if incoming is _MISSING:
+            incoming = data.pop(name, MISSING)
+            if incoming is MISSING:
                 if overwrite_typed:
                     setattr(self, name, None)
                 continue
@@ -551,8 +571,8 @@ class Resource:
         custom = data.pop("_payload", {})
         typed: dict[str, Any] = {}
         for name in self.typed_payload_fields:
-            value = data.pop(name, _MISSING)
-            if value is not _MISSING and value is not None:
+            value = data.pop(name, MISSING)
+            if value is not MISSING and value is not None:
                 typed[name] = value
         data["payload"] = {**custom, **typed}
         data["state"] = self.state.value
@@ -639,18 +659,6 @@ class Resource:
         if meta.quarantine_until is not None:
             candidates.append(meta.quarantine_until)
         return max(candidates)
-
-    def next_usable_at(
-        self, now: float | None = None, consumer: str | None = None
-    ) -> float:
-        """Deprecated alias for :meth:`usable_at`."""
-
-        warnings.warn(
-            "Resource.next_usable_at() is deprecated; use usable_at()",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.usable_at(now, consumer)
 
 
 @dataclass(slots=True)

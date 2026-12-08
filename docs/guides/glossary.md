@@ -72,7 +72,7 @@
 
 ## 调度
 
-**分配器（allocator）** — 对候选资源打分的策略：`health_weighted`（默认）/ `random` / `round_robin` / `least_loaded` / `static_priority`，也可注册自定义实现。
+**分配器（allocator）** — 对候选资源打分的策略：`health`（默认）/ `random` / `rotate` / `least` / `priority`，也可注册自定义实现。
 
 **过滤器（filter）** — 获取前的硬约束检查（状态、标签、槽位、冷却、配额、时间窗等）；被跳过的原因会出现在 `PoolExhausted` 消息中。
 
@@ -98,7 +98,7 @@
 
 **fail-closed / fail-open** — 协调层不可用时的策略：默认 fail-closed（拒绝并抛 `BackendUnavailable`）；`fail_open=True` 降级为本地模式继续数据面。
 
-**门面（facade）** — 同一内核的不同调用形态：`Purser`（异步）、`SyncPurser`（阻塞）、`ThreadPurser`（线程）、`ProcessPurser`（进程）、`RemotePool`（IPC）。
+**门面（facade）** — 同一内核的不同调用形态：`Purser`（异步）、`SyncPurser`（阻塞）、`ThreadPurser`（线程）、`ProcessPurser`（进程，异步）、`SyncProcessPurser`（进程，阻塞）、`RemotePool` / `SyncRemotePool`（IPC 池对象）。
 
 **预设（profile）** — 建池时的参数起点：`basic` / `validated` / `shared` / `long_running` / `quota` / `random` / `one_shot`；显式字段始终覆盖预设。
 

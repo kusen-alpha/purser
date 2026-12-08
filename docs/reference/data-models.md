@@ -81,7 +81,7 @@ REST 的租约视图只包含上表除 `pool`、`heartbeat_at`、`resource` 之�
 {
     "name": "proxies", "kind": "proxy", "profile": None,
     "total": 100, "counts": {"idle": 80, "active": 10, "quarantined": 5, ...},
-    "allocatable": 90, "active_leases": 12, "waiting": 3,
+    "open": 90, "active_leases": 12, "waiting": 3,
     "avg_health": 0.78, "config": {...},
 }
 ```

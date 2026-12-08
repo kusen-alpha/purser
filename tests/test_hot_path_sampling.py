@@ -191,7 +191,7 @@ async def test_acquire_uses_sampling_not_scan(purser, make_pool, storage_kind, m
 
     pool = make_pool()
     names = [f"r-{i}" for i in range(5)]
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": rid, "host": "127.0.0.1", "port": 8000} for rid in names],
         import_validate="on_import",
     )
@@ -252,7 +252,7 @@ async def test_rank_and_pick_honours_custom_pick_override():
     assert picked is not None and picked.id == "c"
 
 
-def test_round_robin_rank_and_pick_rotates():
+def test_rotate_rank_and_pick_rotates():
     allocator = RoundRobinAllocator()
     candidates = [resource("a"), resource("b"), resource("c")]
     ctx = alloc_ctx()

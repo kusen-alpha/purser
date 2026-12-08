@@ -53,20 +53,6 @@ Resource(
 | `created_at` / `updated_at` / `last_used_at` | `float` / `float` / <code>float &#124; None</code> | 从 `meta` 读取的时间戳 |
 | `user_meta` / `system_meta` | `dict` | 按业务/系统归属拆分的元数据视图 |
 
-### `normalize_payload()` {#resource-normalize-payload}
-
-**用途**：规范化类型化字段并填充默认值；批量直接赋值后调用。
-
-**签名**
-
-```python
-def normalize_payload(self, *, require: bool = False) -> None: ...
-```
-
-**参数**：`require=True` 时，缺失或空字符串的必填字段抛 `ValueError`；`0` / `False` 合法。
-
-**返回**：`None`。`adopt()` 使用 `require=True`，`hydrate()` 使用默认 `False`，保证“写入严格、读取宽容”。
-
 ### `to_dict()` {#resource-to-dict}
 
 **用途**：导出存储形态的深拷贝。
@@ -92,28 +78,6 @@ def copy_with(
 **返回**：同类型资源副本。
 
 **注意**：`dataclasses.asdict()` 会暴露 `_payload`，`dataclasses.replace(..., payload=...)` 无法正确应用类型化键，二者都不支持。请使用 `to_dict()` / `copy_with()`。
-
-### `mark_updated()` {#resource-mark-updated}
-
-**签名**：`def mark_updated(now: float | None = None) -> None`
-
-**用途**：刷新 `meta["updated_at"]`；`now` 缺省取当前时间。
-
-### `usable_at()` {#resource-usable-at}
-
-**用途**：计算资源最早可分配时刻。
-
-**签名**
-
-```python
-def usable_at(
-    self, now: float | None = None, consumer: str | None = None
-) -> float: ...
-```
-
-**参数**：`now` 为当前 epoch 秒；`consumer` 用于合并消费者级冷却。
-
-**返回**：`next_available_at`、消费者冷却和隔离结束时间的最大值。绝对 `expires_at` 是截止时间，不参与“等待到”计算，由过滤层单独处理。
 
 ## 类型化 payload
 
@@ -150,18 +114,20 @@ class SmsResource(Resource):
 
 ```python
 class ResourceAdapter:
-    kind: str = ""
-    resource_class: type[Resource] = Resource
+    resource_class: type[Resource] = Resource  # 子类必须绑定具体资源类
+    kind: str  # 只读派生值：等于 resource_class 声明的 kind
     secret_fields: tuple[str, ...] = ()
     default_slots: int = 1
 ```
 
 | 类属性 | 说明 |
 | --- | --- |
-| `kind` | 必填；建池与导入按它选择插件 |
-| `resource_class` | 存储读回时重建的类型化子类；在类体中声明，类创建后赋值不会被观察 |
+| `resource_class` | 必填；绑定的 `Resource` 子类，其 dataclass 字段 `kind` 是资源类型唯一真源 |
+| `kind` | 派生只读；类级与实例级均可读，赋值抛 `AttributeError`；适配器类体声明 `kind` 会在类创建时报 `BadConfig` |
 | `secret_fields` | 缺省由 `PayloadField(secret=True)` 推导；显式声明优先 |
 | `default_slots` | 建池未给 `max_slots` 时的默认槽位数 |
+
+类创建时校验：`resource_class` 缺失或为 `Resource` 本体、不是 `Resource` 子类、所属 dataclass 未声明 `kind` 默认值，均抛 `BadConfig`。一个资源类不能改绑第二个 kind。
 
 ### 生成与 id
 
@@ -171,31 +137,11 @@ class ResourceAdapter:
 
 **用途**：默认按声明字段把 spec 映射成类型化字段，未知键进入自定义 payload。
 
-**返回与异常**：返回通过 `adopt()` 的 `Resource`。`tags` 传字符串抛 `TypeError`；必填字段缺失或类型化失败抛 `ValueError`。需要派生 id 或非一对一映射时覆盖此方法。
-
-#### `derive_id()` {#adapter-derive-id}
-
-**签名**：`def derive_id(self, spec: dict[str, Any]) -> str`
-
-**用途**：spec 未提供 id 时生成稳定 id。默认对规范化 spec 做 SHA-256，取前 12 位并加 `kind` 前缀。
+**返回与异常**：返回通过 `adopt()` 的 `Resource`。spec 不是 dict 抛 `TypeError`；`tags` 传字符串抛 `TypeError`；必填字段缺失或类型化失败抛 `ValueError`。spec 未提供 `id` 时自动生成 uuid4 字符串（32 位 hex）。需要非一对一映射或自定义 id 规则时覆盖此方法。
 
 ### 读写边界
 
-#### `adopt()` {#adapter-adopt}
-
-**签名**：`def adopt(self, resource: Resource) -> Resource`
-
-**用途**：导入/写入边界：重建 `resource_class`，校验 kind/id/payload，并执行 `normalize_payload(require=True)`。
-
-**返回与异常**：返回类型化资源。kind 不匹配、id 为空、payload 非字典或必填字段缺失时抛 `ValueError`。
-
-#### `hydrate()` {#adapter-hydrate}
-
-**签名**：`def hydrate(self, resource: Resource) -> Resource`
-
-**用途**：读取边界：重建类型化子类并执行 `normalize_payload()`，不强制 required。
-
-**返回**：类型化资源。历史数据缺字段时仍可读取。
+适配器不直接调用 `adopt()` / `hydrate()`：导入/写入边界由内核调用 `adopt()` 重建 `resource_class` 并严格校验必填字段，读取边界由 `hydrate()` 规范化但不强制必填，保证“写入严格、读取宽容”。完整示例见[自定义资源适配器](../../guides/custom-resource-adapter.md)。
 
 ### 验活与请求校验
 
@@ -245,7 +191,7 @@ def validator(
 ) -> Callable[..., Awaitable[HealthReport]]: ...
 ```
 
-**参数**：`name` 缺省取方法名；`both=True` 时随生命周期验活自动执行，失败会短路并走正常隔离流程；`both=False` 只按名调用，不改变健康或状态。装饰的方法必须是 async。
+**参数**：`name` 缺省取方法名；`both=True` 时随生命周期验活自动执行，失败会短路并走正常隔离流程；`both=False` 只按名调用，不改变健康或状态。装饰的方法必须是 async。校验项的编排由内核在验活时完成，覆写 `validate()` 无需自行调用内部组合方法。
 
 **示例**
 
@@ -256,7 +202,7 @@ from purser import HealthReport, ResourceAdapter, validator
 
 
 class MyAdapter(ResourceAdapter):
-    kind = "my-kind"
+    resource_class = SmsResource
 
     @validator(both=True)
     async def check_expiry(self, resource):
@@ -264,14 +210,6 @@ class MyAdapter(ResourceAdapter):
             return HealthReport.fail("expired")
         return HealthReport.ok()
 ```
-
-#### `run_validators()` / `validate_with_checks()` / `run_validator()` {#adapter-run-validators}
-
-| 方法 | 签名 | 说明 |
-| --- | --- | --- |
-| `run_validators` | `async def run_validators(resource) -> HealthReport` | 按声明顺序执行所有 `both=True` 检查，首个失败短路 |
-| `validate_with_checks` | `async def validate_with_checks(resource) -> HealthReport` | 先执行自动校验，全部通过后再调用 `validate()` |
-| `run_validator` | `async def run_validator(resource, name) -> HealthReport` | 按名执行单个检查，不写健康或状态；未知名称抛 `ConfigError` |
 
 ### 公开 schema 与摘要
 
@@ -282,7 +220,7 @@ class MyAdapter(ResourceAdapter):
 | `fields` | `def fields() -> list[FieldSpec]` | 声明字段的公开 schema：`name` / `coerce` / `required` / `secret` / `default` / `doc` |
 | `validators` | `def validators() -> list[ValidatorSpec]` | 命名校验项 schema：`name` / `both` |
 
-`FieldSpec` / `ValidatorSpec` / `AdapterDefaults` 可从 `purser.adapters` 导入；UI 与 CLI 只消费这三个公开描述，不依赖适配器内部实现。
+`FieldSpec` / `ValidatorSpec` / `AdapterDefaults` 可从 `purser.adapters` 导入；UI 只消费这三个公开描述，不依赖适配器内部实现。
 
 ## `HealthReport`
 
@@ -304,8 +242,8 @@ ps.register_adapter(adapter=MyAdapter())
 pool = ps.create_pool(name="demo", kind="my-kind")
 ```
 
-同一 `kind` 重复注册会覆盖旧适配器；已存在的池继续持有创建时的适配器实例。
+同一 `kind` 重复注册会覆盖旧适配器实例，但仅当该 kind 还没有池：已存在使用该 kind 的池时 `register_adapter` 抛 `BadConfig` 并列出池名，需先删除这些池。注册表内同 kind 指向不同 `resource_class` 会直接拒绝。
 
 - `storage` 只保存通用 `Resource` 形态与合并后的 payload；读取时由 `ResourceAdapter.hydrate()` 恢复类型化子类。
 - `adopt()` 与 `hydrate()` 的分工保证“写入严格、读取宽容”：导入时缺必填字段立即失败，历史数据读取时只规范化而不拒绝。
-- 后端如何编解码 payload、密文字段与版本见[StorageBackend / Coordination](backends.md)。
+- 后端如何选择与编解码 payload、密文字段见[后端配置示例](../../guides/backend-configuration.md)。

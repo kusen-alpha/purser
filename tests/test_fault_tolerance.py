@@ -21,8 +21,8 @@ from purser.backends.base import ResourcePatch
 from purser.core.resource import AcquireRequest
 from purser.core.state import ResourceState
 from purser.errors import (
+    BadConfig,
     BadState,
-    ConfigError,
     LeaseConflict,
     NoSuitableResource,
     PoolExhausted,
@@ -178,7 +178,7 @@ async def test_waiters_never_double_issue(make_pool):
 async def test_acquire_zero_slots_rejected(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         await pool.acquire(AcquireRequest(slots=0))
     res = await pool.get(rid)
     assert res is not None and res.slots.used_slots == 0
@@ -191,11 +191,11 @@ async def test_import_fail_fast_stops_cleanly(make_pool):
         {"id": "bad-1", "host": "1.1.1.2", "port": "not-a-port"},
         {"id": "ok-2", "host": "1.1.1.3", "port": 3},
     ]
-    report = await pool.import_resources(records, fail_fast=True)
+    report = await pool.upsert(records, fail_fast=True)
     assert report.imported == 1 and len(report.errors) == 1
     assert await pool.get("ok-1") is not None
     assert await pool.get("ok-2") is None
-    report2 = await pool.import_resources([records[2]], fail_fast=True)
+    report2 = await pool.upsert([records[2]], fail_fast=True)
     assert report2.imported == 1
 
 
@@ -343,7 +343,7 @@ async def test_restart_quarantine_preserved(tmp_path, storage_kind, coordination
             pool2.name, rid, res.version, expect_state=res.state,
             patch=ResourcePatch(meta_patch={"quarantine_until": time.time() - 1.0}),
         )
-        await pool2.admin.run_maintenance("quarantine_gc")
+        await pool2.admin.maintain("quarantine_gc")
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.IDLE
     finally:
@@ -361,7 +361,7 @@ async def test_restart_secrets_decrypt(tmp_path, storage_kind):
         audit_path=path,
     )
     pool = ps1.create_pool("px", "account")
-    await pool.import_resources(
+    await pool.upsert(
         [{"id": "r1", "username": "u", "password": "hunter2"}]
     )
     await ps1.close()
@@ -398,14 +398,14 @@ async def test_repeat_import_across_restart_idempotent(tmp_path, storage_kind, c
     ps1 = _make_sqlite_purser(path, coordination_kind)
     pool = ps1.create_pool("px", "fakecheck")
     records = [{"id": f"r{i}", "host": "1.1.1.1", "port": i} for i in range(3)]
-    first = await pool.import_resources(records)
+    first = await pool.upsert(records)
     assert first.imported == 3
     await ps1.close()
 
     ps2 = _make_sqlite_purser(path, coordination_kind)
     try:
         pool2 = ps2.create_pool("px", "fakecheck")
-        second = await pool2.import_resources(records)
+        second = await pool2.upsert(records)
         assert second.imported == 0 and second.updated == 3
         resources = await pool2.query()
         assert len(resources) == 3

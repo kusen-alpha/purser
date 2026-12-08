@@ -1,7 +1,7 @@
 """Edge branches of the UI routers: validation, conflicts and SSE control flow.
 
 Happy paths live in ``test_api.py``/``test_ui_contract.py``; these tests pin the
-422/404/409 mappings, the extended ``update_resource`` fields, the drain/delete
+422/404/409 mappings, the extended ``update`` fields, the drain/delete
 state machine and the streaming generator's disconnect handling.
 """
 
@@ -127,7 +127,7 @@ def test_import_is_idempotent_and_rejects_bad_records(make_client):
 # -- resources: update / delete ---------------------------------------------
 
 
-def test_update_resource_applies_extended_fields(make_client):
+def test_update_applies_extended_fields(make_client):
     client, _ = _setup(make_client)
     url = "/pools/p/resources/r-0"
 
@@ -179,7 +179,7 @@ def test_update_resource_applies_extended_fields(make_client):
     assert res["mutex_group"] is None and res["schedule_window"] is None
 
 
-def test_update_resource_rejects_malformed_fields(make_client):
+def test_update_rejects_malformed_fields(make_client):
     client, _ = _setup(make_client)
     url = "/pools/p/resources/r-0"
     cases = [
@@ -280,7 +280,7 @@ def test_revoke_conflicts(make_client):
     assert ok.json() == {"ok": True, "revoked_token": lease["token"]}
 
 
-def test_move_resource_validation_and_success(make_client):
+def test_move_validation_and_success(make_client):
     client, _ = _setup(make_client)
     created = client.post(
         "/pools", json={"name": "q", "kind": "fakecheck"}, headers=ADMIN
@@ -395,7 +395,12 @@ def test_bundle_lease_validation_and_replay(make_client):
 
     unsatisfiable = client.post(
         url,
-        json={"bundle": {"slots": [{"pool": "p", "req": {"tags": ["missing"]}}]}},
+        json={
+            "bundle": {
+                "slots": [{"pool": "p", "req": {"tags": ["missing"]}}],
+                "timeout": 0,
+            }
+        },
         headers=ADMIN,
     )
     assert unsatisfiable.status_code == 409
@@ -423,7 +428,7 @@ def test_lease_idempotency_and_conflict(make_client):
     replayed = client.post(url, json={"rid": "r-0"}, headers=head)
     assert replayed.json()["replayed"] is True
 
-    occupied = client.post(url, json={"rid": "r-0"}, headers=ADMIN)
+    occupied = client.post(url, json={"rid": "r-0", "timeout": 0}, headers=ADMIN)
     assert occupied.status_code == 409
 
 

@@ -116,7 +116,7 @@ async def test_proxy_generate_keeps_custom_payload():
 
 async def test_import_enforces_required_fields(purser):
     pool = purser.create_pool("proxy-required", "proxy")
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [Resource(id="bad", kind="proxy", payload={"host": "1.1.1.1"})]
     )
     assert report.imported == 0
@@ -304,7 +304,7 @@ async def test_proxy_password_is_encrypted_at_rest(tmp_path):
     )
     try:
         pool = ps.create_pool("proxies", "proxy")
-        await pool.import_resources(
+        await pool.upsert(
             [{"id": "p-1", "host": "h", "port": 8080, "password": "hunter2"}]
         )
         conn = sqlite3.connect(db)
@@ -330,7 +330,6 @@ def test_custom_type_derives_secrets_and_hydrates():
         token: Annotated[str | None, PayloadField(secret=True)] = None
 
     class TokenAdapter(ResourceAdapter):
-        kind = "token"
         resource_class = TokenResource
 
         async def generate(self, spec):
@@ -356,7 +355,6 @@ async def test_default_generate_maps_spec_one_to_one():
         attempts: Annotated[int | None, PayloadField(coerce=int, default=0)] = None
 
     class CardAdapter(ResourceAdapter):
-        kind = "card"
         resource_class = CardResource
 
         async def validate(self, resource):
@@ -386,7 +384,7 @@ async def test_default_generate_maps_spec_one_to_one():
         await adapter.generate({"id": "c2", "cvv": "000"})
 
 
-async def test_default_generate_derives_stable_id():
+async def test_default_generate_uses_uuid4_when_id_omitted():
     @dataclass
     class CardResource(Resource):
         kind: str = "card"
@@ -394,7 +392,6 @@ async def test_default_generate_derives_stable_id():
         cvv: Annotated[str | None, PayloadField()] = None
 
     class CardAdapter(ResourceAdapter):
-        kind = "card"
         resource_class = CardResource
 
         async def validate(self, resource):
@@ -403,10 +400,27 @@ async def test_default_generate_derives_stable_id():
     adapter = CardAdapter()
     a = await adapter.generate({"number": "4111", "cvv": "123"})
     b = await adapter.generate({"number": "4111", "cvv": "123"})
-    c = await adapter.generate({"number": "4111", "cvv": "456"})
-    assert a.id == b.id
-    assert a.id.startswith("card-")
-    assert a.id != c.id
+    assert a.id != b.id
+    assert len(a.id) == 32 and all(c in "0123456789abcdef" for c in a.id)
+
+
+async def test_default_generate_rejects_non_dict_spec():
+    @dataclass
+    class CardResource(Resource):
+        kind: str = "card"
+        number: Annotated[str | None, PayloadField()] = None
+
+    class CardAdapter(ResourceAdapter):
+        resource_class = CardResource
+
+        async def validate(self, resource):
+            return HealthReport.ok()
+
+    adapter = CardAdapter()
+    with pytest.raises(TypeError, match="spec must be a dict"):
+        await adapter.generate([("number", "4111")])
+    with pytest.raises(TypeError, match="spec must be a dict"):
+        await adapter.generate("number=4111")
 
 
 async def test_default_generate_imports_through_pool():
@@ -417,7 +431,6 @@ async def test_default_generate_imports_through_pool():
         attempts: Annotated[int | None, PayloadField(coerce=int)] = None
 
     class CardAdapter(ResourceAdapter):
-        kind = "card"
         resource_class = CardResource
 
         async def validate(self, resource):
@@ -427,7 +440,7 @@ async def test_default_generate_imports_through_pool():
     try:
         ps.register_adapter(CardAdapter())
         pool = ps.create_pool("cards", "card")
-        report = await pool.import_resources(
+        report = await pool.upsert(
             [{"id": "c1", "number": "4111", "attempts": "2"}],
             import_validate="on_import",
         )
@@ -450,7 +463,6 @@ def test_annotated_fields_declare_schema():
         plain: str | None = None
 
     class AnnotatedCardAdapter(ResourceAdapter):
-        kind = "card"
         resource_class = AnnotatedCard
 
         async def validate(self, resource):
@@ -530,7 +542,6 @@ async def test_annotated_fields_end_to_end_import(tmp_path):
         note: str | None = None
 
     class TokenCardAdapter(ResourceAdapter):
-        kind = "tcard"
         resource_class = TokenCard
 
         async def validate(self, resource):
@@ -546,7 +557,7 @@ async def test_annotated_fields_end_to_end_import(tmp_path):
     try:
         ps.register_adapter(TokenCardAdapter())
         pool = ps.create_pool("cards", "tcard")
-        report = await pool.import_resources(
+        report = await pool.upsert(
             [{"id": "t1", "token": "hunter2", "note": "extra"}],
             import_validate="on_import",
         )
@@ -577,14 +588,18 @@ async def test_validate_defaults_to_ok():
 
 
 async def test_minimal_type_without_hooks_works_end_to_end():
+    @dataclass
+    class BareResource(Resource):
+        kind: str = "bare"
+
     class BareAdapter(ResourceAdapter):
-        kind = "bare"
+        resource_class = BareResource
 
     ps = Purser(maintenance_enabled=False)
     try:
         ps.register_adapter(BareAdapter())
         pool = ps.create_pool("bare", "bare")
-        report = await pool.import_resources(
+        report = await pool.upsert(
             [{"id": "b1", "host": "1.2.3.4"}],
             import_validate="on_import",
         )

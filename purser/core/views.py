@@ -15,7 +15,7 @@ class PoolStats(TypedDict):
     profile: str | None
     total: int
     counts: dict[str, int]
-    allocatable: int
+    open: int
     active_leases: int
     waiting: int
     avg_health: float | None
@@ -63,7 +63,7 @@ class PoolUsage(TypedDict):
     kind: str
     total: int
     counts: dict[str, int]
-    allocatable: int
+    open: int
     active_leases: int
     waiting: int
     avg_health: float | None

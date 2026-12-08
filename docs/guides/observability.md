@@ -85,7 +85,7 @@ unsubscribe = ps.bus.subscribe(on_event)
 
 至少放四组图：
 
-1. **容量**：每池 `total` / `allocatable` / `active_leases` / `waiting` / `avg_health`（来自 `/reports/usage` 的 `pools` 或 `stats()`）。
+1. **容量**：每池 `total` / `open` / `active_leases` / `waiting` / `avg_health`（来自 `/reports/usage` 的 `pools` 或 `stats()`）。
 2. **流量**：`acquire_total`、`lease_total`、`release_total` 的速率与差值。
 3. **故障**：`lease_lost_total`、`fail_open_total`、`feedback_dropped_total`、`preempt_total`。
 4. **状态**：按状态计数的资源数（`idle` / `quarantined` / `banned` / `suspended` 等）。

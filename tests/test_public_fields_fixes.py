@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import dataclass
 
 import pytest
 from conftest import seed
@@ -14,7 +15,7 @@ from purser.config import PoolConfig
 from purser.core.meta import ResourceMeta
 from purser.core.resource import AcquireRequest, Resource
 from purser.core.state import ResourceState
-from purser.errors import ConfigError, PoolExhausted
+from purser.errors import BadConfig, PoolExhausted
 
 # -- meta isolation ---------------------------------------------------------
 
@@ -113,7 +114,7 @@ def test_pool_config_ignores_legacy_meta_knob_keys():
     ],
 )
 def test_pool_config_new_knobs_reject_invalid_values(overrides):
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         PoolConfig(kind="k", **overrides)
 
 
@@ -123,7 +124,7 @@ def test_pool_config_new_knobs_reject_invalid_values(overrides):
 async def test_import_accepts_quota_limit_and_next_available_at(make_pool):
     pool = make_pool()
     hold = time.time() + 5000
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [
             {
                 "id": "q1",
@@ -174,19 +175,19 @@ async def test_meta_survives_backends_and_admin_updates(make_pool):
     res = await pool.get(rid)
     assert res is not None and isinstance(res.meta, ResourceMeta)
 
-    res = await pool.admin.update_resource(rid, priority=3, preference=0.75, reason="rank")
+    res = await pool.admin.update(rid, priority=3, preference=0.75, reason="rank")
     assert isinstance(res.meta, ResourceMeta)
     assert res.meta.priority == 3 and res.meta.preference == 0.75
 
-    res = await pool.admin.update_resource(rid, priority=None, preference=None, reason="clear")
+    res = await pool.admin.update(rid, priority=None, preference=None, reason="clear")
     assert isinstance(res.meta, ResourceMeta)
     assert res.meta.priority == 0 and res.meta.preference == 0.0
 
 
-async def test_update_resource_scheduling_keys_stay_out_of_user_meta(make_pool):
+async def test_update_scheduling_keys_stay_out_of_user_meta(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
-    await pool.admin.update_resource(
+    await pool.admin.update(
         rid,
         priority=7,
         preference=0.25,
@@ -201,18 +202,21 @@ async def test_update_resource_scheduling_keys_stay_out_of_user_meta(make_pool):
     assert res.system_meta | res.user_meta == res.meta
 
 
-async def test_switch_resource_marks_switched_from_as_system_meta():
+async def test_switch_marks_switched_from_as_system_meta():
     from conftest import FakeChecker
 
     from purser import Purser
 
+    @dataclass(slots=True)
+    class SwitcherResource(Resource):
+        kind: str = "switcher"
+
     class SwitchingChecker(FakeChecker):
-        kind = "switcher"
+        resource_class = SwitcherResource
 
         async def switch(self, resource):
-            return Resource(
+            return SwitcherResource(
                 id="r2",
-                kind=self.kind,
                 payload=dict(resource.payload),
                 tags=resource.tags,
             )
@@ -222,11 +226,11 @@ async def test_switch_resource_marks_switched_from_as_system_meta():
     await ps.start()
     try:
         pool = ps.ensure_pool("sw", "switcher")
-        await pool.import_resources(
+        await pool.upsert(
             [{"id": "r1", "host": "127.0.0.1", "port": 1}],
             import_validate="on_import",
         )
-        switched = await pool.admin.switch_resource("r1", operator="ops", reason="rotate")
+        switched = await pool.admin.switch("r1", operator="ops", reason="rotate")
         assert switched is not None and switched.id == "r2"
         res = await pool.get("r2")
         assert res is not None
@@ -236,10 +240,10 @@ async def test_switch_resource_marks_switched_from_as_system_meta():
         await ps.close()
 
 
-async def test_update_resource_sets_and_clears_quota_limit_and_hold(make_pool):
+async def test_update_sets_and_clears_quota_limit_and_hold(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
-    await pool.admin.update_resource(
+    await pool.admin.update(
         rid,
         quota_limit=4,
         next_available_at=time.time() + 100,
@@ -251,7 +255,7 @@ async def test_update_resource_sets_and_clears_quota_limit_and_hold(make_pool):
     assert res.quota is not None and res.quota.limit == 4
     assert res.next_available_at is not None
 
-    await pool.admin.update_resource(
+    await pool.admin.update(
         rid,
         quota_limit=None,
         next_available_at=None,
@@ -264,11 +268,11 @@ async def test_update_resource_sets_and_clears_quota_limit_and_hold(make_pool):
     assert res.next_available_at is None
 
 
-async def test_update_resource_rejects_invalid_quota_limit(make_pool):
+async def test_update_rejects_invalid_quota_limit(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
-    with pytest.raises(ConfigError):
-        await pool.admin.update_resource(rid, quota_limit=0, reason="bad")
+    with pytest.raises(BadConfig):
+        await pool.admin.update(rid, quota_limit=0, reason="bad")
 
 
 # -- pool default backfill ---------------------------------------------------
@@ -276,7 +280,7 @@ async def test_update_resource_rejects_invalid_quota_limit(make_pool):
 
 async def test_apply_defaults_fills_only_missing_values(make_pool):
     pool = make_pool()
-    report = await pool.import_resources(
+    report = await pool.upsert(
         [
             {"id": "a", "host": "127.0.0.1", "port": 1, "usage_quota": 10},
             {"id": "b", "host": "127.0.0.1", "port": 2},
@@ -318,7 +322,7 @@ async def test_expire_gc_is_disabled_by_default(make_pool):
     )
     with pytest.raises(PoolExhausted):
         await pool.acquire(AcquireRequest(timeout=0.05))
-    result = await pool.admin.run_maintenance("expire_gc")
+    result = await pool.admin.maintain("expire_gc")
     assert result == {"expire_gc": 0}
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.SUSPENDED
@@ -341,7 +345,7 @@ async def test_expire_gc_archives_expired_resources_past_retention(make_pool):
     assert res is not None and res.state is ResourceState.SUSPENDED
     assert res.meta.get("expired_at") is not None
 
-    result = await pool.admin.run_maintenance("expire_gc")
+    result = await pool.admin.maintain("expire_gc")
     assert result == {"expire_gc": 1}
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.ARCHIVED
@@ -351,7 +355,7 @@ async def test_expire_gc_leaves_manually_suspended_resources_alone(make_pool):
     pool = make_pool(expired_retention=0.0)
     [rid] = await seed(pool, n=1)
     await pool.admin.suspend(rid, operator="ops", reason="manual hold")
-    result = await pool.admin.run_maintenance("expire_gc")
+    result = await pool.admin.maintain("expire_gc")
     assert result == {"expire_gc": 0}
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.SUSPENDED
@@ -371,7 +375,7 @@ async def test_expire_gc_respects_retention_within_window(make_pool):
     )
     with pytest.raises(PoolExhausted):
         await pool.acquire(AcquireRequest(timeout=0.05))
-    result = await pool.admin.run_maintenance("expire_gc")
+    result = await pool.admin.maintain("expire_gc")
     assert result == {"expire_gc": 0}
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.SUSPENDED
@@ -380,7 +384,7 @@ async def test_expire_gc_respects_retention_within_window(make_pool):
 # -- REST surface ------------------------------------------------------------
 
 
-def test_ui_update_resource_exposes_quota_limit_and_hold(make_client):
+def test_ui_update_exposes_quota_limit_and_hold(make_client):
     client, _ = make_client()
     head = {"Authorization": "Bearer admin-key"}
     created = client.post(

@@ -26,7 +26,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install
-        run: pip install -e ".[dev]" pip-audit
+        run: pip install -e . -r requirements-dev.txt pip-audit
       - name: Audit installed dependencies
         run: pip-audit --skip-editable
 

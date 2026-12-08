@@ -83,7 +83,7 @@ curl -X PUT http://127.0.0.1:8000/pools/proxies/resources/r1 \
   }'
 ```
 
-忙时（有活跃租约）修改 `max_slots` 等会返回 `409`。`payload` / `tags` 为整体替换语义。`schedule_window` 必须传 `["HH:MM", "HH:MM"]`；开始时间晚于结束时间表示跨夜窗口；传 `null` 清除。`priority`（`static_priority` 分配器）与 `preference`（偏好加分）同样支持省略保持、传 `null` 清除；导入记录中也接受这两个字段。
+忙时（有活跃租约）修改 `max_slots` 等会返回 `409`。`payload` / `tags` 为整体替换语义。`schedule_window` 必须传 `["HH:MM", "HH:MM"]`；开始时间晚于结束时间表示跨夜窗口；传 `null` 清除。`priority`（仅 `priority` 分配器读取）与 `preference`（偏好加分）同样支持省略保持、传 `null` 清除；导入记录中也接受这两个字段。
 
 ## 删除
 

@@ -9,7 +9,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
-from purser.errors import BadPayload, ConfigError
+from purser.errors import BadConfig, BadPayload
 
 logger = logging.getLogger("purser")
 
@@ -60,12 +60,12 @@ class SecretCodec:
                     "encrypted payloads will be unreadable after restart"
                 )
         if len(self.key) not in (16, 24, 32):
-            raise ConfigError("PURSER_SECRET_KEY must be 16/24/32 bytes (or base64)")
+            raise BadConfig("PURSER_SECRET_KEY must be 16/24/32 bytes (or base64)")
         ring: dict[str, bytes] = {}
         for key_id, value in self.previous_keys.items():
             raw_key = self._parse_key(value) if isinstance(value, str) else value
             if len(raw_key) not in (16, 24, 32):
-                raise ConfigError(
+                raise BadConfig(
                     f"previous key {key_id!r} must be 16/24/32 bytes (or base64)"
                 )
             ring[str(key_id)] = raw_key
@@ -83,7 +83,7 @@ class SecretCodec:
             decoded = b""
         if len(decoded) in (16, 24, 32):
             return decoded
-        raise ConfigError(
+        raise BadConfig(
             "PURSER_SECRET_KEY must be 16/24/32 raw bytes or base64-encoded"
         )
 
@@ -166,15 +166,15 @@ def load_or_create_key(store_path: str) -> bytes | None:
     except OSError as exc:
         # A key file that exists but cannot be read must not be replaced:
         # a fresh key would make every stored payload undecryptable.
-        raise ConfigError(f"cannot read key file {keyfile!r}: {exc}") from exc
+        raise BadConfig(f"cannot read key file {keyfile!r}: {exc}") from exc
     if raw is not None:
         if len(raw) != 32:
-            raise ConfigError(f"corrupt key file {keyfile!r}: expected 32 bytes")
+            raise BadConfig(f"corrupt key file {keyfile!r}: expected 32 bytes")
         return raw
     key = os.urandom(32)
     try:
         with open(keyfile, "wb") as fh:
             fh.write(key)
     except OSError as exc:
-        raise ConfigError(f"cannot persist key file {keyfile!r}: {exc}") from exc
+        raise BadConfig(f"cannot persist key file {keyfile!r}: {exc}") from exc
     return key

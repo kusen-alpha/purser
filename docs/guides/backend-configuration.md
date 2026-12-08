@@ -1,6 +1,6 @@
 # 后端配置示例
 
-Purser 把状态拆成两个独立平面：**存储层（storage）** 保存资源主数据、状态、槽位与密文；**协调层（coordination）** 跟踪在途租约、心跳与唤醒。后端按**池**配置，`Purser(...)` 只是建池时的默认值。两平面的丢失语义见 [多实例部署](multi-instance.md)，字段级说明见 [配置参考](../reference/configuration.md) 与 [后端契约](../reference/python-api/backends.md)。
+Purser 把状态拆成两个独立平面：**存储层（storage）** 保存资源主数据、状态、槽位与密文；**协调层（coordination）** 跟踪在途租约、心跳与唤醒。后端按**池**配置，`Purser(...)` 只是建池时的默认值。两平面的丢失语义见 [多实例部署](multi-instance.md)，字段级说明见 [配置参考](../reference/configuration.md)。
 
 ## 场景一：本地开发（内存存储 + 内存协调）
 
@@ -43,7 +43,7 @@ purser serve
 
 准备与注意：
 
-- `storage="sqlite"` 必须提供 `sqlite_path`，否则抛 `ConfigError`，不会静默退回内存；
+- `storage="sqlite"` 必须提供 `sqlite_path`，否则抛 `BadConfig`，不会静默退回内存；
 - `sqlite_path` 没有默认值，想持久化必须显式给文件路径；
 - 敏感字段在库内 AES-GCM 加密，密钥由 `PURSER_SECRET_KEY` 提供，或用 sqlite 同目录自动生成的密钥；
 - 数据库文件要纳入备份与权限管理，见 [运维操作](operations.md)。
@@ -53,6 +53,7 @@ purser serve
 多个进程共享同一批资源：存储用共享的 sqlite/mysql，调度用 redis。协调 Redis 必须按持久化组件部署（AOF），不能当纯缓存。
 
 ```bash
+pip install "redis>=5"   # 协调层客户端（redis-py 自带 asyncio）
 export PURSER_STORAGE=sqlite
 export PURSER_SQLITE_PATH=/var/lib/purser/purser.db
 export PURSER_COORDINATION=redis                 # 必须显式切换，光有 URL 不够
@@ -63,7 +64,7 @@ purser serve --host 0.0.0.0 --port 8000
 MySQL 版本：
 
 ```bash
-pip install "purser[mysql]"
+pip install aiomysql
 export PURSER_STORAGE=mysql
 export PURSER_MYSQL_URL=mysql://purser:secret@mysql.example:3306/purser
 export PURSER_COORDINATION=redis

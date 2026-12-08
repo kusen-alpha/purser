@@ -1,28 +1,27 @@
 # 配置
 
-配置分三层：**部署环境变量 / CLI 参数**决定进程如何连接后端；**`PoolConfig`** 决定单个池如何调度；**单次调用参数**（如 `AcquireRequest`）只影响本轮请求。
+配置分三层：**部署环境变量 / `purser serve` 参数**决定进程如何连接后端；**`PoolConfig`** 决定单个池如何调度；**单次调用参数**（如 `AcquireRequest`）只影响本轮请求。
 
 ## 环境变量
 
 | 变量 | 作用 | 默认 |
 | --- | --- | --- |
 | `PURSER_STORAGE` | 存储层 | `memory` |
-| `PURSER_SQLITE_PATH` | SQLite 文件 | 无默认；`PURSER_STORAGE=sqlite` 时必填，否则抛 `ConfigError` |
+| `PURSER_SQLITE_PATH` | SQLite 文件 | 无默认；`PURSER_STORAGE=sqlite` 时必填，否则抛 `BadConfig` |
 | `PURSER_COORDINATION` | 协调层 | `memory` |
 | `PURSER_REDIS_URL` | Redis 连接串；**不会**自动切换协调层 | — |
 | `PURSER_MYSQL_URL` | MySQL 连接串 | — |
 | `PURSER_AUDIT_PATH` | 审计落库路径 | — |
 | `PURSER_SECRET_KEY` | payload 加密主密钥 | — |
-| `PURSER_API_KEY` | REST admin 密钥；CLI 也读取 | — |
+| `PURSER_API_KEY` | REST admin 密钥 | — |
 | `PURSER_READONLY_KEY` | REST 只读密钥 | — |
 | `PURSER_POOLS_FILE` | 启动时恢复池配置的 JSON 文件 | — |
-| `PURSER_URL` | CLI 的 `--base-url` 默认值 | `http://127.0.0.1:8000` |
 | `PURSER_ALLOW_SHARED_BACKENDS` | 仅测试脚手架：放宽同进程后端身份校验 | 未设置 |
 
 `purser serve` 的参数优先于环境变量。多实例必须同时设置 `PURSER_COORDINATION=redis`。
 
 `PURSER_SECRET_KEY` 未设置且使用 SQLite 时，密钥从 `<db 路径>.key` 读取；仅当该文件
-不存在时才创建。文件存在但不可读、损坏或写不进去会直接抛 `ConfigError`，不会静默
+不存在时才创建。文件存在但不可读、损坏或写不进去会直接抛 `BadConfig`，不会静默
 换钥。两者都没有时生成临时密钥并记录 warning，该密钥不跨重启。
 
 ## PoolConfig
@@ -34,9 +33,11 @@
 最基础的接入不需要先构造 `PoolConfig`，也不需要学习预设：
 
 ```python
-pool = ps.create_pool(name="proxies", kind="proxy", lease_ttl=120, max_slots=4)
-pool = ps.create_pool(name="accounts", kind="account", config={"lease_ttl": 120})
+pool = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120, max_slots=4)
+pool = ps.create_pool(name="accounts", kind="account", config={"acquire_mode": "lease", "lease_ttl": 120})
 ```
+
+`max_slots`、`lease_ttl`、`max_leases_per_consumer`、`mutex_group` 等容量/互斥相关参数只在 `acquire_mode="lease"` 下生效；默认 `stateless` 是抽样模式。
 
 需要一套常见默认值时，再按名称选择预设；预设只是起点，显式 `config` 与关键字参数始终覆盖它：
 
@@ -64,9 +65,9 @@ REST 与浏览器控制台使用同一份契约：`GET /config/schema` 返回字
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `allocator` | `health_weighted` | `random` / `round_robin` / `least_loaded` / `static_priority`；也可用 `register_allocator` 注册自定义实现 |
+| `allocator` | `health` | `random` / `rotate` / `least` / `priority`；也可用 `register_allocator` 注册自定义实现 |
 | `scheduler` | `priority_quota` | `fifo`（严格到达顺序）/ `token_bucket`（配合 `rate_limit`、`rate_burst` 做每消费者限速） |
-| `acquire_mode` | `lease` | `stateless`：只取样不占用槽位，无需归还（归还仅用于反馈用量与健康） |
+| `acquire_mode` | `stateless` | `stateless`：只取样不占用槽位，无需归还（归还仅用于反馈用量与健康）；`lease`：占有租约，受容量/互斥/消费者上限约束 |
 | `max_leases_per_consumer` | `None` | 单消费者同时持有的租约上限；`None` 不限制 |
 | `rate_limit` | `None` | `token_bucket` 下每消费者每秒的获取次数（req/s） |
 | `rate_burst` | `None` | 令牌桶突发容量；默认取 `ceil(rate_limit)` |

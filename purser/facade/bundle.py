@@ -30,9 +30,9 @@ from purser.core.resource import (
 )
 from purser.core.state import ResourceState
 from purser.errors import (
+    BadConfig,
     BundleAcquireFailed,
     BundleQuotaExceeded,
-    ConfigError,
     PoolEmpty,
     PoolExhausted,
     ResourceBusy,
@@ -315,7 +315,7 @@ class BundleService:
             req.strict if req.strict is not None else self.ps.bundle_mode == "two_phase"
         )
         if strict and req.mode == "best_effort":
-            raise ConfigError("strict (two-phase) bundles cannot use best_effort")
+            raise BadConfig("strict (two-phase) bundles cannot use best_effort")
         store: BundleStore | None = None
         if strict or self.ps.bundle_fairness is not None:
             store = await self.ensure_store()
@@ -326,7 +326,7 @@ class BundleService:
             existing: BundleLease = self.ps._bundles[req.bundle_id]
             if existing.consumer == req.consumer:
                 return existing
-            raise ConfigError(f"bundle id {req.bundle_id!r} is already in use")
+            raise BadConfig(f"bundle id {req.bundle_id!r} is already in use")
         pools = tuple(sorted(slot.pool for slot in req.slots))
         marker_ttl = (
             self.ps.fairness_ttl
@@ -370,7 +370,7 @@ class BundleService:
                                 None,
                             )
                             if anchor is None:
-                                raise ConfigError(
+                                raise BadConfig(
                                     "bundle match anchor pool "
                                     f"{slot.match.anchor_pool!r} must be acquired "
                                     "before the matched slot"
@@ -379,7 +379,7 @@ class BundleService:
                                 anchor.resource, slot.match
                             ) if anchor.resource is not None else None
                             if value is None:
-                                raise ConfigError(
+                                raise BadConfig(
                                     "bundle match field "
                                     f"{slot.match.from_field!r} missing on "
                                     f"resource {anchor.rid!r}"
@@ -501,7 +501,7 @@ class BundleService:
                         await pool.admin.force_revoke(
                             member.rid,
                             operator="system",
-                            reason="bundle_gc",
+                            reason="gc_bundles",
                             token=member.token,
                         )
                         revoked += 1
@@ -532,7 +532,7 @@ class BundleService:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception("bundle_gc sweep failed")
+                logger.exception("gc_bundles sweep failed")
 
     def _bundle_match_value(self, resource: Resource, rule: Any) -> str | None:
         value = getattr(resource, rule.from_field, None)

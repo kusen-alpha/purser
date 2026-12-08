@@ -39,23 +39,23 @@ def ctx(req: AcquireRequest | None = None) -> AllocationContext:
     )
 
 
-def test_health_weighted_prefers_healthy():
+def test_health_prefers_healthy():
     candidates = [resource("low", health=0.1), resource("high", health=0.99)]
     ranked = HealthWeightedAllocator().rank(candidates, ctx())
     assert ranked[0][0].id == "high"
 
 
-def test_health_weighted_pick_returns_candidate():
+def test_health_pick_returns_candidate():
     candidates = [resource("a", health=0.7), resource("b", health=0.5)]
     picked = HealthWeightedAllocator().pick(candidates, ctx())
     assert picked.id in {"a", "b"}
 
 
-def test_health_weighted_pick_empty():
+def test_health_pick_empty():
     assert HealthWeightedAllocator().pick([], ctx()) is None
 
 
-def test_round_robin_rotates():
+def test_rotate_rotates():
     candidates = [resource("a"), resource("b"), resource("c")]
     allocator = RoundRobinAllocator()
     first = allocator.pick(candidates, ctx())
@@ -64,7 +64,7 @@ def test_round_robin_rotates():
     assert first.id != second.id
 
 
-def test_least_loaded_prefers_idle():
+def test_least_prefers_idle():
     candidates = [
         resource("busy", used=3, max_slots=5),
         resource("idle", used=0, max_slots=5),

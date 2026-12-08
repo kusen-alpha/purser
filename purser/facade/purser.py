@@ -54,8 +54,8 @@ from purser.core.views import (
 )
 from purser.crypto import SecretCodec, load_or_create_key
 from purser.errors import (
+    BadConfig,
     BadState,
-    ConfigError,
     IsolationConflict,
     PoolExists,
     PoolNotFound,
@@ -112,12 +112,12 @@ class Purser:
         fairness_ttl: float = 300.0,
     ) -> None:
         if default_adapters not in ("global", "builtin", "none"):
-            raise ConfigError(
+            raise BadConfig(
                 "default_adapters must be 'global', 'builtin' or 'none'"
             )
         self.bundle_mode = _coerce_kind(BundleMode, bundle_mode, "bundle_mode")
         if reservation_ttl <= 0 or bundle_gc_interval <= 0 or fairness_ttl <= 0:
-            raise ConfigError(
+            raise BadConfig(
                 "reservation_ttl / bundle_gc_interval / fairness_ttl must be > 0"
             )
         self._isolation = IsolationGuard(self)
@@ -207,6 +207,15 @@ class Purser:
 
     def register_adapter(self, adapter: ResourceAdapter) -> None:
         self._ensure_process()
+        kind = adapter.kind
+        clashes = sorted(
+            name for name, pool in self._pools.items() if pool.kind == kind
+        )
+        if clashes:
+            raise BadConfig(
+                f"kind {kind!r} already serves pool(s) {', '.join(clashes)}; "
+                "delete those pools before registering a new adapter"
+            )
         identity = resource_adapter_identity(adapter)
         self._isolation.claim_many([identity])
         try:
@@ -249,7 +258,7 @@ class Purser:
             return MemoryStorage()
         if cfg.storage == "sqlite":
             if not self.sqlite_path:
-                raise ConfigError(
+                raise BadConfig(
                     "storage='sqlite' requires sqlite_path; refusing to fall "
                     "back to a silent in-memory database"
                 )
@@ -262,7 +271,7 @@ class Purser:
             from purser.backends.mysql import MySqlStorage
 
             if cfg.secret_fields and self._codec.ephemeral:
-                raise ConfigError(
+                raise BadConfig(
                     "storage='mysql' with secret_fields requires an explicit "
                     "secret_key (or PURSER_SECRET_KEY); an ephemeral key would "
                     "make encrypted payloads unreadable by other instances"
@@ -273,7 +282,7 @@ class Purser:
                 codec=self._codec,
                 secret_fields=cfg.secret_fields,
             )
-        raise ConfigError(f"unknown storage {cfg.storage!r}")
+        raise BadConfig(f"unknown storage {cfg.storage!r}")
 
     def _make_coordination(self, cfg: PoolConfig) -> Coordination:
         if cfg.coordination == "memory":
@@ -283,7 +292,7 @@ class Purser:
                 url=self.redis_url,
                 client=self.redis_client,
             )
-        raise ConfigError(f"unknown coordination {cfg.coordination!r}")
+        raise BadConfig(f"unknown coordination {cfg.coordination!r}")
 
     def create_pool(
         self,
@@ -394,13 +403,18 @@ class Purser:
         """Return pool ``name``, creating it with ``kind`` when absent.
 
         Existing pools win: ``config`` / ``profile`` / ``overrides`` are ignored
-        for a pool that already exists. Use :meth:`create_pool` when creating a
-        duplicate should raise ``PoolExists``.
+        for a pool that already exists, but ``kind`` must still match. Use
+        :meth:`create_pool` when creating a duplicate should raise
+        ``PoolExists``.
         """
 
         self._ensure_process()
         existing = self._pools.get(name)
         if existing is not None:
+            if existing.kind != kind:
+                raise BadConfig(
+                    f"pool {name!r} serves kind {existing.kind!r}, not {kind!r}"
+                )
             return existing
         return self.create_pool(
             name, kind, config=config, profile=profile, **overrides
@@ -412,7 +426,7 @@ class Purser:
 
         return dict(self._pools)
 
-    def get_pool_names(self) -> list[str]:
+    def pool_names(self) -> list[str]:
         return list(self._pools)
 
     # -- cross-pool bundles -----------------------------------------
@@ -464,7 +478,7 @@ class Purser:
             used_by_pool=used_by_pool,
         )
 
-    async def bundle_gc(self) -> dict[str, int]:
+    async def gc_bundles(self) -> dict[str, int]:
         """Keep live bundle markers fresh, then sweep expired reservations."""
 
         return await self._bundle_service.gc()
@@ -490,18 +504,18 @@ class Purser:
 
         self._ensure_process()
         if group_by not in ("consumer", "target", "pool", "kind"):
-            raise ConfigError(
+            raise BadConfig(
                 f"unknown group_by {group_by!r}; use consumer/target/pool/kind"
             )
         if not isinstance(limit, int) or limit < 1:
-            raise ConfigError("limit must be an integer >= 1")
+            raise BadConfig("limit must be an integer >= 1")
         for name, value in (("since", since), ("until", until)):
             if value is not None and (
                 not isinstance(value, (int, float)) or not math.isfinite(value)
             ):
-                raise ConfigError(f"{name} must be a finite epoch")
+                raise BadConfig(f"{name} must be a finite epoch")
         if since is not None and until is not None and since > until:
-            raise ConfigError("since must be <= until")
+            raise BadConfig("since must be <= until")
         names = [pool] if pool else list(self._pools)
         for name in names:
             if name not in self._pools:
@@ -536,7 +550,7 @@ class Purser:
                     "kind": item.cfg.kind,
                     "total": sum(stats["counts"].values()),
                     "counts": stats["counts"],
-                    "allocatable": stats["allocatable"],
+                    "open": stats["open"],
                     "active_leases": stats["active_leases"],
                     "waiting": stats["waiting"],
                     "avg_health": stats["avg_health"],
@@ -626,7 +640,7 @@ class Purser:
         )
         return document
 
-    async def restore_backup(
+    async def restore(
         self,
         document: dict[str, Any],
         *,
@@ -645,18 +659,18 @@ class Purser:
 
         self._ensure_process()
         if conflict not in ("skip", "overwrite"):
-            raise ConfigError("conflict must be 'skip' or 'overwrite'")
+            raise BadConfig("conflict must be 'skip' or 'overwrite'")
         if not isinstance(document, dict):
-            raise ConfigError("backup document must be an object")
+            raise BadConfig("backup document must be an object")
         if document.get("format") != BACKUP_FORMAT:
-            raise ConfigError("backup document has an unknown format")
+            raise BadConfig("backup document has an unknown format")
         if document.get("version") != BACKUP_VERSION:
-            raise ConfigError(
+            raise BadConfig(
                 f"unsupported backup version {document.get('version')!r}"
             )
         entries = document.get("pools")
         if not isinstance(entries, list):
-            raise ConfigError("backup.pools must be a list")
+            raise BadConfig("backup.pools must be a list")
 
         created_pools: list[str] = []
         reused_pools: list[str] = []

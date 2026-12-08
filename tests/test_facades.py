@@ -15,7 +15,7 @@ from purser import (
     ThreadPool,
     ThreadPurser,
 )
-from purser.errors import ConfigError, IsolationConflict, PoolExists, PoolNotFound
+from purser.errors import BadConfig, IsolationConflict, PoolExists, PoolNotFound
 
 
 def test_embedded_alias_is_purser():
@@ -32,9 +32,9 @@ def test_adapter_spec_rejects_locals_and_non_json():
     class LocalAdapter(FacadeAdapter):
         pass
 
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         AdapterSpec.of(LocalAdapter)
-    with pytest.raises(ConfigError):
+    with pytest.raises(BadConfig):
         AdapterSpec.of(FacadeAdapter, marker=object())
 
 
@@ -43,14 +43,14 @@ async def test_thread_facade_data_plane():
         ps.register_adapter(FacadeAdapter())
         pool = ps.create_pool("devices", "facade")
         assert isinstance(pool, ThreadPool)
-        assert ps.get_pool_names() == ["devices"]
+        assert ps.pool_names() == ["devices"]
         assert list(ps.pools) == ["devices"]
         assert ps.pools["devices"].name == "devices"
         assert ps.get_pool("devices").name == "devices"
         assert ps.get_pool("devices").kind == "facade"
         assert ps.get_pool("missing", default=None) is None
 
-        report = await pool.import_resources([{"id": "a", "host": "10.0.0.1"}])
+        report = await pool.upsert([{"id": "a", "host": "10.0.0.1"}])
         assert report.imported == 1, report
 
         async with pool.lease(consumer="tests") as lease:
@@ -62,7 +62,7 @@ async def test_thread_facade_data_plane():
 
         removed = await ps.delete_pool("devices", force=True)
         assert removed["removed"] == 1, removed
-        assert ps.get_pool_names() == []
+        assert ps.pool_names() == []
         assert ps.pools == {}
         assert ps.get_pool("devices", default=None) is None
 
@@ -83,9 +83,11 @@ async def test_thread_facade_ensure_pool_is_idempotent():
     async with ThreadPurser() as ps:
         ps.register_adapter(FacadeAdapter())
         created = ps.ensure_pool("devices", "facade")
-        again = ps.ensure_pool("devices", "other-kind")
+        again = ps.ensure_pool("devices", "facade", max_slots=9)
         assert again.name == created.name and again.kind == created.kind
         assert ps.get_pool("devices").name == "devices"
+        with pytest.raises(BadConfig):
+            ps.ensure_pool("devices", "other-kind")
         with pytest.raises(PoolExists):
             ps.create_pool("devices", "facade")
 
@@ -113,9 +115,9 @@ async def test_thread_facade_attach_leaves_kernel_running():
         assert not ps.owned
         await ps.start()
         pool = ps.create_pool("devices", "facade")
-        await pool.import_resources([{"id": "b"}])
+        await pool.upsert([{"id": "b"}])
         await ps.close()
         assert not sync.closed
-        assert sync.get_pool_names() == ["devices"]
+        assert sync.pool_names() == ["devices"]
     finally:
         sync.close()

@@ -9,7 +9,7 @@ flowchart TB
     subgraph Client["调用方"]
         C1["嵌入式 async Purser"]
         C2["同步 Purser（SyncPurser）"]
-        C3["REST / Web UI / CLI"]
+        C3["REST / Web UI"]
         C4["LocalScheduler"]
     end
 
@@ -78,7 +78,7 @@ flowchart TB
 | --- | --- | --- | --- |
 | 嵌入式单进程 | `memory` | `memory` | 单采集任务、本地开发、测试 |
 | 嵌入式持久化 | `sqlite` | `memory` | 单机重启不丢，仍只有一个调度进程 |
-| 独立服务单实例 | `sqlite` / `mysql` | `memory` | REST + UI + CLI |
+| 独立服务单实例 | `sqlite` / `mysql` | `memory` | REST + UI |
 | 多实例服务 | `sqlite` / `mysql` | `redis` | 团队共享资源池、横向扩容 |
 
 `SyncPurser` 独占一个事件循环线程，把 async 内核包装成阻塞 API；适合同步代码或线程池环境，但实例不可跨进程共享，也不可 pickle（`IsolationConflict`）。

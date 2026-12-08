@@ -2,7 +2,7 @@
 
 Implements the same :class:`StorageBackend` contract as memory and sqlite.
 The connection is created lazily on first use, so importing ``purser`` never
-requires ``aiomysql``; install it with ``pip install purser[mysql]``.  All
+requires ``aiomysql``; install it with ``pip install aiomysql``.  All
 state transitions are version-checked ``UPDATE`` statements (optimistic
 concurrency), so a lost update simply returns ``False`` and the caller retries.
 
@@ -45,7 +45,7 @@ from purser.core.state import (
     StateMachine,
 )
 from purser.crypto import SecretCodec
-from purser.errors import BackendUnavailable, ConfigError, PurserError, VersionConflict
+from purser.errors import BackendUnavailable, BadConfig, PurserError, VersionConflict
 
 
 def _now() -> float:
@@ -112,7 +112,7 @@ class MySqlStorage(StorageBackend):
         secret_fields: tuple[str, ...] = (),
     ) -> None:
         if url is None and connection is None:
-            raise ConfigError("MySqlStorage requires a url or connection")
+            raise BadConfig("MySqlStorage requires a url or connection")
         self._url = url
         self._connection = connection
         self._codec = codec or SecretCodec()
@@ -144,7 +144,7 @@ class MySqlStorage(StorageBackend):
                 autocommit=True,
             )
         else:
-            raise ConfigError("MySqlStorage requires a url or connection")
+            raise BadConfig("MySqlStorage requires a url or connection")
         await self._init_schema()
 
     async def _init_schema(self) -> None:

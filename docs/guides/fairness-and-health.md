@@ -12,7 +12,7 @@
 
 ## 打分
 
-默认分配器 `health_weighted`：
+默认分配器 `health`：
 
 ```text
 score = health*w_health + age*w_age - load*w_load + preference + affinity + jitter
@@ -27,7 +27,7 @@ score = health*w_health + age*w_age - load*w_load + preference + affinity + jitt
 | `affinity` | `0.0` | 由 `affinity_weight` 注入 |
 | `jitter` | `0.05` | 抗惊群随机项 |
 
-取 `top_k=8` 个候选后按分数加权随机，而非永远选第一名。其他分配器：`random`（均匀随机）、`round_robin`、`least_loaded`、`static_priority`。自定义分配器继承 `Allocator`，用 `register_allocator` 注册后即可作为 `allocator=` 的取值：
+取 `top_k=8` 个候选后按分数加权随机，而非永远选第一名。其他分配器：`random`（均匀随机）、`rotate`、`least`、`priority`。自定义分配器继承 `Allocator`，用 `register_allocator` 注册后即可作为 `allocator=` 的取值：
 
 ```python
 from purser import Allocator, register_allocator

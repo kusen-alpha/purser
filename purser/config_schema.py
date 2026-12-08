@@ -79,7 +79,7 @@ _FIELD_META: dict[str, dict[str, Any]] = {
         "获取模式",
         kind="enum",
         choices=_values(AcquireMode),
-        doc="lease=占有租约；stateless=无占用取样（拿完即用，无需归还）",
+        doc="stateless=无占用取样（默认，拿完即用，无需归还）；lease=占有租约",
     ),
     "max_leases_per_consumer": _meta(
         "scheduling", "消费者并发上限", kind="int", minimum=1, nullable=True

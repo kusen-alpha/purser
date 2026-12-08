@@ -9,7 +9,7 @@
 | 单进程脚本、可丢状态 | `memory` + `memory` | 多 worker 共享 |
 | 单机、重启不丢资源 | `sqlite` + `memory` | 多进程同时写同一文件 |
 | 多实例 / 多主机 | `mysql` 或 `sqlite` + `redis` | 纯 `memory` 协调 |
-| 同机多 worker、不想引 Redis | `LocalScheduler` + `spawn` | 把 `Purser` 对象传给子进程 |
+| 同机多 worker、不想引 Redis | `ProcessPurser` + `spawn` | 把 `Purser` 对象传给子进程 |
 
 判断标准只有一条：**存储层与协调层必须能独立对账**。单进程内 `sqlite + memory` 合法；但只要同一个后端被两个活进程共享、而协调层仍是 `memory`，就属于半共享，库会在启动时拒绝（`IsolationConflict`）。
 
@@ -18,8 +18,8 @@
 
 ## 2. 依赖与运行时
 
-- [ ] Python 3.10–3.14；生产镜像固定小版本，升级前运行 `pytest` 与自己的契约测试。
-- [ ] 安装正确的 extras：服务端 `purser[server]`，CLI `purser[cli]`，MySQL `purser[mysql]`。
+- [ ] Python 3.10–3.14；生产镜像固定小版本，升级前运行自己的测试套件与契约测试。
+- [ ] 安装所需第三方库：服务端 `fastapi uvicorn`，MySQL `aiomysql`，Redis 协调 `redis>=5`（安装 `pypurser` 已自动带上 `cryptography`，Windows 下另带 `tzdata`）。
 - [ ] 时区与 NTP 已同步。协调层依赖时间判断租约过期；时钟漂移会表现为莫名 `LeaseLost`。
 - [ ] Windows 使用 `spawn`：入口加 `if __name__ == "__main__":` 与 `freeze_support()`，详见[平台差异](platform-differences.md)。
 
@@ -73,7 +73,7 @@
 
 ## 6. 发布与停机
 
-- [ ] 每个进程只创建一个 `Purser` / `SyncPurser`；多 worker 用多进程 + 共享后端，或 `LocalScheduler`。
+- [ ] 每个进程只创建一个 `Purser` / `SyncPurser`；多 worker 用多进程 + 共享后端，或 `ProcessPurser` / `SyncProcessPurser`。
 - [ ] 服务由进程管理器托管（systemd / supervisord / 容器编排），收到 SIGTERM 后走 uvicorn 的 lifespan 关闭。
 - [ ] 停机前停止上游流量，让 `drain_timeout` 有机会等待归还；超时租约会被强制回收。
 - [ ] 升级采用滚动重启；确认新实例 `/readyz` 与 `/service` 正常后再摘旧实例。
@@ -85,7 +85,7 @@
 - [ ] 已为 `fail_open_total`、`feedback_dropped_total`、`lease_lost_total` 建立告警。
 - [ ] 已订阅或轮询 `coordination_degraded`、`pool_draining`、`lease_lost` 等关键事件。
 - [ ] 日志集中收集，并确认不包含明文 payload 与连接串。
-- [ ] 有容量看板：池总量、可分配数、活跃租约、等待者、`avg_health`。
+- [ ] 有容量看板：池总量、开放资源数、活跃租约、等待者、`avg_health`。
 
 不要依赖 `/readyz` 判断后端健康：它只表示进程能响应并返回池列表，不探测 MySQL/Redis。
 

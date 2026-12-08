@@ -16,7 +16,7 @@ from purser.facade import ResourcePool
 
 async def test_required_tag_hard_constraint(make_pool):
     pool = make_pool()
-    await pool.import_resources(
+    await pool.upsert(
         [
             {"id": "us", "host": "1.1.1.1", "port": 1, "tags": ["US"]},
             {"id": "eu", "host": "2.2.2.2", "port": 2, "tags": ["EU"]},

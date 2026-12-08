@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from dataclasses import dataclass
 
 import pytest
 from conftest import FakeChecker
@@ -12,6 +13,7 @@ from conftest import FakeChecker
 from purser import (
     AcquireRequest,
     PoolExhausted,
+    Resource,
     ResourceNotFound,
     ResourceState,
     SyncBatchLease,
@@ -28,7 +30,7 @@ def seed(pool: SyncPool, n: int = 3, *, prefix: str = "r") -> list[str]:
         {"id": f"{prefix}{i}", "host": "127.0.0.1", "port": 9000 + i}
         for i in range(n)
     ]
-    report = pool.import_resources(records, import_validate="on_import")
+    report = pool.upsert(records, import_validate="on_import")
     assert report.imported == n
     return [record["id"] for record in records]
 
@@ -40,10 +42,15 @@ def sync_ps():
         yield ps
 
 
+@dataclass(slots=True)
+class LockResource(Resource):
+    kind: str = "lockcheck"
+
+
 class LockChecker(FakeChecker):
     """Produces resources whose snapshots cannot be deep-copied."""
 
-    kind = "lockcheck"
+    resource_class = LockResource
 
     async def generate(self, spec):
         resource = await super().generate(spec)
@@ -56,7 +63,7 @@ def test_lifecycle_and_pool_crud(sync_ps):
     pool = sync_ps.create_pool("p", "fakecheck")
     assert isinstance(pool, SyncPool)
     assert pool.name == "p" and pool.kind == "fakecheck" and pool.started
-    assert sync_ps.get_pool_names() == ["p"]
+    assert sync_ps.pool_names() == ["p"]
     assert sync_ps.pools == {"p": pool}
     assert sync_ps.get_pool("p") is pool
     assert sync_ps.get_pool("missing", default=None) is None
@@ -74,7 +81,7 @@ def test_lifecycle_and_pool_crud(sync_ps):
 
     removed = sync_ps.delete_pool("p", force=True)
     assert removed["removed"] == 3
-    assert sync_ps.get_pool_names() == []
+    assert sync_ps.pool_names() == []
     assert sync_ps.pools == {}
     assert sync_ps.get_pool("p", default=None) is None
 
@@ -126,7 +133,7 @@ def test_delivery_failure_compensates_leases():
     with SyncPurser(maintenance_enabled=False) as ps:
         ps.register_adapter(LockChecker())
         pool = ps.create_pool("p", "lockcheck")
-        pool.import_resources(
+        pool.upsert(
             [{"id": "l1"}, {"id": "l2"}], import_validate="on_import"
         )
 
@@ -276,7 +283,7 @@ def test_calls_from_loop_thread_are_rejected(sync_ps):
 
     def on_loop() -> None:
         try:
-            sync_ps.get_pool_names()
+            sync_ps.pool_names()
         except BaseException as exc:
             errors.append(exc)
 
@@ -322,7 +329,7 @@ def test_report_usage_backup_and_restore(sync_ps):
     assert [entry["name"] for entry in backup["pools"]] == ["p"]
 
     sync_ps.delete_pool("p", force=True)
-    restored = sync_ps.restore_backup(backup)
+    restored = sync_ps.restore(backup)
     assert restored["ok"] is True and restored["created_pools"] == ["p"]
     assert sync_ps.get_pool("p").counts(by_name=True).get("idle") == 2
 
@@ -355,7 +362,7 @@ def test_kernel_wait_timeout_is_not_masked(sync_ps):
     with pytest.raises(TimeoutError):
         sync_ps._submit(lambda: asyncio.sleep(0.5), timeout=0.02)
     # The facade still works after an outer timeout cancelled the task.
-    assert sync_ps.get_pool_names() == ["busy"]
+    assert sync_ps.pool_names() == ["busy"]
 
 
 def test_admin_methods_forward(sync_ps):
@@ -366,7 +373,7 @@ def test_admin_methods_forward(sync_ps):
     assert pool.require("r0").state is ResourceState.BANNED
     pool.admin.unban("r0", reason="safe", revalidate=False)
     assert pool.require("r0").state is ResourceState.VALIDATING
-    assert pool.admin.validate_now("r0").alive is True
+    assert pool.admin.validate("r0").alive is True
     assert pool.require("r0").state is ResourceState.IDLE
 
     pool.admin.suspend("r1", reason="hold")
@@ -374,11 +381,11 @@ def test_admin_methods_forward(sync_ps):
     pool.admin.resume("r1", reason="back")
     assert pool.require("r1").state is ResourceState.IDLE
 
-    updated = pool.admin.update_resource("r1", tags={"eu"}, reason="retag")
+    updated = pool.admin.update("r1", tags={"eu"}, reason="retag")
     assert updated.tags == frozenset({"eu"})
 
     other = sync_ps.create_pool("q", "fakecheck")
-    moved = pool.admin.move_resource("r1", other, reason="rebalance")
+    moved = pool.admin.move("r1", other, reason="rebalance")
     assert moved.id == "r1" and other.require("r1").id == "r1"
     assert pool.get("r1") is None
 
@@ -387,7 +394,7 @@ def test_admin_methods_forward(sync_ps):
     assert revoked.token == lease.token
     assert other.leases() == []
 
-    counts = other.admin.run_maintenance("quota_reset")
+    counts = other.admin.maintain("quota_reset")
     assert isinstance(counts, dict)
 
     jobs = pool.validate_jobs()
