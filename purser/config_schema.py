@@ -180,9 +180,6 @@ _FIELD_META: dict[str, dict[str, Any]] = {
     "preemptible": _meta("advanced", "可抢占", kind="bool"),
     "preempt_threshold": _meta("advanced", "抢占阈值", kind="int"),
     "drain_timeout": _meta("advanced", "排空超时", kind="float"),
-    "schema_version": _meta(
-        "advanced", "Schema 版本", kind="int", mutable=False, hidden=True
-    ),
     "event_queue_size": _meta(
         "advanced", "事件队列长度", kind="int", mutable=False, hidden=True
     ),

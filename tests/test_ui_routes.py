@@ -18,15 +18,23 @@ EXPECTED_PATHS = frozenset(
         "/config/schema",
         "/adapters",
         "/pools",
+        "/pools/ensure",
+        "/events",
+        "/events/history",
         "/pools/{pool_name}",
         "/pools/{pool_name}/resources",
         "/pools/{pool_name}/resources/{rid}",
         "/pools/{pool_name}/resources/{rid}/revoke",
         "/pools/{pool_name}/resources/{rid}/move",
         "/pools/{pool_name}/resources/{rid}/{action}",
+        "/pools/{pool_name}/generate",
+        "/pools/{pool_name}/apply-defaults",
+        "/pools/{pool_name}/resources/{rid}/switch",
         "/pools/{pool_name}/leases",
         "/pools/{pool_name}/leases/{token}",
         "/pools/{pool_name}/leases/{token}/renew",
+        "/pools/{pool_name}/bundles/{bundle_id}/release",
+        "/pools/{pool_name}/bundles/gc",
         "/pools/{pool_name}/events",
         "/pools/{pool_name}/events/history",
         "/pools/{pool_name}/batches",
@@ -36,6 +44,7 @@ EXPECTED_PATHS = frozenset(
         "/pools/{pool_name}/drain",
         "/pools/{pool_name}/maintenance/{task}",
         "/pools/{pool_name}/recall",
+        "/operations/{intent_id}",
     }
 )
 
@@ -45,7 +54,7 @@ READONLY = {"Authorization": "Bearer ro-key"}
 
 def test_openapi_route_table_matches_split(make_client) -> None:
     client, _ = make_client()
-    spec = client.get("/openapi.json").json()
+    spec = client.get("/openapi.json", headers=ADMIN).json()
     assert set(spec["paths"]) == set(EXPECTED_PATHS)
     operations = sum(
         1
@@ -53,7 +62,7 @@ def test_openapi_route_table_matches_split(make_client) -> None:
         for method in entry
         if method in ("get", "post", "put", "patch", "delete")
     )
-    assert operations == 41
+    assert operations == 50
 
 
 def test_revoke_route_wins_over_action_catch_all(make_client) -> None:

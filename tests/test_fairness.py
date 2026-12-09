@@ -26,19 +26,25 @@ async def _wait_enqueued(pool, count: int, *, timeout: float = 2.0) -> None:
 
 
 async def _release_and_serve(pool, holder) -> None:
-    # The merged serve loop grants waiters on a 0.1s tick.  Under load the
-    # decisive tick can land 60ms+ after the newcomer enqueued -- long enough
-    # for its own aging boost to outrank the waiter under test -- or read a
-    # pre-release storage view on async backends.  Serve synchronously right
-    # after the release so the ranking is decided on settled state.
-    await pool.release(holder)
-    await pool._notify_waiters()
+    # Ranking is decided from one clock snapshot.  Freeze it across the release
+    # so a slow backend cannot turn the brand-new waiter under test into an
+    # aged one while the storage transition is still in flight.
+    loop = asyncio.get_running_loop()
+    ranking_time = loop.time()
+    original_time = loop.time
+    loop.time = lambda: ranking_time
+    try:
+        await pool.release(holder)
+        await pool._notify_waiters()
+    finally:
+        loop.time = original_time
 
 
 async def _first_served(pool, holder, *, low_wait: float) -> str:
     low = asyncio.create_task(
         pool.acquire(AcquireRequest(consumer="low", priority=0, timeout=5.0))
     )
+    await _wait_enqueued(pool, 1)
     await asyncio.sleep(low_wait)
     high = asyncio.create_task(
         pool.acquire(AcquireRequest(consumer="high", priority=3, timeout=5.0))

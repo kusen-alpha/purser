@@ -1,8 +1,8 @@
 """Real-Redis integration tests (skip unless ``PURSER_TEST_REDIS_URL`` is set).
 
 These tests talk to an actual Redis server, never ``fakeredis``: lease
-hash/token-index round trips, ``PEXPIRE``-driven TTL expiry, renewal extending
-the key TTL, a hard subprocess crash followed by expiry-based slot reclaim,
+hash/token-index round trips, per-token ``PEXPIRE`` expiry, renewal extending
+the marker TTL, a hard subprocess crash followed by expiry-based slot reclaim,
 cross-instance visibility/force-revoke, a stale release that must not steal a
 currently held slot, and multi-process no-oversell contention.
 
@@ -87,14 +87,14 @@ async def test_redis_lease_roundtrip_and_ttl():
         assert [lease.token for lease in await co.leases_for("p", "r0")] == [lease.token]
         assert [lease.token for lease in await co.active("p")] == [lease.token]
 
-        pttl = await client.pttl(co._lease_key("p", "r0"))
+        pttl = await client.pttl(co._lease_expiry_key("p", lease.token))
         assert 0 < pttl <= 35_500, pttl  # ttl + 5s heartbeat grace
 
         assert (
             await co.renew_lease("p", "r0", lease.token, time.time() + 60.0)
             is True
         )
-        pttl2 = await client.pttl(co._lease_key("p", "r0"))
+        pttl2 = await client.pttl(co._lease_expiry_key("p", lease.token))
         assert pttl2 > 55_000, pttl2
 
         assert await co.unregister_lease("p", lease.token) is not None

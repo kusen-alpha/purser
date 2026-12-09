@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import time
 
+from conftest import FakeChecker
+
+from purser import Purser
 from purser.core.events import EventBus
 
 
@@ -126,3 +129,29 @@ async def test_unsubscribe_stops_delivery():
     await asyncio.sleep(0.1)
     assert seen == ["a"]
     await bus.stop()
+
+
+async def test_pool_bus_capacity_is_independent_and_mirrors_global():
+    ps = Purser(maintenance_enabled=False)
+    ps.register_adapter(FakeChecker())
+    first = ps.create_pool("first", "fakecheck", event_queue_size=2)
+    second = ps.create_pool("second", "fakecheck", event_queue_size=3)
+    try:
+        assert first.bus.maxsize == 2
+        assert second.bus.maxsize == 3
+        for i in range(3):
+            first.bus.publish(f"first_{i}", "first")
+        second.bus.publish("second_0", "second")
+
+        assert [event.type for event in first.bus.history()] == [
+            "first_1",
+            "first_2",
+        ]
+        assert [event.type for event in second.bus.history()] == [
+            "pool_created",
+            "second_0",
+        ]
+        mirrored = {event.type for event in ps.bus.history()}
+        assert {"pool_created", "first_0", "first_1", "first_2", "second_0"} <= mirrored
+    finally:
+        await ps.close()

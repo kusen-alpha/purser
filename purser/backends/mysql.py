@@ -35,6 +35,8 @@ from purser.backends.serde import (
     deserialize_row,
     serialize_row,
 )
+from purser.control.contracts import CONTROL_PROTOCOL_VERSION, SCHEMA_VERSION
+from purser.control.migrations import migrate_mysql
 from purser.core.resource import Resource
 from purser.core.state import (
     ALL_STATES,
@@ -203,7 +205,88 @@ class MySqlStorage(StorageBackend):
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
                 """
             )
+            await migrate_mysql(self._conn)
         self._schema_ready = True
+
+    @property
+    def control_plane_version(self) -> int:
+        return CONTROL_PROTOCOL_VERSION
+
+    @property
+    def control_store(self) -> Any:
+        from purser.control.unit_of_work import MySqlUnitOfWork
+
+        return MySqlUnitOfWork(self)
+
+    @_fail_closed
+    async def control_probe(self) -> dict[str, Any]:
+        async with self._lock:
+            await self._ensure_conn()
+            async with self._conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT COALESCE(MAX(version), 0) FROM schema_migrations "
+                    "WHERE backend = %s",
+                    ("mysql",),
+                )
+                row = await cur.fetchone()
+                await cur.execute("SELECT UNIX_TIMESTAMP()")
+                db_now = float((await cur.fetchone())[0])
+                await cur.execute(
+                    "SELECT COUNT(*) FROM operation_intents "
+                    "WHERE status IN ('prepared', 'db_committed', 'coord_confirmed', "
+                    "'dispatched', 'compensating')"
+                )
+                pending = int((await cur.fetchone())[0])
+            return {
+                "schema_version": int(row[0]),
+                "expected_schema_version": SCHEMA_VERSION,
+                "clock_skew": abs(_now() - db_now),
+                "pending_intents": pending,
+            }
+
+    @_fail_closed
+    async def control_pool_state(self, pool: str) -> dict[str, Any]:
+        async with self._lock:
+            await self._ensure_conn()
+            async with self._conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT b.protocol_version, h.current_version, h.status, "
+                    "h.adapter_manifest_id FROM pool_bindings b "
+                    "LEFT JOIN pool_config_heads h ON h.pool = b.pool WHERE b.pool = %s",
+                    (pool,),
+                )
+                row = await cur.fetchone()
+            if row is None:
+                return {}
+            return {
+                "protocol_version": int(row[0]),
+                "config_version": int(row[1] or 0),
+                "config_status": row[2],
+                "adapter_manifest_id": row[3],
+            }
+
+    @_fail_closed
+    async def record_control_instance(
+        self,
+        pool: str,
+        instance_id: str,
+        *,
+        config_version: int = 0,
+        adapter_manifest_id: str | None = None,
+        status: str = "ready",
+    ) -> None:
+        async with self._lock:
+            await self._ensure_conn()
+            async with self._conn.cursor() as cur:
+                await cur.execute(
+                    "INSERT INTO control_instances "
+                    "(pool, instance_id, config_version, adapter_manifest_id, status, last_seen_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s) "
+                    "ON DUPLICATE KEY UPDATE config_version = VALUES(config_version), "
+                    "adapter_manifest_id = VALUES(adapter_manifest_id), "
+                    "status = VALUES(status), last_seen_at = VALUES(last_seen_at)",
+                    (pool, instance_id, config_version, adapter_manifest_id, status, _now()),
+                )
 
     # -- helpers -----------------------------------------------------------
 
@@ -653,6 +736,7 @@ class MySqlStorage(StorageBackend):
         expected_version: int,
         *,
         expect_state: ResourceState | None = None,
+        expect_unused: bool = False,
         patch: ResourcePatch,
     ) -> bool:
         async with self._lock:
@@ -664,6 +748,8 @@ class MySqlStorage(StorageBackend):
                 if resource.version != expected_version:
                     return False
                 if expect_state is not None and resource.state != expect_state:
+                    return False
+                if expect_unused and resource.slots.used_slots != 0:
                     return False
                 patch.apply(resource)
                 if patch.tags is not None:

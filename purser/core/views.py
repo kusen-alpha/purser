@@ -29,7 +29,7 @@ class UsageWindow(TypedDict):
     newest: float | None
     events: int
     retained: int
-    capacity: int
+    capacity: int | None
 
 
 class UsageTotals(TypedDict):
@@ -69,7 +69,7 @@ class PoolUsage(TypedDict):
     avg_health: float | None
 
 
-class UsageReport(TypedDict):
+class _UsageReportRequired(TypedDict):
     window: UsageWindow
     group_by: str
     totals: UsageTotals
@@ -80,15 +80,25 @@ class UsageReport(TypedDict):
     pools: list[PoolUsage]
 
 
+class _UsageReportOptional(TypedDict, total=False):
+    source: str
+    watermark: float | None
+    pending_facts: int
+
+
+class UsageReport(_UsageReportRequired, _UsageReportOptional):
+    pass
+
+
 class ValidateJobError(TypedDict):
     rid: str
     error: str
 
 
-class ValidateJobView(TypedDict):
+class _ValidateJobRequired(TypedDict):
     id: str
     pool: str
-    status: Literal["running", "cancelling", "completed", "cancelled"]
+    status: Literal["queued", "running", "cancelling", "completed", "cancelled", "failed"]
     total: int
     done: int
     alive: int
@@ -99,6 +109,14 @@ class ValidateJobView(TypedDict):
     updated_at: float
     operator: str
     pending: int
+
+
+class _ValidateJobOptional(TypedDict, total=False):
+    attempts: int
+
+
+class ValidateJobView(_ValidateJobRequired, _ValidateJobOptional):
+    pass
 
 
 class ValidateJobCancelView(ValidateJobView):

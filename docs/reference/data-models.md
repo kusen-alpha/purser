@@ -12,7 +12,7 @@
 | `ImportReport` | 返回视图 | 导入结果与批次 | [ResourcePool](python-api/pools.md) |
 | `Event` | 事件总线 | 状态/租约通知 | [事件](events.md) |
 | `AuditEntry` | 审计 | 追加写的操作记录 | [审计](audit.md) |
-| `UsageReport` | 返回视图 | 内存用量账本聚合 | [Reports](rest-api/reports.md) |
+| `UsageReport` | 返回视图 | 内存用量账本或 SQL 用量事实聚合 | [Reports](rest-api/reports.md) |
 | `ValidateJobView` | 返回视图 | 后台验活任务 | [ResourcePool](python-api/pools.md) |
 | `BundleLease` | 返回视图 | 跨池组合租约 | [组合租约](../guides/bundle-leases.md) |
 
@@ -114,8 +114,10 @@ REST 的租约视图只包含上表除 `pool`、`heartbeat_at`、`resource` 之�
 | `groups_total` / `truncated` | 分组是否被 `limit` 截断 |
 | `active` | 当前活跃租约的分组快照 |
 | `pools` | 每池瞬时容量（`PoolUsage`） |
+| `source` | 启用控制面时为 `database`；默认运行时响应无此字段 |
+| `watermark` / `pending_facts` | SQL 用量事实的连续聚合前缀与未聚合 fact 数 |
 
-历史来自有界内存账本，重启清空；`active` 与 `pools` 是实时读取。见[数据保留](../guides/data-retention.md)。
+默认运行时历史来自有界内存账本，重启清空。启用控制面后，历史来自 SQL usage facts；后台 worker 将其聚合为 rollups，REST 查询保持只读并同时返回 `active` holdings、`watermark` 和 `pending_facts`，watermark 不会越过更早的未聚合 fact。混合池不静默混合数据源。见[数据保留](../guides/data-retention.md)与 [ControlPlane](control-plane.md#用量事实rollup-与-watermark)。
 
 ## `ValidateJobView`
 
@@ -129,14 +131,15 @@ REST 的租约视图只包含上表除 `pool`、`heartbeat_at`、`resource` 之�
 }
 ```
 
-`status`：`running` / `cancelling` / `completed` / `cancelled`。`errors` 最多保留 100 条。取消视图额外带 `cancelled`。
+默认运行时进程内任务的 `status`：`running` / `cancelling` / `completed` / `cancelled`。启用控制面后的 SQL durable job 还包含 `queued` / `failed`，item 使用 `pending/leased/running/completed/cancelled/failed`。`errors` 最多保留 100 条，取消视图额外带 `cancelled`。启用控制面后公开批量导入创建 SQL durable job，可由其他实例接管；默认运行时仍创建进程内任务，重启清空，见 [ControlPlane](control-plane.md#数据库验活任务)。
 
 ## `Event` / `AuditEntry`
 
 两者的字段与序列化见[事件](events.md)与[审计](audit.md)。区分：
 
-- `Event` 是**瞬时通知**，`seq` 进程内递增、重启归零，不保证投递。
-- `AuditEntry` 是**持久记录**，`seq` 在链内连续，配置 `audit_path` 后跨重启延续。
+- 默认运行时进程内 `Event` 是**瞬时通知**，`seq` 进程内递增、重启归零，不保证投递。
+- SQL 持久事件与领域状态同事务写入 `pool_events`，`seq` 是全局数据库序号，另有 `event_id` / `intent_id` / `aggregate_version`；SSE 与历史使用全局游标，不能与进程内池级游标混用。
+- `AuditEntry` 是**持久记录**，`seq` 在链内连续，配置 `audit_path` 后跨重启延续；事件 outbox 不替代审计哈希链。
 
 ## 字段兼容
 

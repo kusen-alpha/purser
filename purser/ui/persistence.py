@@ -9,7 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from purser import Purser
-from purser.config import parse_pool_config
+from purser.config import (
+    apply_adapter_defaults,
+    parse_pool_config,
+    pool_config_hash,
+    resolve_pool_config,
+)
+from purser.errors import BadConfig
 
 POOLS_FILE_ENV = "PURSER_POOLS_FILE"
 
@@ -30,7 +36,14 @@ def _pool_specs(ps: Purser) -> list[dict[str, Any]]:
             "name": name,
             "kind": pool.cfg.kind,
             "config": config,
+            "config_hash": pool_config_hash(pool.cfg),
         }
+        config_version = int(getattr(pool, "_config_version", 0) or 0)
+        if config_version > 0:
+            entry["config_version"] = config_version
+            entry["adapter_manifest_id"] = getattr(
+                pool, "_adapter_manifest_id", None
+            )
         if pool.profile:
             entry["profile"] = pool.profile
         out.append(entry)
@@ -49,7 +62,7 @@ def save_pools(ps: Purser) -> None:
         payload = json.dumps({"pools": _pool_specs(ps)}, ensure_ascii=False, indent=2)
         tmp.write_text(payload, encoding="utf-8")
         tmp.replace(path)
-    except OSError:
+    except (OSError, BadConfig):
         logger.exception("failed to persist pool registry to %s", path)
 
 
@@ -74,10 +87,28 @@ def load_pools(ps: Purser) -> None:
         if not name or not kind or ps.get_pool(name, default=None) is not None:
             continue
         try:
+            raw_config = parse_pool_config(spec.get("config") or {}, mode="create")
+            expected_hash = spec.get("config_hash")
+            if expected_hash is not None:
+                # Resolve exactly as create_pool does before trusting the
+                # registry hash.  The database head remains authoritative once
+                # the runtime config poller is attached.
+                resolved = resolve_pool_config(
+                    kind,
+                    profile=spec.get("profile"),
+                    config=raw_config,
+                    defaults={
+                        "storage": ps.storage_kind,
+                        "coordination": ps.coordination_kind,
+                    },
+                )
+                resolved = apply_adapter_defaults(resolved, ps.adapters.get(kind))
+                if pool_config_hash(resolved) != expected_hash:
+                    raise ValueError("registry config hash does not match its content")
             ps.create_pool(
                 name,
                 kind,
-                config=parse_pool_config(spec.get("config") or {}, mode="create"),
+                config=raw_config,
                 profile=spec.get("profile"),
             )
         except Exception:

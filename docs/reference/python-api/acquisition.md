@@ -76,7 +76,7 @@ lease = await pool.acquire(
 - 关闭后不支持隐式自动重启；显式 `Purser.start()` 是否能重启取决于后端。
 - `slots <= 0`、`use_limit < 0` 抛 `BadConfig`。
 - 同一 consumer 重复获取同一资源时，默认返回已有租约；`allow_duplicate=True` 才允许第二份租约。
-- 传入 `idempotency_key` 时，同池同 key 的重复调用返回同一份仍存活的租约；并发同 key 只执行一次获取。
+- 传入 `idempotency_key` 时，同池同 key 的重复调用返回同一份仍存活的租约；同实例并发同 key 合流执行。共享 Redis 时支持跨实例重放；若另一实例正在首次获取同 key，本次请求明确抛 `BadConfig`，不会重复占槽。
 - 默认 `acquire_mode="stateless"`：返回的 `Lease` 不占槽位、不需要归还，`release()` 只反馈用量与健康；需要容量/互斥/消费者上限时设 `acquire_mode="lease"`。
 
 失败矩阵：
@@ -294,7 +294,7 @@ async def release(
 | `used` | <code>int &#124; None</code> | `None` | 省略时按 `lease.used or 1` 计量；负值抛 `BadConfig` |
 | `latency_ms` | <code>float &#124; None</code> | `None` | 业务延迟；负值抛 `BadConfig`。`outcome=OK` 时用于更新资源健康 EWMA |
 
-**返回与异常**：归还成功后返回 `True`。token 已不在协调端时幂等返回 `True`，不扣减存储槽位；token 仍在但存储槽位对不上时抛 `LeaseConflict`。默认 fail-closed 下协调层不可用抛 `BackendUnavailable`；配置 `fail_open=True` 时部分路径会按本地降级状态继续。
+**返回与异常**：归还成功后返回 `True`。token 已不在协调端时幂等返回 `True`，不扣减存储槽位；token 仍在但存储槽位对不上时抛 `LeaseConflict`。默认 fail-closed 下协调层不可用抛 `BackendUnavailable`；默认运行时配置 `fail_open=True` 时部分路径会按本地降级状态继续，启用控制面后禁止该配置。
 
 **示例**
 

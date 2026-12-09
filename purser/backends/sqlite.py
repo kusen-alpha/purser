@@ -37,6 +37,8 @@ from purser.backends.serde import (
     deserialize_row,
     serialize_row,
 )
+from purser.control.contracts import CONTROL_PROTOCOL_VERSION, SCHEMA_VERSION
+from purser.control.migrations import migrate_sqlite
 from purser.core.resource import Resource
 from purser.core.state import (
     ALL_STATES,
@@ -148,6 +150,102 @@ class SqliteStorage(StorageBackend):
                     updated_at REAL NOT NULL
                 )
                 """
+            )
+            migrate_sqlite(self._conn)
+
+    @property
+    def control_plane_version(self) -> int:
+        return CONTROL_PROTOCOL_VERSION
+
+    @property
+    def control_store(self) -> Any:
+        from purser.control.unit_of_work import SqliteUnitOfWork
+
+        return SqliteUnitOfWork(self)
+
+    def _control_probe_sync(self) -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations WHERE backend = ?",
+            ("sqlite",),
+        ).fetchone()
+        db_now = float(
+            self._conn.execute("SELECT strftime('%s', 'now')").fetchone()[0]
+        )
+        pending = int(
+            self._conn.execute(
+                "SELECT COUNT(*) FROM operation_intents "
+                "WHERE status IN ('prepared', 'db_committed', 'coord_confirmed', "
+                "'dispatched', 'compensating')"
+            ).fetchone()[0]
+        )
+        return {
+            "schema_version": int(row[0]),
+            "expected_schema_version": SCHEMA_VERSION,
+            "clock_skew": abs(_now() - db_now),
+            "pending_intents": pending,
+        }
+
+    async def control_probe(self) -> dict[str, Any]:
+        async with self._lock:
+            return await self._run_blocking(self._control_probe_sync)
+
+    def _control_pool_state_sync(self, pool: str) -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT b.protocol_version, h.current_version, h.status, "
+            "h.adapter_manifest_id FROM pool_bindings b "
+            "LEFT JOIN pool_config_heads h ON h.pool = b.pool WHERE b.pool = ?",
+            (pool,),
+        ).fetchone()
+        if row is None:
+            return {}
+        return {
+            "protocol_version": int(row[0]),
+            "config_version": int(row[1] or 0),
+            "config_status": row[2],
+            "adapter_manifest_id": row[3],
+        }
+
+    async def control_pool_state(self, pool: str) -> dict[str, Any]:
+        async with self._lock:
+            return await self._run_blocking(self._control_pool_state_sync, pool)
+
+    def _record_control_instance_sync(
+        self,
+        pool: str,
+        instance_id: str,
+        config_version: int,
+        adapter_manifest_id: str | None,
+        status: str,
+    ) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO control_instances "
+                "(pool, instance_id, config_version, adapter_manifest_id, status, last_seen_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(pool, instance_id) DO UPDATE SET "
+                "config_version = excluded.config_version, "
+                "adapter_manifest_id = excluded.adapter_manifest_id, "
+                "status = excluded.status, last_seen_at = excluded.last_seen_at",
+                (pool, instance_id, config_version, adapter_manifest_id, status, _now()),
+            )
+
+    async def record_control_instance(
+        self,
+        pool: str,
+        instance_id: str,
+        *,
+        config_version: int = 0,
+        adapter_manifest_id: str | None = None,
+        status: str = "ready",
+    ) -> None:
+        async with self._lock:
+            await self._run_blocking(
+                self._record_control_instance_sync,
+                pool,
+                instance_id,
+                config_version,
+                adapter_manifest_id,
+                status,
             )
 
     # -- serialization -----------------------------------------------------
@@ -671,6 +769,7 @@ class SqliteStorage(StorageBackend):
         expected_version: int,
         *,
         expect_state: ResourceState | None = None,
+        expect_unused: bool = False,
         patch: ResourcePatch,
     ) -> bool:
         async with self._lock:
@@ -681,6 +780,7 @@ class SqliteStorage(StorageBackend):
                 rid,
                 expected_version,
                 expect_state,
+                expect_unused,
                 patch,
             )
 
@@ -690,6 +790,7 @@ class SqliteStorage(StorageBackend):
         rid: str,
         expected_version: int,
         expect_state: ResourceState | None,
+        expect_unused: bool,
         patch: ResourcePatch,
     ) -> bool:
         with self._conn:
@@ -702,6 +803,8 @@ class SqliteStorage(StorageBackend):
             if resource.version != expected_version:
                 return False
             if expect_state is not None and resource.state != expect_state:
+                return False
+            if expect_unused and resource.slots.used_slots != 0:
                 return False
             patch.apply(resource)
             if patch.tags is not None:

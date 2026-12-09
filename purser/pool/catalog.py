@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -390,10 +391,12 @@ class CatalogService:
             elif mode is ImportValidate.BATCH:
                 pending_validate.append(resource.id)
         if mode is ImportValidate.BATCH and pending_validate:
-            self.start_validate_job(
+            started = self.start_validate_job(
                 report.batch_id or uuid.uuid4().hex, pending_validate, operator
             )
-        self.ctx.purser.bus.publish(
+            if inspect.isawaitable(started):
+                await started
+        self.ctx.bus.publish(
             "import_finished",
             self.ctx.name,
             data={"report": report.to_dict()},
@@ -517,7 +520,7 @@ class CatalogService:
                 stats["imported"] += 1
             if normalized:
                 stats["normalized"] += 1
-            self.ctx.purser.bus.publish(
+            self.ctx.bus.publish(
                 "resource_restored",
                 self.ctx.name,
                 rid=resource.id,

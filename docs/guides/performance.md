@@ -16,7 +16,7 @@ Purser 的延迟主要来自后端与网络，而不是调度算法本身。先�
 | 候选采样 | SQLite/MySQL 查询、Redis 往返 | 缩小池、加索引型标签、避免超大 `tags` 组合 |
 | 分配打分 | CPU，候选数 × 打分 | 控制 `top_k`；池内资源多时优先 `health` 的采样路径 |
 | 请求级校验 | 目标站网络 RTT | 配 `check_cache_ttl`；不要在热路径做全量验活 |
-| 原子占用 | 存储 CAS + 协调 Lua | 多实例用 MySQL + Redis；SQLite 单写者 |
+| 原子占用 | 默认协调路径为存储 CAS + 协调 Lua；启用控制面后以 SQL holding/intent 事务为准 | 多实例用 MySQL + Redis；SQLite 单写者 |
 | 等待 | 池满/资源忙 | 扩容、缩短占用、调 `wait_timeout`、按业务拆分资源池 |
 
 验活是网络密集型操作，通常比调度本身慢几个数量级。导入时的大批量验活应走后台任务。
@@ -30,9 +30,11 @@ Purser 的延迟主要来自后端与网络，而不是调度算法本身。先�
 | `sqlite` / `mysql` + `redis` | 存储 CAS + Redis Lua | 存储查询 + Redis 往返 | 多实例 |
 | `mysql` + `memory` | 网络 + 事务 | 网络查询 | 单实例、复用 MySQL |
 
+上表的 Redis 写入成本描述默认协调路径；启用控制面后，获取/续约/归还以 SQL holding/intent 事务为准，并额外维护可重建的 Redis 投影。
+
 - SQLite 的并发写是串行的；多个进程写同一文件会频繁 `database is locked`。需要横向写扩展时换 MySQL。
 - Redis 协调层每次获取/续约/归还需要网络往返；把 Redis 放在应用同机房，避免跨地域调用。
-- 后端每次操作都有超时（Redis 连接/操作 5 秒）；超时会 fail-closed 为 `BackendUnavailable`，不会无限挂起。
+- 后端每次操作都有超时（Redis 连接/操作 5 秒），不会无限挂起。默认协调路径的 Redis 超时会 fail-closed 为 `BackendUnavailable`；控制面禁止 `fail_open`，Redis 不可用时 acquire/renew 失败关闭，release/revoke 仍可凭 SQL 完成。
 
 ## 关键参数
 
@@ -48,7 +50,7 @@ Purser 的延迟主要来自后端与网络，而不是调度算法本身。先�
 | `background_validate_sample` | `1.0` | 更多后台验活 | 更少探活，健康分更陈旧 |
 | `check_cache_ttl` | `2s` | 减少重复站点探测 | 结果更实时 |
 | `import_validate` | `auto` | 小批量同步、大批量后台 | 显式 `none` 可跳过首次验活 |
-| `event_queue_size` | `10000` | 抗突发、内存上升 | 更省内存，更早丢事件 |
+| `event_queue_size` | 每池 `10000` | 单池抗突发、内存上升 | 单池更省内存、更早丢事件；全局镜像另受 Purser 构造参数限制 |
 | `usage_ledger_size` | `50000` | 报表窗口更长、内存上升 | 更省内存，报表更短 |
 
 `scheduler="token_bucket"` + `rate_limit` / `rate_burst` 可以限制**每个消费者**的获取速率，适合保护上游；它不是全局限流，也不能替代网关。
@@ -95,8 +97,8 @@ Purser 的延迟主要来自后端与网络，而不是调度算法本身。先�
 
 - 不要用 `stateless` 模式去模拟互斥；它不占槽位。
 - 不要用超长 `lease_ttl` 代替心跳；崩溃后回收会非常慢。
-- 不要在多实例下把 Redis 当纯缓存；丢租约会导致重复占用。
-- 不要为了“更快”关闭 `fail_open` 以外的安全检查；`PURSER_ALLOW_SHARED_BACKENDS` 不是性能开关。
+- 不要在默认多实例协调路径下把 Redis 当纯缓存；丢租约会导致重复占用。启用控制面后，SQL 权威数据必须备份，Redis 投影应可重建。
+- 不要为了“更快”关闭安全检查或启用 `fail_open`；控制面禁止 `fail_open`，`PURSER_ALLOW_SHARED_BACKENDS` 也不是性能开关。
 - 不要在热路径里全量 `query()` 或逐条 `stats()`；用分页与报表接口。
 
 相关页面：[指标目录](../reference/metrics.md)、[可观测性](observability.md)、[多实例部署](multi-instance.md)、[后端配置示例](backend-configuration.md)、[生产检查清单](production-checklist.md)。

@@ -75,21 +75,11 @@ def build(ctx: UiContext) -> APIRouter:
             "consumer": body.get("consumer"),
             "target": body.get("target"),
             "probe": body.get("probe"),
+            "affinity": body.get("affinity"),
         }
         for name, value in optional_strings.items():
             if value is not None and not isinstance(value, str):
                 raise HTTPException(status_code=422, detail=f"{name} must be a string")
-        for name in ("affinity",):
-            if body.get(name) is not None:
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        f"{name} is not implemented; "
-                        + (
-                            "enable PoolConfig(affinity_weight=...) for affinity"
-                        )
-                    ),
-                )
         mode = body.get("mode", "atomic")
         if mode not in ("atomic", "best_effort"):
             raise HTTPException(
@@ -103,12 +93,14 @@ def build(ctx: UiContext) -> APIRouter:
             tags=frozenset(tags_raw),
             timeout=coerce(body.get("timeout"), name="timeout", cast=float, minimum=0),
             trace_id=trace_id or body.get("trace_id"),
-            use_limit=coerce(body.get("use_limit"), name="use_limit", cast=int, minimum=1),
+            use_limit=coerce(body.get("use_limit"), name="use_limit", cast=int, minimum=0),
             allow_duplicate=bool(body.get("allow_duplicate")),
             ignore_cooldown=bool(body.get("ignore_cooldown")),
             rid=body.get("rid"),
             required_tag=body.get("required_tag"),
             probe=body.get("probe"),
+            affinity=body.get("affinity"),
+            idempotency_key=idempotency_key,
         )
         count = 0
         n_min: int | None = None
@@ -123,7 +115,7 @@ def build(ctx: UiContext) -> APIRouter:
             else:
                 leases = [await pool.acquire(req)]
         except PurserError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise http_purser_error(exc) from exc
         out: dict[str, Any] = {
             "leases": [lease_view(lease, admin=admin) for lease in leases],
             "count": len(leases),
@@ -173,6 +165,7 @@ def build(ctx: UiContext) -> APIRouter:
         pool_name: str,
         consumer: str = "",
         outcome: str | None = None,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
         pool = ctx.pool_of(pool_name)
@@ -180,19 +173,27 @@ def build(ctx: UiContext) -> APIRouter:
         if not name:
             raise HTTPException(status_code=422, detail="consumer is required")
         parsed = outcome_value(outcome)
+        key = f"release-consumer:{pool_name}:{name}:{idempotency_key}" if idempotency_key else None
+        if key:
+            cached = await ps.idempotency.aget(key)
+            if cached is not None:
+                return {**cached, "replayed": True}
         try:
             leases = await pool.release_consumer(
                 name, outcome=parsed, operator=operator
             )
         except PurserError as exc:
             raise http_purser_error(exc) from exc
-        return {
+        result = {
             "ok": True,
             "consumer": name,
             "outcome": parsed.value,
             "count": len(leases),
             "tokens": [lease.token for lease in leases],
         }
+        if key:
+            await ps.idempotency.aput(key, result)
+        return result
 
     @router.post("/pools/{pool_name}/leases/{token}/renew", response_model=None)
     async def renew_lease(
@@ -200,9 +201,15 @@ def build(ctx: UiContext) -> APIRouter:
         pool_name: str,
         token: str,
         body: dict[str, Any] | None = Body(None),  # noqa: B008
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         ctx.require(request, write=True)
         pool = ctx.pool_of(pool_name)
+        key = f"renew:{pool_name}:{token}:{idempotency_key}" if idempotency_key else None
+        if key:
+            cached = await ps.idempotency.aget(key)
+            if cached is not None:
+                return {**cached, "replayed": True}
         body = body or {}
         lease = await pool.lease_by_token(token)
         if lease is None:
@@ -212,12 +219,15 @@ def build(ctx: UiContext) -> APIRouter:
             await pool.renew(lease, used=used)
         except PurserError as exc:
             raise http_purser_error(exc) from exc
-        return {
+        result = {
             "ok": True,
             "token": token,
             "expires_at": lease.expires_at,
             "used": lease.used,
         }
+        if key:
+            await ps.idempotency.aput(key, result)
+        return result
 
     @router.delete("/pools/{pool_name}/leases/{token}", response_model=None)
     async def release_lease(
@@ -225,19 +235,93 @@ def build(ctx: UiContext) -> APIRouter:
         pool_name: str,
         token: str,
         body: dict[str, Any] | None = Body(None),  # noqa: B008
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         ctx.require(request, write=True)
         pool = ctx.pool_of(pool_name)
+        key = f"release:{pool_name}:{token}:{idempotency_key}" if idempotency_key else None
+        if key:
+            cached = await ps.idempotency.aget(key)
+            if cached is not None:
+                return {**cached, "replayed": True}
         body = body or {}
         lease = await pool.lease_by_token(token)
         if lease is None:
             raise HTTPException(status_code=404, detail="lease not found on this pool")
         outcome = outcome_value(body.get("outcome"))
         used = coerce(body.get("used"), name="used", cast=int, minimum=0)
+        latency_ms = coerce(body.get("latency_ms"), name="latency_ms", cast=float, minimum=0)
         try:
-            await pool.release(lease, outcome=outcome, used=used)
+            await pool.release(lease, outcome=outcome, used=used, latency_ms=latency_ms)
         except PurserError as exc:
             raise http_purser_error(exc) from exc
-        return {"ok": True, "token": token, "outcome": outcome.value}
+        result = {"ok": True, "token": token, "outcome": outcome.value}
+        if key:
+            await ps.idempotency.aput(key, result)
+        return result
+
+    @router.post("/pools/{pool_name}/bundles/{bundle_id}/release", response_model=None)
+    async def release_bundle(
+        request: Request,
+        pool_name: str,
+        bundle_id: str,
+        body: dict[str, Any] | None = Body(None),  # noqa: B008
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> dict[str, Any]:
+        operator, _ = ctx.require(request, write=True)
+        ctx.pool_of(pool_name)
+        key = f"bundle-release:{pool_name}:{bundle_id}:{idempotency_key}" if idempotency_key else None
+        if key:
+            cached = await ps.idempotency.aget(key)
+            if cached is not None:
+                return {**cached, "replayed": True}
+        bundle = ps._bundles.get(bundle_id)
+        if bundle is None:
+            raise HTTPException(status_code=404, detail=f"bundle {bundle_id!r} not found")
+        body = body or {}
+        outcomes = {
+            name: outcome_value(value)
+            for name, value in (body.get("outcomes") or {}).items()
+        }
+        used = {
+            name: coerce(value, name=f"used.{name}", cast=int, minimum=0)
+            for name, value in (body.get("used") or {}).items()
+        }
+        try:
+            await ps.release_bundle(bundle, outcome_by_pool=outcomes, used_by_pool=used)
+        except PurserError as exc:
+            raise http_purser_error(exc) from exc
+        ps.audit.record(
+            operator=operator,
+            action="release_bundle",
+            pool=pool_name,
+            detail={"bundle_id": bundle_id},
+        )
+        result = {"ok": True, "bundle_id": bundle_id}
+        if key:
+            await ps.idempotency.aput(key, result)
+        return result
+
+    @router.post("/pools/{pool_name}/bundles/gc", response_model=None)
+    async def gc_bundles(
+        request: Request,
+        pool_name: str,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> dict[str, Any]:
+        operator, _ = ctx.require(request, write=True)
+        ctx.pool_of(pool_name)
+        key = f"bundle-gc:{pool_name}:{idempotency_key}" if idempotency_key else None
+        if key:
+            cached = await ps.idempotency.aget(key)
+            if cached is not None:
+                return {**cached, "replayed": True}
+        result = await ps.gc_bundles()
+        ps.audit.record(
+            operator=operator, action="gc_bundles", pool=pool_name, detail=result
+        )
+        payload = {"ok": True, **result}
+        if key:
+            await ps.idempotency.aput(key, payload)
+        return payload
 
     return router

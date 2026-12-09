@@ -191,10 +191,10 @@ print((await ps.report_usage(group_by="consumer"))["totals"])
 服务模式下等价入口（控制台同样提供资源表、筛选与事件流）：
 
 ```bash
-curl "http://127.0.0.1:8000/pools"
-curl "http://127.0.0.1:8000/pools/proxies/resources?state=quarantined"
-curl -N "http://127.0.0.1:8000/pools/proxies/events"
-curl "http://127.0.0.1:8000/reports/usage?group_by=consumer"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" "http://127.0.0.1:8000/pools"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" "http://127.0.0.1:8000/pools/proxies/resources?state=quarantined"
+curl -N -H "Authorization: Bearer $PURSER_READONLY_KEY" "http://127.0.0.1:8000/pools/proxies/events"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" "http://127.0.0.1:8000/reports/usage?group_by=consumer"
 ```
 
 ## 6. aiohttp 写法

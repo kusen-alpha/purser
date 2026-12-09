@@ -370,7 +370,7 @@ def test_lease_request_validation(make_client):
         {"priority": -1},
         {"slots": 0},
         {"timeout": -1},
-        {"use_limit": 0},
+        {"use_limit": -1},
         {"count": -1},
         {"count": 2, "n_min": 0},
     ]
@@ -530,8 +530,8 @@ def test_release_lease_errors(make_client):
 
 def test_events_stream_stops_when_client_disconnects(make_client):
     client, ps = _setup(make_client, pools=("p", "q"))
-    ps.bus.publish("pool_note", "q", data={"note": "other"})
-    ps.bus.publish("pool_note", "p", data={"note": "mine"})
+    ps.get_pool("q").bus.publish("pool_note", "q", data={"note": "other"})
+    ps.get_pool("p").bus.publish("pool_note", "p", data={"note": "mine"})
 
     endpoint = next(
         route.endpoint

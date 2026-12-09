@@ -5,7 +5,7 @@
 ## 维护任务
 
 ```bash
-curl -X POST http://127.0.0.1:8000/pools/proxies/maintenance/quarantine_gc
+curl -X POST -H "Authorization: Bearer $PURSER_API_KEY" http://127.0.0.1:8000/pools/proxies/maintenance/quarantine_gc
 ```
 
 | 任务 | 作用 |
@@ -25,11 +25,13 @@ curl -X POST http://127.0.0.1:8000/pools/proxies/maintenance/quarantine_gc
 ```bash
 # 退役资源（默认 IDLE / ACTIVE / FULL）
 curl -X POST http://127.0.0.1:8000/pools/proxies/drain \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"reason": "rotate subnet", "states": ["idle"]}'
 
 # 按导入批次处理：requalify | retire | isolate
 curl -X POST http://127.0.0.1:8000/pools/proxies/recall \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"batch_id": "b-20261108", "action": "requalify"}'
 ```
@@ -52,19 +54,21 @@ curl -X POST "http://127.0.0.1:8000/restore?conflict=skip" \
   --data @backup.json
 ```
 
-- 备份包含明文密钥，只应保存在受控位置；分级与保管要求见[安全模型：备份与审计](security.md#backup)。
+- `backup()` / `GET /backup` 只是池配置与资源导出，不是整库备份；不含控制面 holding、intent、config head、outbox 或 usage facts，也不能替代整库备份。
+- 导出包含明文 payload（可能含密码、token 等敏感字段），只应保存在受控位置；分级与保管要求见[安全模型：备份与审计](security.md#backup)。
 - 租约不迁移；占用态归一为 `IDLE`。
 - 池的存储/协调取自当前部署，不随备份导入。
 - 支持 `Idempotency-Key`。
+- 控制面灾难恢复必须使用配置和资源导出之外的整库备份；使用 SQLite 时还必须备份 SQLite `.key` 侧车文件，审计库也需单独备份。恢复后由 `Reconciler` 从 SQL holdings 重建 Redis 投影。默认协调路径仍须持久化并按需备份 Redis，因为其中保存运行期租约。
 
 详见 [Admin](../reference/rest-api/admin.md)。
 
 ## 审计
 
 ```bash
-curl "http://127.0.0.1:8000/audit?tail=true&limit=50"
-curl "http://127.0.0.1:8000/audit?pool=proxies&action=force_revoke"
-curl http://127.0.0.1:8000/audit/verify
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" "http://127.0.0.1:8000/audit?tail=true&limit=50"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" "http://127.0.0.1:8000/audit?pool=proxies&action=force_revoke"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" http://127.0.0.1:8000/audit/verify
 ```
 
 审计为 append-only 哈希链；配置 `audit_path` 时落 SQLite，重启后继续校验。所有强制操作（`force_revoke`、`admin-state`、`ban`、`drain` 等）必须带 `reason`。
@@ -72,12 +76,12 @@ curl http://127.0.0.1:8000/audit/verify
 ## 报表与指标
 
 ```bash
-curl "http://127.0.0.1:8000/reports/usage?group_by=consumer&limit=50"
-curl http://127.0.0.1:8000/metrics
-curl http://127.0.0.1:8000/metrics/snapshot
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" "http://127.0.0.1:8000/reports/usage?group_by=consumer&limit=50"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" http://127.0.0.1:8000/metrics
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" http://127.0.0.1:8000/metrics/snapshot
 ```
 
-- 用量账本在进程内有界，重启清空；长期留存请定期拉取报表。
+- 默认运行时的用量账本在进程内有界，重启清空；启用控制面后使用 SQL usage facts/rollups，重启后继续保留。长期留存请定期拉取报表。
 - `/metrics` 为 Prometheus 文本格式；`/metrics/snapshot` 返回结构化计数器与直方图。
 
 ## 控制台与事件流

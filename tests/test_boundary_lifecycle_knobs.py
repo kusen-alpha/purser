@@ -10,7 +10,7 @@ from conftest import seed
 from purser.backends.base import ResourcePatch
 from purser.core.resource import AcquireRequest
 from purser.core.state import ResourceState
-from purser.errors import PoolExhausted
+from purser.errors import PoolExhausted, QuotaExceeded
 
 
 async def test_expires_in_auto_suspends(make_pool):
@@ -43,7 +43,7 @@ async def test_expires_in_quota_policy(make_pool):
         pool.name, rid, res.version, expect_state=res.state,
         patch=ResourcePatch(expires_at=time.time() - 1),
     )
-    with pytest.raises(PoolExhausted):
+    with pytest.raises(QuotaExceeded):
         await pool.acquire(AcquireRequest(timeout=0.05))
     res = await pool.get(rid)
     assert res is not None and res.state is ResourceState.QUOTA_EXHAUSTED

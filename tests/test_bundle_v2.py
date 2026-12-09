@@ -21,7 +21,11 @@ from purser import (
     ResourceState,
     SyncPurser,
 )
-from purser.core.bundle_store import RedisBundleStore, ReservationMember
+from purser.core.bundle_store import (
+    MemoryBundleStore,
+    RedisBundleStore,
+    ReservationMember,
+)
 from purser.core.resource import AcquireRequest
 
 
@@ -532,6 +536,167 @@ async def test_fairness_distributed_poll_wakes_on_foreign_release():
 
 
 # -- M3: redis store + sync -------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["memory", "redis"])
+async def test_bundle_store_admit_rejects_duplicate_id(kind):
+    client = None
+    if kind == "redis":
+        client = fakeredis.aioredis.FakeRedis()
+        store = RedisBundleStore(client=client)
+    else:
+        store = MemoryBundleStore()
+    try:
+        await store.admit("b1", "c1", ("accounts",), 60.0)
+        with pytest.raises(BadConfig, match="already in use"):
+            await store.admit("b1", "c2", ("accounts",), 60.0)
+        marker = await store.get("b1")
+        assert marker is not None and marker.consumer == "c1"
+    finally:
+        if client is not None:
+            await client.aclose()
+
+
+@pytest.mark.parametrize("mode", ["two_phase", "fairness"])
+async def test_duplicate_bundle_rejection_preserves_owned_marker(mode):
+    fairness = (
+        BundleFairness(max_total=2, wait=False, per_pool_headroom=0)
+        if mode == "fairness"
+        else None
+    )
+    ps, accounts, proxies = await _harness(
+        bundle_mode="two_phase" if mode == "two_phase" else "rollback",
+        bundle_fairness=fairness,
+        bundle_gc_interval=3600.0,
+    )
+    store = await ps._bundle_service.ensure_store()
+    try:
+        await store.admit(
+            "bundle-shared", "owner", ("accounts", "proxies"), 60.0
+        )
+        with pytest.raises(BadConfig, match="already in use"):
+            await ps.acquire_bundle(
+                _pair(consumer="intruder", bundle_id="bundle-shared")
+            )
+        marker = await store.get("bundle-shared")
+        assert marker is not None and marker.consumer == "owner"
+        assert marker.status == "fair"
+    finally:
+        await store.release("bundle-shared")
+        await ps.close()
+
+
+@pytest.mark.parametrize("kind", ["memory", "redis"])
+async def test_bundle_store_rejects_stale_marker_generation(kind):
+    client = None
+    if kind == "redis":
+        client = fakeredis.aioredis.FakeRedis()
+        store = RedisBundleStore(client=client)
+    else:
+        store = MemoryBundleStore()
+    try:
+        await store.admit("b1", "old", ("accounts",), 0.01, owner="old-owner")
+        if kind == "redis":
+            await client.pexpire(store._meta("b1"), 1)
+            await asyncio.sleep(0.01)
+        else:
+            (await store.get("b1")).expires_at = 0.0
+        await store.admit("b1", "new", ("proxies",), 60.0, owner="new-owner")
+        old_member = ReservationMember(pool="accounts", rid="a1", token="old-token")
+        with pytest.raises(BadConfig, match="generation"):
+            await store.begin_members("b1", 60.0, owner="old-owner")
+        with pytest.raises(BadConfig, match="generation"):
+            await store.add_member("b1", old_member, owner="old-owner")
+        with pytest.raises(BadConfig, match="generation"):
+            await store.confirm("b1", 60.0, owner="old-owner")
+        with pytest.raises(BadConfig, match="generation"):
+            await store.refresh("b1", 60.0, owner="old-owner")
+        with pytest.raises(BadConfig, match="generation"):
+            await store.release("b1", owner="old-owner")
+        marker = await store.get("b1")
+        assert marker is not None
+        assert marker.consumer == "new"
+        assert marker.owner == "new-owner"
+        assert marker.status == "fair"
+        assert marker.members == {}
+    finally:
+        if client is not None:
+            await client.aclose()
+
+
+@pytest.mark.parametrize("kind", ["memory", "redis"])
+@pytest.mark.parametrize("fairness", [False, True])
+async def test_bundle_admission_cancellation_after_commit_cleans_marker(
+    monkeypatch, kind, fairness
+):
+    client = fakeredis.aioredis.FakeRedis() if kind == "redis" else None
+    ps, accounts, proxies = await _harness(
+        bundle_mode="rollback" if fairness else "two_phase",
+        coordination="redis" if client is not None else "memory",
+        redis_client=client,
+        bundle_fairness=(
+            BundleFairness(max_total=2, wait=False, per_pool_headroom=0)
+            if fairness
+            else None
+        ),
+        bundle_gc_interval=3600.0,
+    )
+    store = await ps._bundle_service.ensure_store()
+    method_name = "try_admit" if fairness else "admit"
+    original = getattr(store, method_name)
+    committed = asyncio.Event()
+    proceed = asyncio.Event()
+
+    async def delayed_admission(self, *args, **kwargs):
+        result = await original(*args, **kwargs)
+        committed.set()
+        await proceed.wait()
+        return result
+
+    monkeypatch.setattr(type(store), method_name, delayed_admission)
+    task = asyncio.create_task(
+        ps.acquire_bundle(_pair(bundle_id="cancel-after-commit"))
+    )
+    try:
+        await asyncio.wait_for(committed.wait(), 1.0)
+        task.cancel()
+        proceed.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1.0)
+        assert await store.get("cancel-after-commit") is None
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await ps.close()
+        if client is not None:
+            await client.aclose()
+
+
+async def test_bundle_release_preserves_replacement_marker_generation():
+    ps, accounts, proxies = await _harness(
+        bundle_mode="two_phase", bundle_gc_interval=3600.0
+    )
+    store = await ps._bundle_service.ensure_store()
+    try:
+        bundle = await ps.acquire_bundle(_pair(bundle_id="bundle-generation"))
+        (await store.get("bundle-generation")).expires_at = 0.0
+        await store.admit(
+            "bundle-generation",
+            "replacement",
+            ("accounts", "proxies"),
+            60.0,
+            owner="replacement-owner",
+        )
+        await ps.release_bundle(bundle)
+        marker = await store.get("bundle-generation")
+        assert marker is not None
+        assert marker.consumer == "replacement"
+        assert marker.owner == "replacement-owner"
+        assert marker.status == "fair"
+    finally:
+        await store.release("bundle-generation")
+        await ps.close()
 
 
 async def test_redis_bundle_store_lifecycle():

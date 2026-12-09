@@ -91,6 +91,18 @@ pytest tests/test_redis_real.py -q
 未设置 `PURSER_TEST_REDIS_URL` 时协调用例走 `fakeredis`，需要 `fakeredis[lua]`：
 `pip install "fakeredis[lua]"`。
 
+### 控制面
+
+真实后端验证必须使用**专用实例和数据库**，不要指向开发或生产数据：
+
+```bash
+export PURSER_TEST_REDIS_URL="redis://127.0.0.1:7001/15"
+export PURSER_TEST_MYSQL_URL="mysql://root:pass@127.0.0.1:3306/purser_test"
+.venv/Scripts/python.exe -m pytest tests/test_control_*.py -q -n0
+```
+
+Redis 测试会 flush 所选 DB；MySQL 测试使用控制面 schema/表。未设置变量而跳过真实用例、只通过 fakeredis 或 SQLite 契约测试，都不代表已验证真实 Redis/MySQL 的多进程锁竞争、投影丢失恢复、SQL 提交边界崩溃、全局 cursor 410 或 durable validation 接管。启用控制面默认不回填已有 Redis 租约，只有显式 `backfill=True` 且 Redis 租约与 SQL 槽位精确一致时才导入，也没有运行时自动回退；测试环境同样要停写排空并使用独立备份。
+
 ## 新增测试约定
 
 - 优先扩展已有测试文件：边界用例放 `test_boundary_*.py`，真实后端放 `*_redis*.py` / `test_mysql.py`。

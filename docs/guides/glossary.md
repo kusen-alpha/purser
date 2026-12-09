@@ -40,7 +40,7 @@
 
 **召回（recall）** — 按导入批次批量执行 `requalify` / `isolate` / `retire`。
 
-**失联（lost）** — 租约或资源在协调层消失、无法对账；`lost_gc` 在 `lost_retention` 后归档。
+**失联（lost）** — 默认协调路径中租约在协调层消失且无法恢复，或资源自身失联；`lost_gc` 在 `lost_retention` 后归档。控制面以 SQL holding 为准，单独丢失 Redis 投影不等于租约失联。
 
 **归档（archive）** — 资源退出调度；`archive_gc` 在 `archive_retention` 后擦除 payload 并删除。
 
@@ -54,21 +54,23 @@
 
 **心跳（heartbeat）** — 后台续约机制；`max_lease_duration` 是总寿命封顶。
 
-**回收器（reaper）** — 扫描过期租约并释放槽位的后台任务。
+**回收器（reaper）** — 默认协调路径中扫描过期租约并释放槽位的后台任务；控制面由 `Reconciler` 处理过期 holding/intent 并修复 SQL 不变量。
 
 **续约（renew）** — 显式延长租约；达到 `use_limit` 或总寿命时抛 `LeaseLimitReached`。
 
-**强制撤销（force revoke）** — 管理员提前终止租约；会释放槽位、给消费者写冷却并发布 `lease_revoked`。
+**强制撤销（force revoke）** — 管理员提前终止租约；会释放槽位、给消费者写冷却并发布 `lease_revoked`。启用控制面后同样以 SQL holding 与 fence 为准，迟到撤销不会误释放新持有者。
 
 **用量结果（UsageOutcome）** — 归还时上报的 `ok` / `captcha` / `rate_limited` / `banned` / `timeout` / `network_error` / `quota_exhausted` / `preempted`，直接影响健康、隔离与配额。
 
 **幂等键（idempotency key）** — 获取租约时同一键重复请求返回同一份仍存活的租约；REST 也可用于创建池、导入与恢复。
 
-**组合租约（bundle）** — 跨池一次获取多个成员（如账号 + 代理），失败时回滚已获取成员。`atomic` 全有或全无，`best_effort` 返回部分。
+**组合租约（bundle）** — 跨池一次获取多个成员（如账号 + 代理），按配置的组合模式处理获取、确认与失败清理；`atomic` 全有或全无，`best_effort` 返回部分。
 
 **锚点（anchor）** — 组合中先获取、供其他槽派生约束的成员；`MatchRule` 从锚点读取字段并生成 `required_tag`。
 
-**两阶段（two-phase / strict）** — 组合租约的严格模式：成员在全局顺序下拼装，确认时原子生效；默认关闭。
+**默认 rollback 组合** — `bundle_mode="rollback"` 的默认组合租约：成员按 `scarce_first` 或 `declared` 顺序获取，失败时逆序归还；`atomic` 全有或全无，`best_effort` 可返回部分。
+
+**两阶段组合（two-phase / strict）** — `bundle_mode="two_phase"` 或 `strict=True` 启用的组合租约模式：成员按确定性全局顺序获取并写入 reservation marker，全部到位后原子确认；失败或取消时清理本次成员与 marker。默认关闭。
 
 ## 调度
 
@@ -92,11 +94,11 @@
 
 **存储层（storage）** — 资源主数据、状态与审计的持久化平面：`memory` / `sqlite` / `mysql`。
 
-**协调层（coordination）** — 运行期租约、槽位、心跳与唤醒的共享平面：`memory` / `redis`。多实例必须共享 Redis。
+**协调层（coordination）** — 运行期租约、心跳与唤醒的共享平面：`memory` / `redis`；资源槽位计数在存储层。默认协调路径中 Redis 是运行期租约权威；启用控制面后 SQL 是 holding/intent 权威，Redis 只保存可重建投影与唤醒。REST 多实例必须共享 Redis。
 
-**对账（reconcile）** — 启动或维护时用存储状态与协调层租约对齐，收敛崩溃残留。
+**对账（reconcile）** — 启动或维护时对齐权威状态与投影：默认协调路径按协调端存活租约收敛存储槽位；控制面修复 SQL 不变量、处理过期 holding/intent 并重建 Redis 投影。
 
-**fail-closed / fail-open** — 协调层不可用时的策略：默认 fail-closed（拒绝并抛 `BackendUnavailable`）；`fail_open=True` 降级为本地模式继续数据面。
+**fail-closed / fail-open** — 协调层不可用时的策略：默认 fail-closed（拒绝并抛 `BackendUnavailable`）。默认协调路径显式 `fail_open=True` 时降级为本地模式继续数据面；控制面禁止 `fail_open`。
 
 **门面（facade）** — 同一内核的不同调用形态：`Purser`（异步）、`SyncPurser`（阻塞）、`ThreadPurser`（线程）、`ProcessPurser`（进程，异步）、`SyncProcessPurser`（进程，阻塞）、`RemotePool` / `SyncRemotePool`（IPC 池对象）。
 
@@ -108,7 +110,7 @@
 
 **指标（metrics）** — 进程内计数器与直方图；Prometheus 文本通过 `/metrics` 暴露，前缀 `purser_`。
 
-**事件（event）** — 状态与租约变化的通知，带 `seq`、`type`、`pool`、`rid`、`data`、`ts`、`trace_id`；通过 `ps.bus.subscribe()` 或 SSE 消费。
+**事件（event）** — 状态与租约变化的通知，带 `seq`、`type`、`pool`、`rid`、`data`、`ts`、`trace_id`；通过 `ps.bus.subscribe()` 或 SSE 消费。默认运行时使用进程内事件；启用控制面后同事务写入 SQL `pool_events`，使用全局游标。
 
 **trace_id** — 一次获取/管理请求的关联 id，出现在事件、审计与响应头中，用于跨日志追踪。
 

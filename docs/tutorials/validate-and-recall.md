@@ -36,9 +36,9 @@ print(job.status, job.done, job.alive, job.failed, job.skipped)
 REST 等价入口：
 
 ```bash
-curl "http://127.0.0.1:8000/pools/proxies/validate-jobs"
-curl "http://127.0.0.1:8000/pools/proxies/validate-jobs/<job_id>"
-curl -X POST "http://127.0.0.1:8000/pools/proxies/validate-jobs/<job_id>/cancel"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" "http://127.0.0.1:8000/pools/proxies/validate-jobs"
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" "http://127.0.0.1:8000/pools/proxies/validate-jobs/<job_id>"
+curl -X POST -H "Authorization: Bearer $PURSER_API_KEY" "http://127.0.0.1:8000/pools/proxies/validate-jobs/<job_id>/cancel"
 ```
 
 取消只停止尚未开始的条目，在途探测允许完成。

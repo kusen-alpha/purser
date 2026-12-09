@@ -51,7 +51,7 @@ def client() -> TestClient:
     ps = Purser(maintenance_enabled=False)
     ps.register_adapter(_UiChecker())
     # Enter the context so the app lifespan runs (ps.start()).
-    with TestClient(create_app(ps)) as client:
+    with TestClient(create_app(ps), client=("127.0.0.1", 12345)) as client:
         yield client
 
 

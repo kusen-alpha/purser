@@ -18,9 +18,9 @@ purser serve --host 0.0.0.0 --port 8000
 - 只读 Key 可以浏览全部面板，但添加、排空、撤销等写操作会被服务端拒绝。
 - 左栏底部同时显示当前 `storage · coordination · metrics` 组合，排障时先确认它是否符合预期。
 
-!!! warning "不配密钥等于完全开放"
+!!! warning "不配密钥仅允许本机匿名访问"
 
-    同时未设置 `PURSER_API_KEY` 与 `PURSER_READONLY_KEY` 时，服务按匿名 admin 处理，任何能访问端口的人都能下载包含明文密钥的备份。对公网或共享网络暴露前，务必配置密钥或加反向代理鉴权。见 [配置参考](../reference/configuration.md)。
+    同时未设置 `PURSER_API_KEY` 与 `PURSER_READONLY_KEY` 时，只有 TCP 连接对端为回环地址的请求按匿名 admin 处理；非回环连接返回 `401`。代理转发头不能改变这个判断。对公网或共享网络暴露前，务必配置密钥或加反向代理鉴权。见 [安全模型](security.md)。
 
 ## 界面分区
 
@@ -48,7 +48,7 @@ purser serve --host 0.0.0.0 --port 8000
 
 “场景预设 profile（仅创建时）”是可选起点（`basic` / `validated` / `shared` / `long_running` / `quota` / `random` / `one_shot`），基础脚本不需要选择。预设与显式字段冲突时，显式字段覆盖预设。
 
-“调度与运行参数”由 `GET /config/schema` 动态生成，覆盖部署、分配、租约、隔离、验活与保留等全部池配置。`storage`、`coordination`、`secret_fields`、`event_queue_size`、`schema_version` 只能在建池时指定，编辑时会锁定；其余字段可在 **池设置** 中热更新。多实例部署应选 `sqlite`/`mysql` + `redis`。
+“调度与运行参数”由 `GET /config/schema` 动态生成，覆盖部署、分配、租约、隔离、验活与保留等全部池配置。`storage`、`coordination`、`secret_fields`、`event_queue_size` 只能在建池时指定，编辑时会锁定；其余字段可在 **池设置** 中热更新。`PoolConfig` 不包含 `schema_version`。多实例部署应选 `sqlite`/`mysql` + `redis`。
 
 编辑池时，留空表示保持原值；可空字段勾选“清除”才置空。布尔字段是三态控件，未选择时不会覆盖 profile 或原值。弹窗字段直接来自服务端 schema，占位符只是默认值提示；完整字段、预设与热更新限制见 [配置参考](../reference/configuration.md)。
 
@@ -88,7 +88,7 @@ purser serve --host 0.0.0.0 --port 8000
   <img src="../../assets/screenshots/console-report.png" alt="用量报表：统计窗口、分组维度与池负载">
 </div>
 
-报表来自有界内存账本，重启即清空；需要长期留存时定时拉取 `/reports/usage` 落库，具体字段见 [Reports](../reference/rest-api/reports.md)。
+默认运行时报表来自有界内存账本，重启即清空；启用控制面后报表来自 SQL usage facts/rollups。需要长期留存时定时拉取 `/reports/usage` 落库，具体字段见 [Reports](../reference/rest-api/reports.md)。
 
 **备份 / 恢复** 弹窗可下载全量 JSON 或上传恢复：备份包含明文密钥，只应保存在受控位置（见[安全模型](../guides/security.md#backup)）；恢复不迁移在途租约，占用态资源会回到空闲；`skip` / `overwrite` 决定同名池的处理方式。
 

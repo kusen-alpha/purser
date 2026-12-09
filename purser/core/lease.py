@@ -37,7 +37,9 @@ class LeaseManager:
     _errors: dict[str, int] = field(default_factory=dict, repr=False)
     _ticker: asyncio.Task[Any] | None = field(default=None, repr=False)
     _consumer_counts: dict[str, int] = field(default_factory=dict, repr=False)
+    _revoked: dict[str, None] = field(default_factory=dict, repr=False)
     _closed: bool = False
+    _REVOKED_MEMORY = 4096
 
     # One ticker renews every lease of a pool instead of one task per lease;
     # sleep is capped so short test/deployment intervals still stagger the
@@ -70,6 +72,15 @@ class LeaseManager:
         if lease is not None and lease.consumer:
             self._drop_consumer(lease.consumer)
 
+    def mark_revoked(self, token: str) -> None:
+        self._revoked.pop(token, None)
+        self._revoked[token] = None
+        if len(self._revoked) > self._REVOKED_MEMORY:
+            self._revoked.pop(next(iter(self._revoked)))
+
+    def is_revoked(self, token: str) -> bool:
+        return token in self._revoked
+
     def _drop_consumer(self, consumer: str) -> None:
         remaining = self._consumer_counts.get(consumer, 0) - 1
         if remaining > 0:
@@ -99,6 +110,7 @@ class LeaseManager:
             await asyncio.gather(ticker, return_exceptions=True)
         self._renew.clear()
         self._errors.clear()
+        self._revoked.clear()
 
     def expired(self, now: float | None = None) -> list[Lease]:
         now = time.time() if now is None else now

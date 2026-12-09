@@ -187,8 +187,8 @@ purser serve --host 0.0.0.0 --port 8000
 
 约束：
 
-- **协调层必须共享**：租约、槽位、心跳与唤醒都在 Redis；只共享存储会让两个实例同时认为同一个槽空闲。
-- **Redis 必须持久化**：它不是纯缓存，丢失会丢租约与在途状态。
+- **协调层必须共享**：租约、槽位、心跳与唤醒由协调平面承载；只共享存储会让两个实例同时认为同一个槽空闲。
+- **Redis 角色取决于运行模式**：普通协调模式必须持久化 Redis，丢失会丢租约与在途状态；启用控制面后以 SQL 为权威，Redis 投影丢失后可重建。
 - **时钟**：TTL 与心跳基于时间；跨机器部署要保证 NTP 同步，否则会提前/延后回收。
 - **密钥一致**：所有实例使用同一个 `PURSER_SECRET_KEY`，否则互相无法解密 payload。
 
@@ -201,7 +201,7 @@ purser serve --host 0.0.0.0 --port 8000
 - [ ] 失败路径都设置了 `outcome`；`finally` 或上下文管理器保证归还。
 - [ ] 关闭流程：嵌入式 `await ps.close()`；IPC 由父进程 `await ps.close()`（owned，必须在 worker 退出之后）；服务发送 SIGTERM 并等待 `drain_timeout`。
 - [ ] 存储层不再是 `memory`（除非明确接受重启丢状态）。
-- [ ] 打开 `/readyz`、`/metrics` 与审计落盘，见[可观测性](../guides/observability.md)与[生产检查单](../guides/production-checklist.md)。
+- [ ] 打开 `/readyz`、`/metrics` 与审计落盘，见[可观测性](../guides/observability.md)与[生产检查清单](../guides/production-checklist.md)。
 
 ## 下一步
 

@@ -255,6 +255,50 @@ class BackendUnavailable(PurserError):
     retryable = True
 
 
+class ControlPlaneUnsupported(PurserError):
+    """The selected backend cannot serve durable control-plane operations."""
+
+    code = "control_plane_unsupported"
+
+
+class ProtocolVersionMismatch(PurserError):
+    """A pool binding or adapter uses an incompatible control protocol."""
+
+    code = "protocol_version_mismatch"
+
+
+class SchemaMismatch(PurserError):
+    """The durable schema is older than or inconsistent with this kernel."""
+
+    code = "schema_mismatch"
+    retryable = True
+
+
+class IntentConflict(PurserError):
+    """An idempotency key was reused with a different request."""
+
+    code = "intent_conflict"
+
+
+class IntentNotFound(PurserError):
+    """The requested durable operation does not exist."""
+
+    code = "intent_not_found"
+
+
+class FenceConflict(PurserError):
+    """A stale owner or resource fence attempted to mutate current state."""
+
+    code = "fence_conflict"
+
+
+class ReadinessFailed(PurserError):
+    """One or more mandatory readiness checks failed."""
+
+    code = "readiness_failed"
+    retryable = True
+
+
 def _error_types() -> dict[str, type[PurserError]]:
     """Snapshot of every declared subclass keyed by wire code."""
 

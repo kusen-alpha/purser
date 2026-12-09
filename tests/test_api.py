@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 
 from conftest import FakeChecker
+
+from purser import Purser
+from purser.errors import BackendUnavailable, IntentConflict, LeaseConflict
+from purser.ui import server as ui_server
+from purser.ui._helpers import http_purser_error
 
 
 def auth(key: str | None) -> dict[str, str]:
@@ -114,6 +120,14 @@ def test_backup_restore_roundtrip(make_client):
         dst.post("/restore", json={"format": "nope", "pools": []}, headers=head).status_code
         == 422
     )
+    unsupported = {**backup, "version": 1}
+    response = dst.post("/restore", json=unsupported, headers=head)
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": "unsupported backup version 1",
+        "code": "config_error",
+        "retryable": False,
+    }
     audit = dst.get("/audit", params={"pool": "p1", "limit": 100}, headers=head).json()
     assert "restore" in {item["action"] for item in audit["entries"]}
     backup_audit = src.get("/audit", params={"action": "backup"}, headers=head).json()
@@ -215,8 +229,93 @@ def test_auth_enforced(make_client):
 
 
 def test_auth_optional_without_keys(make_client):
-    client, _ = make_client(api_key=None, readonly_key=None)
+    remote, _ = make_client(api_key=None, readonly_key=None, loopback=False)
+    assert remote.post("/pools", json={"name": "x", "kind": "proxy"}).status_code == 401
+    client, _ = make_client(api_key=None, readonly_key=None, loopback=True)
     assert client.post("/pools", json={"name": "x", "kind": "proxy"}).status_code == 200
+    assert client.get("/pools").status_code == 200
+
+
+def test_auth_matrix_and_public_paths(make_client):
+    client, _ = make_client(api_key=None, readonly_key=None, loopback=True)
+    for path in ("/healthz", "/readyz"):
+        assert client.get(path).status_code == 200
+    for path in ("/metrics", "/docs", "/openapi.json", "/", "/pools"):
+        assert client.get(path, headers={"X-Forwarded-For": "127.0.0.1"}).status_code in {200, 401}
+    assert client.get("/pools", headers=auth("bad")).status_code == 401
+    assert client.get("/pools", headers={"Authorization": "Basic abc"}).status_code == 401
+
+    remote, _ = make_client(api_key=None, readonly_key=None, loopback=False)
+    for path in ("/metrics", "/docs", "/openapi.json", "/", "/pools"):
+        assert remote.get(path).status_code == 401
+    assert remote.get("/pools", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 401
+
+    readonly, _ = make_client(api_key=None, readonly_key="ro-key", loopback=True)
+    assert readonly.get("/pools").status_code == 401
+    assert readonly.get("/pools", headers=auth("ro-key")).status_code == 200
+    assert readonly.post("/pools", json={}, headers=auth("ro-key")).status_code == 403
+    payload = readonly.get("/pools", headers=auth("bad")).json()
+    assert payload["code"] == "unauthorized" and payload["retryable"] is False
+
+
+def test_serve_warns_for_remote_anonymous_admin(monkeypatch, caplog):
+    monkeypatch.delenv("PURSER_API_KEY", raising=False)
+    monkeypatch.delenv("PURSER_READONLY_KEY", raising=False)
+    ps = Purser(maintenance_enabled=False)
+    monkeypatch.setattr(ui_server, "build_purser", lambda **kwargs: ps)
+    calls = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: calls.append(kwargs))
+    with caplog.at_level(logging.WARNING, logger="purser"):
+        ui_server.serve("0.0.0.0", 8000)
+    assert "without API keys" in caplog.text
+    assert calls == [{"host": "0.0.0.0", "port": 8000}]
+
+    caplog.clear()
+    monkeypatch.setenv("PURSER_API_KEY", "secret")
+    with caplog.at_level(logging.WARNING, logger="purser"):
+        ui_server.serve("0.0.0.0", 8000)
+    assert "without API keys" not in caplog.text
+
+
+def test_stable_error_envelope(make_client):
+    client, _ = make_client()
+    head = auth("admin-key")
+    missing_pool = client.get("/pools/missing", headers=head)
+    assert missing_pool.status_code == 404
+    assert missing_pool.json()["code"] == "pool_not_found"
+    created = client.post(
+        "/pools",
+        json={"name": "p", "kind": "fakecheck"},
+        headers={**head, "Idempotency-Key": "create-p"},
+    )
+    assert created.status_code == 200
+    conflict = client.post(
+        "/pools",
+        json={"name": "p", "kind": "fakecheck"},
+        headers=head,
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "pool_exists"
+    missing_resource = client.get("/pools/p/resources/missing", headers=head)
+    assert missing_resource.status_code == 404
+    assert missing_resource.json()["code"] == "resource_not_found"
+    bad_config = client.patch(
+        "/pools/p", json={"config": {"lease_ttl": -1}}, headers=head
+    )
+    assert bad_config.status_code == 422
+    assert bad_config.json()["code"] == "config_error"
+    backend = http_purser_error(BackendUnavailable("storage offline"))
+    assert backend.status_code == 503
+    assert backend.code == "backend_unavailable"
+    assert backend.retryable is True
+    intent = http_purser_error(IntentConflict("key reused"))
+    assert intent.status_code == 409
+    assert intent.code == "intent_conflict"
+    assert intent.retryable is False
+    lease = http_purser_error(LeaseConflict("token mismatch"))
+    assert lease.status_code == 409
+    assert lease.code == "lease_conflict"
+    assert lease.retryable is False
 
 
 def test_admin_state_rejects_bad_target(make_client):
@@ -649,7 +748,7 @@ def test_audit_and_event_cursor_pagination_keeps_backlog(make_client):
     head = auth("admin-key")
     client.post("/pools", json={"name": "px", "kind": "fakecheck"}, headers=head)
     for i in range(300):
-        ps.bus.publish("probe_event", "px", rid=f"r{i}", data={"i": i})
+        ps.get_pool("px").bus.publish("probe_event", "px", rid=f"r{i}", data={"i": i})
         ps.audit.record(operator="t", action="probe", pool="px", detail={"i": i})
 
     seen: list[int] = []
@@ -891,7 +990,24 @@ def test_acquire_extras_batch_mode_and_lease_renew(make_client):
         assert field in lease, field
     assert lease["priority"] == 2 and lease["use_limit"] == 3
 
-    # probe is now a supported per-target live check; affinity is still unused.
+    free_rid = "r2" if lease["rid"] == "r1" else "r1"
+    exhausted = client.post(
+        "/pools/px/leases",
+        json={"consumer": "zero", "rid": free_rid, "use_limit": 0},
+        headers=head,
+    )
+    assert exhausted.status_code == 200, exhausted.text
+    assert exhausted.json()["leases"][0]["use_limit"] == 0
+    client.delete(
+        f"/pools/px/leases/{exhausted.json()['leases'][0]['token']}", headers=head
+    )
+
+    invalid = client.post(
+        "/pools/px/leases", json={"use_limit": -1}, headers=head
+    )
+    assert invalid.status_code == 422
+
+    # probe and affinity are supported acquire request fields.
     ok_probe = client.post(
         "/pools/px/leases",
         json={"consumer": "c", "probe": "http://example.com:80"},
@@ -905,11 +1021,13 @@ def test_acquire_extras_batch_mode_and_lease_renew(make_client):
         ).status_code
         == 200
     )
-    rejected = client.post(
+    accepted = client.post(
         "/pools/px/leases", json={"consumer": "c", "affinity": "x"}, headers=head
     )
-    assert rejected.status_code == 422, rejected.text
-    assert "affinity" in rejected.json()["detail"]
+    assert accepted.status_code == 200, accepted.text
+    assert client.delete(
+        f"/pools/px/leases/{accepted.json()['leases'][0]['token']}", headers=head
+    ).status_code == 200
 
     renewed = client.post(
         f"/pools/px/leases/{lease['token']}/renew",
@@ -1006,7 +1124,7 @@ def test_service_metrics_and_persistence(make_client, monkeypatch, tmp_path):
         headers=head,
     )
     assert (tmp_path / "pools.json").exists()
-    assert client.get("/metrics").headers["content-type"].startswith("text/plain")
+    assert client.get("/metrics", headers=head).headers["content-type"].startswith("text/plain")
     snapshot = client.get("/metrics/snapshot", headers=head).json()
     assert "counters" in snapshot and "histograms" in snapshot
 

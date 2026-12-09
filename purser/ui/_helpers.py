@@ -13,6 +13,7 @@ from purser.core.resource import Resource, UsageOutcome
 from purser.core.state import ResourceState
 from purser.crypto import mask_payload
 from purser.errors import (
+    BackendUnavailable,
     BadConfig,
     BadPayload,
     PoolNotFound,
@@ -21,7 +22,22 @@ from purser.errors import (
 )
 
 
-def http_purser_error(exc: PurserError) -> HTTPException:
+class ApiError(HTTPException):  # type: ignore[misc]
+    def __init__(
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        code: str,
+        retryable: bool = False,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(status_code=status_code, detail=detail, headers=headers)
+        self.code = code
+        self.retryable = retryable
+
+
+def http_purser_error(exc: PurserError) -> ApiError:
     """Map a library error to a client error instead of a 500.
 
     Not-found errors keep REST semantics (404); malformed input is 422;
@@ -30,11 +46,18 @@ def http_purser_error(exc: PurserError) -> HTTPException:
 
     if isinstance(exc, (ResourceNotFound, PoolNotFound)):
         status = 404
+    elif isinstance(exc, BackendUnavailable):
+        status = 503
     elif isinstance(exc, (BadConfig, BadPayload)):
         status = 422
     else:
         status = 409
-    return HTTPException(status_code=status, detail=str(exc))
+    return ApiError(
+        status,
+        str(exc),
+        code=exc.code or "purser_error",
+        retryable=exc.retryable,
+    )
 
 
 def field_type(coerce: Callable[[Any], Any] | None) -> str:
@@ -111,7 +134,7 @@ def clean_pool_config(raw: Any, *, mode: str = "create", base: Any = None) -> di
     try:
         return parse_pool_config(raw, mode=mode, base=base)
     except BadConfig as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise ApiError(422, str(exc), code="config_error") from exc
 
 
 def optional_epoch(value: Any, name: str) -> float | None:

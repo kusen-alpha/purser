@@ -8,6 +8,7 @@ surface is ``pool.validate_jobs()`` / ``pool.validate_job()`` /
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from dataclasses import dataclass
 
@@ -195,7 +196,9 @@ async def test_second_import_extends_a_running_job(purser):
 async def test_worker_skips_items_that_arrive_after_cancellation(purser, make_pool):
     pool = make_pool("jobs-skip")
     service = pool._validation
-    service.start_job("job-skip", [], "tester")
+    started = service.start_job("job-skip", [], "tester")
+    if inspect.isawaitable(started):
+        await started
     service.cancel_job("job-skip")
 
     job = service._jobs.get("job-skip")

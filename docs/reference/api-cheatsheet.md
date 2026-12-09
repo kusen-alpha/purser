@@ -9,7 +9,7 @@
 | 列出池 | `ps.pools` / `ps.pool_names()` | `GET /pools` |
 | 查看池统计 | `await pool.stats()` | `GET /pools/{pool}` |
 | 新建池 | `ps.create_pool(name, kind, **cfg)` | `POST /pools` |
-| 幂等取或建 | `ps.ensure_pool(...)` | — |
+| 幂等取或建 | `ps.ensure_pool(...)` | `POST /pools/ensure`（HTTP 门面） |
 | 热更新配置 | `await pool.reconfigure(**kw)` | `PATCH /pools/{pool}` |
 | 删除池 | `await ps.delete_pool(name, force=False)` | `DELETE /pools/{pool}?force=` |
 | 排空池 | `await pool.admin.drain(...)`（资源级） | `POST /pools/{pool}/drain` |
@@ -22,7 +22,7 @@
 | 任务 | Python | REST |
 | --- | --- | --- |
 | 导入 | `await pool.upsert(records)` | `POST /pools/{pool}/resources` |
-| 生成并验活 | `await pool.generate(specs)` | 同上 + `import_validate` |
+| 生成并验活 | `await pool.generate(specs)` | `POST /pools/{pool}/generate` |
 | 列表/筛选 | `await pool.query(...)` | `GET /pools/{pool}/resources?state=&tag=` |
 | 读取一条 | `await pool.get(rid)` / `require` | `GET /pools/{pool}/resources/{rid}` |
 | 更新 | `await pool.admin.update(...)` | `PUT /pools/{pool}/resources/{rid}` |
@@ -55,7 +55,8 @@
 | 续约 | `await pool.renew(lease)` | `POST .../leases/{token}/renew` |
 | 归还 | `await pool.release(lease, outcome=...)` | `DELETE .../leases/{token}` |
 | 按 consumer 归还 | `await pool.release_consumer(name)` | `DELETE /pools/{pool}/leases?consumer=` |
-| 组合归还 | `await ps.release_bundle(bundle)` | — |
+| 组合归还 | `await ps.release_bundle(bundle)` | `POST /pools/{pool}/bundles/{bundle_id}/release` |
+| Bundle GC | `await ps.gc_bundles()` | `POST /pools/{pool}/bundles/gc` |
 | 强制撤销 | `pool.admin.force_revoke(rid, token=...)` | `POST .../{rid}/revoke` |
 
 ## 观察
@@ -66,8 +67,8 @@
 | 用量报表 | `await ps.report_usage(...)` | `GET /reports/usage` |
 | 指标快照 | `ps.metrics.snapshot()` | `GET /metrics/snapshot` |
 | Prometheus | `ps.metrics.render_prometheus()` | `GET /metrics` |
-| 事件流 | `ps.bus.subscribe(fn)` | `GET /pools/{pool}/events`（SSE） |
-| 事件历史 | `ps.bus.history(after_seq)` | `GET /pools/{pool}/events/history` |
+| 事件流 | `ps.bus.subscribe(fn)` | `GET /pools/{pool}/events` 或 `GET /events`（SSE） |
+| 事件历史 | `ps.bus.history(after_seq)` | `GET /pools/{pool}/events/history` 或 `GET /events/history` |
 | 审计 | `ps.audit.entries(...)` | `GET /audit` |
 | 审计校验 | `ps.audit.verify()` | `GET /audit/verify` |
 | 健康 | `ps.started` | `GET /healthz` / `/readyz` |
@@ -93,14 +94,17 @@ await ps.close()
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name":"proxies","kind":"proxy"}'
 
 curl -X POST http://127.0.0.1:8000/pools/proxies/leases \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"consumer":"w1","timeout":10}'
 
 curl -X DELETE http://127.0.0.1:8000/pools/proxies/leases/<token> \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"outcome":"ok","used":1}'
 ```

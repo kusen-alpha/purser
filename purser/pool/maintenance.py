@@ -123,7 +123,7 @@ class MaintenanceService:
             )
             if await self.state.cas(resource.id, patch):
                 moved += 1
-                self.ctx.purser.bus.publish("quota_reset", self.ctx.name, rid=resource.id)
+                self.ctx.bus.publish("quota_reset", self.ctx.name, rid=resource.id)
         await self._serve_waiters()
         return {"quota_reset": moved}
 
@@ -185,7 +185,7 @@ class MaintenanceService:
                 ),
             ):
                 moved += 1
-                self.ctx.purser.bus.publish("quarantine_expired", self.ctx.name, rid=resource.id)
+                self.ctx.bus.publish("quarantine_expired", self.ctx.name, rid=resource.id)
         await self._serve_waiters()
         return {"quarantine_gc": moved}
 

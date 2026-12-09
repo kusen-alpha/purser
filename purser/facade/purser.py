@@ -11,11 +11,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import uuid
 from collections.abc import (
     AsyncIterator,
     Mapping,
 )
-from typing import Any, overload
+from typing import TYPE_CHECKING, Any, overload
 
 from purser.adapters.base import (
     ResourceAdapter,
@@ -83,6 +84,9 @@ from purser.metrics import Metrics
 from purser.pool.pool import ResourcePool
 from purser.protocols import MISSING
 
+if TYPE_CHECKING:
+    from purser.control.config import ConfigSnapshot, ConfigStore
+
 
 class Purser:
     """Top-level entry point: owns pools, plugin registry, events, audit."""
@@ -121,6 +125,7 @@ class Purser:
                 "reservation_ttl / bundle_gc_interval / fairness_ttl must be > 0"
             )
         self._isolation = IsolationGuard(self)
+        self.instance_id = uuid.uuid4().hex
         # Set by SyncPurser: the same kernel backs the blocking facade, whose
         # start/close are not awaitable.
         self._sync_mode = False
@@ -141,6 +146,7 @@ class Purser:
             if redis_url or redis_client is not None
             else IdempotencyStore()
         )
+        self._owns_idempotency = bool(redis_url) and redis_client is None
         self.probe_guard = ProbeGuard()
         self.maintenance_enabled = maintenance_enabled
         self.bundle_fairness = bundle_fairness
@@ -192,7 +198,7 @@ class Purser:
         )
         for kind, build in catalog.items():
             adapter = build()
-            if kind == ProxyAdapter.kind and isinstance(adapter, ProxyAdapter):
+            if isinstance(adapter, ProxyAdapter) and kind == adapter.kind:
                 # ProbeGuard is per-Purser; catalog factories are process-wide.
                 adapter.probe_guard = self.probe_guard
             self.adapters.register(adapter)
@@ -367,7 +373,7 @@ class Purser:
                 "coordination": cfg.coordination,
             },
         )
-        self.bus.publish("pool_created", name)
+        pool.bus.publish("pool_created", name)
         return pool
 
     @overload
@@ -428,6 +434,20 @@ class Purser:
 
     def pool_names(self) -> list[str]:
         return list(self._pools)
+
+    def config_store(self, pool: str) -> ConfigStore:
+        """Return one pool's durable config API (SQLite/MySQL only)."""
+
+        return self.get_pool(pool).config_store
+
+    async def publish_config(
+        self, pool: str, *, created_by: str | None = None, **updates: Any
+    ) -> ConfigSnapshot:
+        """Publish and apply one immutable config version across pool instances."""
+
+        return await self.get_pool(pool).publish_config(
+            created_by=created_by, **updates
+        )
 
     # -- cross-pool bundles -----------------------------------------
 
@@ -762,7 +782,11 @@ class Purser:
 
         self._ensure_process()
         pool = self.get_pool(name)
-        active = await pool._coordination.active(name)
+        active: list[Any]
+        if await pool._lease.control_enabled():
+            active = await pool._lease.control.holdings(limit=None)
+        else:
+            active = await pool._coordination.active(name)
         if active:
             raise BadState(
                 f"pool {name!r} still has {len(active)} active lease(s); "
@@ -787,7 +811,7 @@ class Purser:
             pool=name,
             detail={"removed": total, "forced": force},
         )
-        self.bus.publish(
+        pool.bus.publish(
             "pool_deleted", name, data={"removed": total, "forced": force}
         )
         return {"pool": name, "removed": total, "forced": force}
@@ -828,6 +852,10 @@ class Purser:
             self._bundles.clear()
             await self.bus.stop()
             self.audit.close()
+            if self._owns_idempotency:
+                close = getattr(self.idempotency, "aclose", None)
+                if close is not None:
+                    await close()
         finally:
             self._isolation.release_all()
 

@@ -398,7 +398,7 @@ async def test_rest_bundle_field():
         [{"id": "p1", "host": "1.1.1.1"}], import_validate="on_import"
     )
     headers = {"X-Operator": "tester"}
-    with TestClient(create_app(ps)) as client:
+    with TestClient(create_app(ps), client=("127.0.0.1", 12345)) as client:
         resp = client.post(
             "/pools/accounts/leases",
             json={

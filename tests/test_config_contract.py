@@ -117,6 +117,8 @@ def test_from_dict_applies_named_profile_then_explicit_values():
 def test_parse_rejects_unknown_fields_and_inline_profile():
     with pytest.raises(BadConfig, match="unknown pool config field"):
         parse_pool_config({"lease_tll": 10})
+    with pytest.raises(BadConfig, match="unknown pool config field"):
+        parse_pool_config({"schema_version": 1})
     with pytest.raises(BadConfig, match="profile is a create-time preset"):
         parse_pool_config({"profile": "basic"})
 

@@ -1,6 +1,6 @@
 # Pools
 
-池端点：创建、查询、改配置、删池，以及召回与维护任务的触发入口。
+池端点：创建、查询、改配置、删池，以及召回与维护任务的触发入口。认证、错误信封与幂等键语义统一见 [REST API 基础约定](index.md#基础约定)。
 
 ## 端点
 
@@ -9,6 +9,7 @@
 | `GET` | `/config/schema` | 池配置与资源调度字段 schema；控制台据此渲染表单 |
 | `GET` | `/pools` | 所有池的统计概览 |
 | `POST` | `/pools` | 创建池；支持 `Idempotency-Key` |
+| `POST` | `/pools/ensure` | 幂等获取或创建池；支持 `Idempotency-Key` |
 | `GET` | `/pools/{pool}` | 单池统计 |
 | `PATCH` | `/pools/{pool}` | 热更新池配置 |
 | `DELETE` | `/pools/{pool}` | 删除池；`?force=true` 强制 |
@@ -20,6 +21,7 @@
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "proxies",
@@ -34,6 +36,10 @@ curl -X POST http://127.0.0.1:8000/pools \
 ```
 
 `kind` 必须是已注册适配器。池已存在返回 `409`。`profile` 可选，只是创建时的合并起点；显式 `config` 覆盖同名预设值，响应中未选预设时不返回 `profile` 字段。字段与预设定义见[配置参考](../configuration.md)，也可直接读取 `GET /config/schema`。
+
+## 幂等获取或创建
+
+`POST /pools/ensure` 接受与创建池相同的请求体。池不存在时创建并返回 `created: true`；已存在时返回当前池与 `created: false`，忽略新的 `kind`、`config` 与 `profile`，与嵌入式 `ensure_pool()` 一致。
 
 ## 统计
 
@@ -59,6 +65,7 @@ curl -X POST http://127.0.0.1:8000/pools \
 
 ```bash
 curl -X PATCH http://127.0.0.1:8000/pools/proxies \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"config": {"lease_ttl": 180, "weights": {"health": 1.0, "load": 0.5}}}'
 ```
@@ -67,6 +74,7 @@ curl -X PATCH http://127.0.0.1:8000/pools/proxies \
 
 ```bash
 curl -X PATCH http://127.0.0.1:8000/pools/proxies \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"config": {"max_slots": null, "lease_ttl": 180}}'
 ```
@@ -77,15 +85,14 @@ curl -X PATCH http://127.0.0.1:8000/pools/proxies \
 - `coordination`
 - `secret_fields`
 - `event_queue_size`
-- `schema_version`
 
-把统计响应里的 `config` 原样回传时，未变化的不可变字段会被忽略；只有真正改值才报错。`profile` 只在创建时生效，PATCH 不接受预设切换。
+把统计响应里的 `config` 原样回传时，未变化的不可变字段会被忽略；只有真正改值才报错。`profile` 只在创建时生效，PATCH 不接受预设切换。`PoolConfig` 不接受 `schema_version`。
 
 ## 删除池
 
 ```bash
-curl -X DELETE http://127.0.0.1:8000/pools/proxies
-curl -X DELETE "http://127.0.0.1:8000/pools/proxies?force=true"
+curl -X DELETE -H "Authorization: Bearer $PURSER_API_KEY" http://127.0.0.1:8000/pools/proxies
+curl -X DELETE -H "Authorization: Bearer $PURSER_API_KEY" "http://127.0.0.1:8000/pools/proxies?force=true"
 ```
 
 非空池在未加 `force` 时会被拒绝。
@@ -95,16 +102,18 @@ curl -X DELETE "http://127.0.0.1:8000/pools/proxies?force=true"
 ```bash
 # 默认退役 IDLE / ACTIVE / FULL
 curl -X POST http://127.0.0.1:8000/pools/proxies/drain \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"reason": "rotate subnet", "states": ["idle"]}'
 
 # 按导入批次召回：requalify | retire | isolate
 curl -X POST http://127.0.0.1:8000/pools/proxies/recall \
+  -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"batch_id": "b-20261108", "action": "requalify", "reason": "recheck"}'
 
 # 维护任务：quota_reset | periodic_unban | lost_gc | validating_gc | quarantine_gc | archive_gc | expire_gc | reconcile
-curl -X POST http://127.0.0.1:8000/pools/proxies/maintenance/quarantine_gc
+curl -X POST -H "Authorization: Bearer $PURSER_API_KEY" http://127.0.0.1:8000/pools/proxies/maintenance/quarantine_gc
 ```
 
 `drain` 返回实际退役的资源列表与逐条错误；`recall` 返回批次处理结果；`maintenance` 返回任务统计。

@@ -15,7 +15,8 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any, cast
 
-from purser.core.allocator import AllocationContext
+from purser.control.intent_service import IntentService
+from purser.core.allocator import AllocationContext, normalized_affinity_scores
 from purser.core.resource import (
     AcquireRequest,
     CheckVerdict,
@@ -28,10 +29,12 @@ from purser.core.state import ALLOCATABLE_STATES, ResourceState
 from purser.core.views import ValidateJobView
 from purser.errors import (
     BackendUnavailable,
+    BadConfig,
     BadState,
     NoSuitableResource,
     PoolEmpty,
     PoolExhausted,
+    QuotaExceeded,
     ResourceBusy,
     ResourceNotFound,
 )
@@ -88,6 +91,21 @@ class LeaseService:
         # head's slot to a later waiter while the head is mid-allocation.
         self._serve_lock = asyncio.Lock()
         self.releases = ReleaseService(self)
+        self._control: IntentService | None = None
+
+    @property
+    def control(self) -> IntentService:
+        if self._control is None:
+            self._control = IntentService(self.ctx)
+        return self._control
+
+    async def control_enabled(self) -> bool:
+        state = await self.ctx.storage.control_pool_state(self.ctx.name)
+        if int(state.get("protocol_version") or 1) < 2:
+            return False
+        if self.ctx.cfg.fail_open:
+            raise BadConfig("control-plane v2 does not support fail_open")
+        return True
 
     def bind(self, *, renew: RenewFn, revoker: RevokeFn) -> None:
         self._renew_cb = renew
@@ -146,31 +164,155 @@ class LeaseService:
 
     async def _acquire_idempotent(self, request: AcquireRequest) -> Lease:
         key = f"acquire:{self.ctx.name}:{request.idempotency_key}"
-        cached = await self.ctx.purser.idempotency.aget(key)
-        token = cached.get("token") if isinstance(cached, dict) else None
-        if isinstance(token, str):
-            replayed = self._lease_by_token(token)
-            if replayed is not None:
-                self.ctx.purser.metrics.inc(f"pool.{self.ctx.name}.acquire_replayed")
-                return replayed
+        replayed = await self._replay_idempotency(key)
+        if replayed is not None:
+            return replayed
         inflight = self._idem_inflight.get(key)
         if inflight is not None:
             return await asyncio.shield(inflight)
-        future: asyncio.Future[Lease] = asyncio.get_running_loop().create_future()
+        future: asyncio.Future[Lease] = (
+            asyncio.get_running_loop().create_future()
+        )
         self._idem_inflight[key] = future
+        claim_owner: str | None = None
+        claim_keeper: asyncio.Task[None] | None = None
+        lease: Lease | None = None
         try:
-            await self._admit_rate(request)
-            lease = await self._acquire_request(request)
-        except BaseException as exc:
-            future.set_exception(exc)
-            future.exception()  # mark retrieved; a cancelled waiter must not warn
-            raise
-        else:
-            await self.ctx.purser.idempotency.aput(key, {"token": lease.token})
-            future.set_result(lease)
-            return lease
+            try:
+                claim_task = asyncio.create_task(
+                    self.ctx.purser.idempotency.aclaim(key)
+                )
+                try:
+                    claim_owner = await asyncio.shield(claim_task)
+                except asyncio.CancelledError:
+                    result = (
+                        await asyncio.gather(claim_task, return_exceptions=True)
+                    )[0]
+                    if isinstance(result, str):
+                        try:
+                            await self.ctx.purser.idempotency.arelease_claim(
+                                key, result
+                            )
+                        except Exception:
+                            logger.exception(
+                                "failed to release cancelled idempotency claim %s",
+                                key,
+                            )
+                    raise
+                if claim_owner is None:
+                    replayed = await self._replay_idempotency(key)
+                    if replayed is not None:
+                        future.set_result(replayed)
+                        return replayed
+                    raise BadConfig(
+                        f"idempotency key {request.idempotency_key!r} "
+                        "is already being processed"
+                    )
+                replayed = await self._replay_idempotency(key)
+                if replayed is not None:
+                    future.set_result(replayed)
+                    return replayed
+                acquisition_task = asyncio.current_task()
+                assert acquisition_task is not None
+                claim_keeper = asyncio.create_task(
+                    self._keep_idempotency_claim(key, claim_owner, acquisition_task)
+                )
+                await self._admit_rate(request)
+                lease = await self._acquire_request(request)
+                await self.ctx.purser.idempotency.aput(
+                    key, {"token": lease.token}
+                )
+            except BaseException as exc:
+                if not future.done():
+                    future.set_exception(exc)
+                    future.exception()
+                if lease is not None:
+                    try:
+                        await asyncio.shield(self.releases.release(lease))
+                    except BaseException:
+                        logger.exception(
+                            "failed to release lease %s after idempotency error",
+                            lease.token,
+                        )
+                raise
+            else:
+                future.set_result(lease)
+                return lease
         finally:
             self._idem_inflight.pop(key, None)
+            if claim_keeper is not None:
+                claim_keeper.cancel()
+                await asyncio.gather(claim_keeper, return_exceptions=True)
+            if claim_owner is not None:
+                try:
+                    await self.ctx.purser.idempotency.arelease_claim(
+                        key, claim_owner
+                    )
+                except Exception:
+                    logger.exception("failed to release idempotency claim %s", key)
+
+    async def _keep_idempotency_claim(
+        self, key: str, owner: str, acquisition: asyncio.Task[Any]
+    ) -> None:
+        ttl = self.ctx.purser.idempotency.ttl
+        interval = max(0.01, ttl / 3.0)
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                refreshed = await self.ctx.purser.idempotency.arefresh_claim(
+                    key, owner, ttl
+                )
+            except Exception:
+                logger.exception("failed to refresh idempotency claim %s", key)
+                acquisition.cancel()
+                return
+            if not refreshed:
+                acquisition.cancel()
+                return
+
+    async def _replay_idempotency(self, key: str) -> Lease | None:
+        cached = await self.ctx.purser.idempotency.aget(key)
+        token = cached.get("token") if isinstance(cached, dict) else None
+        if not isinstance(token, str):
+            return None
+        replayed = await self._replay_lease(token)
+        if replayed is not None:
+            self.ctx.purser.metrics.inc(f"pool.{self.ctx.name}.acquire_replayed")
+        return replayed
+
+    async def _replay_lease(self, token: str) -> Lease | None:
+        local = self._lease_by_token(token)
+        if self.ctx.cfg.acquire_mode == "stateless":
+            return local
+        if await self.control_enabled():
+            holding = await self.control.store.get_holding(self.ctx.name, token)
+            if holding is None or holding["status"] != "active" or holding["expires_at"] <= _now():
+                return None
+            replayed = await self.control.lease_for_holding(holding)
+            self.ctx.leases.register(replayed, self._renew_cb or self.control.renew)
+            if replayed.consumer:
+                self.consumer_holds[replayed.consumer].add(replayed.rid)
+            return replayed
+        replayed = await self.ctx.coordination.get_lease(self.ctx.name, token)
+        if replayed is None:
+            self.ctx.leases.unregister(token)
+            self._stateless_leases.pop(token, None)
+            if local is not None and local.consumer:
+                self.consumer_holds.get(local.consumer, set()).discard(local.rid)
+            return None
+        if replayed.expired():
+            return None
+        if replayed.resource is None:
+            resource = await self.ctx.storage.get(self.ctx.name, replayed.rid)
+            if resource is None:
+                return None
+            replayed.payload = deepcopy(resource._payload_view())
+            replayed.resource = self.ctx.adapter.hydrate(resource)
+        if self._renew_cb is not None:
+            self.ctx.leases.register(replayed, self._renew_cb)
+        if replayed.consumer:
+            self.consumer_holds[replayed.consumer].add(replayed.rid)
+        return cast(Lease, replayed)
 
     def _lease_by_token(self, token: str) -> Lease | None:
         internal = self.ctx.leases.get(token)
@@ -235,6 +377,12 @@ class LeaseService:
         total = sum(counts.values())
         if total == 0:
             raise PoolEmpty(f"pool {self.ctx.name} has no allocatable resources")
+        quota_exhausted = counts.get(ResourceState.QUOTA_EXHAUSTED, 0)
+        if quota_exhausted and quota_exhausted == total:
+            raise QuotaExceeded(
+                f"pool {self.ctx.name} has {quota_exhausted} resource(s) "
+                "with exhausted quota"
+            )
         new = counts.get(ResourceState.NEW, 0)
         validating = counts.get(ResourceState.VALIDATING, 0)
         if new + validating == total:
@@ -335,7 +483,8 @@ class LeaseService:
 
         now = _now()
         reasons: dict[str, int] = {}
-        if self._consumer_at_limit(request.consumer):
+        control = await self.control_enabled()
+        if not control and self._consumer_at_limit(request.consumer):
             return {"consumer_limit": 1}, False
         scanned = 0
         truncated = False
@@ -346,12 +495,17 @@ class LeaseService:
                 truncated = True
                 break
             scanned += 1
-            reason = await self._skip_reason(resource, request, now)
+            reason = await self._skip_reason(resource, request, now, control=control)
             reasons[reason] = reasons.get(reason, 0) + 1
         return reasons, truncated
 
     async def _skip_reason(
-        self, resource: Resource, request: AcquireRequest, now: float
+        self,
+        resource: Resource,
+        request: AcquireRequest,
+        now: float,
+        *,
+        control: bool = False,
     ) -> str:
         stateless = self.ctx.cfg.acquire_mode == "stateless"
         if not stateless and resource.slots.available < request.slots:
@@ -381,7 +535,8 @@ class LeaseService:
         if resource.quota is not None and resource.quota.exhausted:
             return "quota"
         if (
-            not stateless
+            not control
+            and not stateless
             and resource.mutex_group
             and request.consumer
             and await self._holds_group(
@@ -390,7 +545,8 @@ class LeaseService:
         ):
             return "mutex_group"
         if (
-            not stateless
+            not control
+            and not stateless
             and request.consumer
             and not request.allow_duplicate
             and resource.id in self.consumer_holds.get(request.consumer, set())
@@ -510,6 +666,9 @@ class LeaseService:
 
         if self._stateless_leases.pop(lease.token, None) is not None:
             return
+        if await self.control_enabled():
+            await self.control.abandon(lease)
+            return
         if lease.token in self._degraded_tokens:
             self._degraded_tokens.discard(lease.token)
             await self.ctx.storage.transition_release(
@@ -540,17 +699,45 @@ class LeaseService:
         rid = req.rid
         assert rid is not None
         deadline = time.monotonic() + timeout
+        stateless = self.ctx.cfg.acquire_mode == "stateless"
+        control: bool | None = None
         while True:
             resource = await self.ctx.storage.get(self.ctx.name, rid)
             if resource is None:
                 raise ResourceNotFound(f"{self.ctx.name}:{rid}")
-            if req.consumer and not req.allow_duplicate:
+            if (
+                resource.state is ResourceState.QUOTA_EXHAUSTED
+                or (resource.quota is not None and resource.quota.exhausted)
+                or (
+                    resource.usage_quota is not None
+                    and resource.used_count >= resource.usage_quota
+                )
+            ):
+                raise QuotaExceeded(f"resource {rid} has exhausted quota")
+            if (
+                not stateless
+                and req.consumer
+                and not req.allow_duplicate
+            ):
                 held = await self._consumer_hold(rid, req.consumer)
                 if held is not None:
                     held.payload = deepcopy(resource._payload_view())
                     held.resource = resource
                     return held
-            if resource.allocatable and resource.slots.available >= req.slots:
+            available = stateless or resource.slots.available >= req.slots
+            if (
+                available
+                and resource.allocatable
+                and await self._candidate_passes(
+                    resource, req, _now(), stateless, control=control
+                )
+            ):
+                verdict = await self._request_check(resource, req)
+                if verdict is CheckVerdict.BAN:
+                    await self.on_ban_verdict(resource, req)
+                    raise BadState(f"resource {rid} was banned by request check")
+                if verdict is CheckVerdict.FAIL:
+                    raise NoSuitableResource(req.target, checked=1)
                 lease = await self._commit(req, rid)
                 if lease is not None:
                     return lease
@@ -575,6 +762,16 @@ class LeaseService:
             await asyncio.sleep(min(0.1, remaining))
 
     async def _consumer_hold(self, rid: str, consumer: str) -> Lease | None:
+        if await self.control_enabled():
+            now = _now()
+            for holding in await self.control.holdings(rid):
+                if (
+                    holding["consumer"] == consumer
+                    and holding["status"] == "active"
+                    and float(holding["expires_at"]) > now
+                ):
+                    return await self.control.lease_for_holding(holding)
+            return None
         for lease in await self.ctx.coordination.leases_for(self.ctx.name, rid):
             if lease.consumer == consumer:
                 return cast("Lease", lease)
@@ -582,17 +779,28 @@ class LeaseService:
 
     async def _try_allocate(self, req: AcquireRequest) -> Lease | None:
         stateless = self.ctx.cfg.acquire_mode == "stateless"
+        # Resolve the protocol only when a local hint would otherwise reject.
+        # Keeping the common protocol-1 path free of an extra storage round-trip
+        # also preserves the serving loop's inline hand-off ordering.
+        control: bool | None = None
         if req.rid is not None:
-            if stateless:
-                return await self._commit(req, req.rid)
             resource = await self.ctx.storage.get(self.ctx.name, req.rid)
-            if resource is None or not (
-                resource.allocatable and resource.slots.available >= req.slots
+            if (
+                resource is None
+                or not resource.allocatable
+                or not await self._candidate_passes(
+                    resource, req, _now(), stateless, control=control
+                )
             ):
+                return None
+            verdict = await self._request_check(resource, req)
+            if verdict is not CheckVerdict.PASS:
+                if verdict is CheckVerdict.BAN:
+                    await self.on_ban_verdict(resource, req)
                 return None
             return await self._commit(req, req.rid)
 
-        candidates = await self._hard_filtered_candidates(req)
+        candidates = await self._hard_filtered_candidates(req, control=control)
         if not candidates:
             return None
 
@@ -602,7 +810,9 @@ class LeaseService:
             request=req,
             weights=self.ctx.cfg.weights,
             affinity_scores=(
-                await self._affinity_scores(affinity_key, candidates)
+                await self._affinity_scores(
+                    affinity_key, candidates, control=control
+                )
                 if self.ctx.cfg.affinity_weight > 0
                 else None
             ),
@@ -650,18 +860,39 @@ class LeaseService:
         if not self.ctx.cfg.preemptible or self.ctx.cfg.acquire_mode == "stateless":
             return False
         threshold = self.ctx.cfg.preempt_threshold
-        victims = [
-            lease
-            for lease in self.ctx.leases.active()
-            if lease.consumer != req.consumer
-            and req.priority - lease.priority >= threshold
-        ]
+        control = await self.control_enabled()
+        victims: list[Lease | dict[str, Any]]
+        if control:
+            # Redis and the local lease manager are projections only.  Read all
+            # live SQL holdings so a remote holder beyond a pagination boundary
+            # cannot be hidden from preemption.
+            victims = [
+                holding
+                for holding in await self.control.holdings(limit=None)
+                if holding["consumer"] != req.consumer
+                and req.priority - int(holding["priority"]) >= threshold
+            ]
+        else:
+            victims = [
+                lease
+                for lease in self.ctx.leases.active()
+                if lease.consumer != req.consumer
+                and req.priority - lease.priority >= threshold
+            ]
         if not victims:
             return False
-        victims.sort(key=lambda lease: (lease.priority, lease.started_at))
-        victim: Lease | None = None
+        victims.sort(
+            key=lambda lease: (
+                int(lease["priority"]) if isinstance(lease, dict) else lease.priority,
+                float(lease["started_at"])
+                if isinstance(lease, dict)
+                else lease.started_at,
+            )
+        )
+        victim: Lease | dict[str, Any] | None = None
         for candidate in victims:
-            resource = await self.ctx.storage.get(self.ctx.name, candidate.rid)
+            rid = str(candidate["rid"]) if isinstance(candidate, dict) else candidate.rid
+            resource = await self.ctx.storage.get(self.ctx.name, rid)
             if resource is None or resource.state not in (
                 ResourceState.IDLE,
                 ResourceState.ACTIVE,
@@ -676,29 +907,38 @@ class LeaseService:
             break
         if victim is None:
             return False
+        victim_rid = str(victim["rid"]) if isinstance(victim, dict) else victim.rid
+        victim_token = (
+            str(victim["token"]) if isinstance(victim, dict) else victim.token
+        )
+        victim_priority = (
+            int(victim["priority"])
+            if isinstance(victim, dict)
+            else victim.priority
+        )
         try:
             await self._revoke(
-                victim.rid,
+                victim_rid,
                 operator="purser",
                 reason="preempted",
-                token=victim.token,
+                token=victim_token,
             )
         except Exception as exc:
             logger.warning(
                 "preemption of %s failed on pool %s: %s",
-                victim.token,
+                victim_token,
                 self.ctx.name,
                 exc,
             )
             return False
-        self.ctx.purser.bus.publish(
+        self.ctx.bus.publish(
             "lease_preempted",
             self.ctx.name,
-            rid=victim.rid,
+            rid=victim_rid,
             data={
                 "by": req.consumer,
                 "priority": req.priority,
-                "victim_priority": victim.priority,
+                "victim_priority": victim_priority,
             },
             trace_id=req.trace_id,
         )
@@ -706,25 +946,57 @@ class LeaseService:
         return True
 
     async def _affinity_scores(
-        self, consumer: str | None, candidates: list[Resource]
+        self,
+        consumer: str | None,
+        candidates: list[Resource],
+        *,
+        control: bool | None = None,
     ) -> dict[str, float]:
         if consumer is None:
             return {}
-        history = self.affinity.get(consumer, {})
-        if not history:
-            return {}
-        max_score = max(history.values()) or 1.0
-        return {
-            r.id: history.get(r.id, 0.0) / max_score for r in candidates
-        }
+        if control is None:
+            control = await self.control_enabled()
+        if control:
+            try:
+                history = await self.control.affinity_stats(consumer)
+            except Exception as exc:
+                # Affinity is only a ranking hint.  Degrade to the old local
+                # score explicitly, but leave every acquire on the SQL
+                # admission path so caps/mutex/slots/version stay fail-closed.
+                logger.warning(
+                    "shared affinity read failed for pool %s consumer %s; "
+                    "falling back to local hints: %s",
+                    self.ctx.name,
+                    consumer,
+                    exc,
+                )
+                self.ctx.purser.metrics.inc(
+                    f"pool.{self.ctx.name}.affinity_read_fallback"
+                )
+                history = self.affinity.get(consumer, {})
+        else:
+            history = self.affinity.get(consumer, {})
+        return normalized_affinity_scores(history, candidates)
 
     _CANDIDATE_BATCH = 64
     _CANDIDATE_ROUNDS = 3
 
-    async def _hard_filtered_candidates(self, req: AcquireRequest) -> list[Resource]:
+    async def _hard_filtered_candidates(
+        self, req: AcquireRequest, *, control: bool | None = None
+    ) -> list[Resource]:
         stateless = self.ctx.cfg.acquire_mode == "stateless"
         if not stateless and self._consumer_at_limit(req.consumer):
-            return []
+            if control is None:
+                control = await self.control_enabled()
+            if not control:
+                return []
+        if (
+            control is None
+            and not stateless
+            and req.consumer
+            and self.consumer_holds.get(req.consumer)
+        ):
+            control = await self.control_enabled()
         now = _now()
         limit = max(self._CANDIDATE_BATCH, self.ctx.cfg.top_k * 8)
         # The same seed keeps one acquire deterministic while the sampling
@@ -749,7 +1021,9 @@ class LeaseService:
                     continue
                 seen.add(resource.id)
                 fresh += 1
-                if await self._candidate_passes(resource, req, now, stateless):
+                if await self._candidate_passes(
+                    resource, req, now, stateless, control=control
+                ):
                     out.append(resource)
             if len(batch) < limit:
                 # The backend returned everything it has: filters are exact.
@@ -769,7 +1043,9 @@ class LeaseService:
                 if resource.id in seen:
                     continue
                 seen.add(resource.id)
-                if await self._candidate_passes(resource, req, now, stateless):
+                if await self._candidate_passes(
+                    resource, req, now, stateless, control=control
+                ):
                     out.append(resource)
                     if len(out) >= limit:
                         break
@@ -781,6 +1057,8 @@ class LeaseService:
         req: AcquireRequest,
         now: float,
         stateless: bool,
+        *,
+        control: bool | None = None,
     ) -> bool:
         if not stateless and resource.slots.available < req.slots:
             return False
@@ -814,14 +1092,20 @@ class LeaseService:
                 req.consumer, resource.mutex_group, resource.id
             )
         ):
-            return False
+            if control is None:
+                control = await self.control_enabled()
+            if not control:
+                return False
         if (
             not stateless
             and req.consumer
             and not req.allow_duplicate
             and resource.id in self.consumer_holds.get(req.consumer, set())
         ):
-            return False
+            if control is None:
+                control = await self.control_enabled()
+            if not control:
+                return False
         return True
 
     async def _holds_group(self, consumer: str, group: str, except_rid: str) -> bool:
@@ -864,6 +1148,10 @@ class LeaseService:
         stateless = self.ctx.cfg.acquire_mode == "stateless"
         if resource is None:
             return None
+        if await self.control_enabled():
+            if stateless:
+                raise BadConfig("control-plane v2 requires acquire_mode='lease'")
+            return await self.control.acquire(req, resource)
         if stateless:
             if resource.state not in ALLOCATABLE_STATES:
                 return None
@@ -899,42 +1187,40 @@ class LeaseService:
         result = await self.ctx.storage.transition_acquire(self.ctx.name, rid, lease.slots)
         if not result.ok or result.resource is None:
             return None
-        if old_state != result.resource.state:
-            await self.state.notify_state_changed(
-                rid, old_state, result.resource.state, "acquire"
-            )
-        leased = self.ctx.adapter.hydrate(result.resource)
-        lease.payload = deepcopy(leased._payload_view())
-        lease.resource = leased
-        registered = False
+        coordination_attempted = False
         try:
+            if old_state != result.resource.state:
+                await self.state.notify_state_changed(
+                    rid, old_state, result.resource.state, "acquire"
+                )
+            leased = self.ctx.adapter.hydrate(result.resource)
+            lease.payload = deepcopy(leased._payload_view())
+            lease.resource = leased
+            coordination_attempted = True
             try:
                 await self.ctx.coordination.register_lease(self.ctx.name, lease)
-            except asyncio.CancelledError:
-                # A cancelled acquire must not leak the slot we just took.
-                await self.ctx.storage.transition_release(
-                    self.ctx.name, rid, lease.slots
-                )
-                raise
             except BackendUnavailable as exc:
                 if not self._degraded("register_lease", exc):
-                    await self.ctx.storage.transition_release(self.ctx.name, rid, lease.slots)
+                    await self.ctx.storage.transition_release(
+                        self.ctx.name, rid, lease.slots
+                    )
                     return None
                 self._degraded_tokens.add(lease.token)
             except Exception:
                 # Coordination is transient; roll the slot back so the resource
                 # does not stay busy with an untracked lease.
                 logger.exception("register lease failed for %s", rid)
-                await self.ctx.storage.transition_release(self.ctx.name, rid, lease.slots)
+                await self.ctx.storage.transition_release(
+                    self.ctx.name, rid, lease.slots
+                )
                 return None
-            registered = True
             self.ctx.leases.register(lease, self._renew_cb)
             affinity_key = req.affinity or req.consumer
             if req.consumer:
                 self.consumer_holds[req.consumer].add(rid)
             if affinity_key:
                 self._record_affinity(affinity_key, rid)
-            self.ctx.purser.bus.publish(
+            self.ctx.bus.publish(
                 "lease_acquired",
                 self.ctx.name,
                 rid=rid,
@@ -946,15 +1232,28 @@ class LeaseService:
                 trace_id=req.trace_id,
             )
             self.ctx.purser.metrics.inc(f"pool.{self.ctx.name}.lease_total")
+            try:
+                await self.ctx.adapter.on_acquire(leased, lease)
+            except Exception as exc:
+                self.ctx.guard_error("on_acquire", exc)
         except asyncio.CancelledError:
-            if registered:
-                await self.ctx.coordination.unregister_lease(self.ctx.name, lease.token)
-            await self.ctx.storage.transition_release(self.ctx.name, rid, lease.slots)
+            if coordination_attempted:
+                try:
+                    await self.ctx.coordination.unregister_lease(
+                        self.ctx.name, lease.token
+                    )
+                except Exception:
+                    logger.exception(
+                        "failed to unregister cancelled lease %s", lease.token
+                    )
+            self.ctx.leases.unregister(lease.token)
+            self._degraded_tokens.discard(lease.token)
+            if lease.consumer:
+                self.consumer_holds.get(lease.consumer, set()).discard(rid)
+            await self.ctx.storage.transition_release(
+                self.ctx.name, rid, lease.slots
+            )
             raise
-        try:
-            await self.ctx.adapter.on_acquire(leased, lease)
-        except Exception as exc:
-            self.ctx.guard_error("on_acquire", exc)
         return lease
 
     async def _commit_stateless(
@@ -973,7 +1272,7 @@ class LeaseService:
         affinity_key = req.affinity or req.consumer
         if affinity_key:
             self._record_affinity(affinity_key, resource.id)
-        self.ctx.purser.bus.publish(
+        self.ctx.bus.publish(
             "lease_acquired",
             self.ctx.name,
             rid=resource.id,
@@ -998,7 +1297,7 @@ class LeaseService:
             self._stateless_leases.popitem(last=False)
 
     def _consumer_lease_count(self, consumer: str) -> int:
-        return self.ctx.leases.consumer_count(consumer)
+        return cast(int, self.ctx.leases.consumer_count(consumer))
 
     def _consumer_at_limit(self, consumer: str | None) -> bool:
         cap = self.ctx.cfg.max_leases_per_consumer

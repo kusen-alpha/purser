@@ -22,6 +22,9 @@ from purser import (
     # 同步与同机多进程
     SyncPurser, SyncPool, SyncLease, SyncBatchLease,
     ProcessPurser, SyncProcessPurser, LocalScheduler,
+    # HTTP 客户端（需安装 httpx）
+    HttpPurser, SyncHttpPurser, HttpPool, SyncHttpPool,
+    HttpLease, SyncHttpLease, HttpBundleLease,
     # 异常
     PurserError, PoolEmpty, PoolExhausted, NoSuitableResource, LeaseConflict,
 )
@@ -29,7 +32,7 @@ from purser import (
 
 内置 `MemoryStorage`、`SqliteStorage`、`MySqlStorage`、`MemoryCoordination`、`RedisCoordination` 可从顶层 `purser` 导入。后端按字符串选择，自定义后端当前没有公开注册入口；连接与场景配置见[后端配置示例](../../guides/backend-configuration.md)。
 
-`Sync*` 的用法见[同步 Purser](../../guides/sync-facade.md)；同机多进程优先用 [`ProcessPurser`](../../guides/facades.md#processpurser)（同步 worker 用 `SyncProcessPurser`），其底层进程管理与阻塞客户端见 [LocalScheduler](../local-scheduler.md)。本组页面的详细签名以嵌入式异步实现为准，门面间的能力差异见[协议与门面契约](../protocols.md)与[门面族与运行时选择](../../guides/facades.md)。
+`Sync*` 的用法见[同步 Purser](../../guides/sync-facade.md)；同机多进程优先用 [`ProcessPurser`](../../guides/facades.md#processpurser)（同步 worker 用 `SyncProcessPurser`），其底层进程管理与阻塞客户端见 [LocalScheduler](../local-scheduler.md)。HTTP 异步/同步客户端见[门面族与运行时选择](../../guides/facades.md#http-facades)，安装 `httpx` 后可从顶层导入。它们复用同一内核，但门面签名和能力并不完全一致：例如 `SyncPool.release()` 与 HTTP 池的 `release()` 支持 `latency_ms`，`ThreadPool.release()` 与 `RemotePool.release()` 不支持；HTTP 门面返回 JSON 视图字典，不提供本地 `pools` 映射或 `register_adapter()`。本组页面的详细签名以嵌入式异步实现为准，门面间的能力差异见[协议与门面契约](../protocols.md)与[门面族与运行时选择](../../guides/facades.md)。
 
 ## 对象地图
 
@@ -39,6 +42,7 @@ from purser import (
 | `ResourcePool` | [ResourcePool](pools.md) | 导入、查询、遍历、统计等数据面方法，以及 `pool.admin` 管理操作、验活任务、维护扫描 |
 | `AcquireRequest` / `Lease` / `BatchLease` | [AcquireRequest / Lease / BatchLease](acquisition.md) | 获取参数、租约字段、续约、归还、批量与强制撤销 |
 | `Resource` / `ResourceAdapter` / `PayloadField` | [Resource / ResourceAdapter](resources.md) | 资源字段、类型化 payload、插件钩子与注册 |
+| `HttpPurser` / `SyncHttpPurser` / `HttpPool` / `HttpLease` | [HTTP 门面](../../guides/facades.md#http-facades) | 连接 REST 服务的异步/同步客户端、远程池与租约；不注册本地适配器 |
 
 ## 最小生命周期
 

@@ -163,7 +163,7 @@ def test_ui_lists_and_runs_validators():
     checker = CheckedAdapter()
     ps = Purser(maintenance_enabled=False)
     ps.register_adapter(checker)
-    with TestClient(create_app(ps)) as client:
+    with TestClient(create_app(ps), client=("127.0.0.1", 12345)) as client:
         adapters = {item["kind"]: item for item in client.get("/adapters").json()["adapters"]}
         checks = {v["name"]: v["both"] for v in adapters["checked"]["validators"]}
         assert checks == {"creds": True, "check_expiry": False, "extra": True}

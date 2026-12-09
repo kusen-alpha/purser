@@ -413,12 +413,16 @@ def test_metrics_snapshot_and_render():
     m.inc("b", 3)
     m.observe("lat", 1.0)
     m.observe("lat", 3.0)
+    m.inc("pool.proxies-acquire_total", 2)
+    m.observe("pool.proxies-latency.ms", 0.5)
     snap = m.snapshot()
     assert snap["counters"]["a"] == 2 and snap["counters"]["b"] == 3
     assert snap["histograms"]["lat"]["count"] == 2
     assert snap["histograms"]["lat"]["avg"] == 2.0
     text = m.render_prometheus()
     assert "purser_a 2" in text and "purser_lat_count 2" in text
+    assert "purser_pool_proxies_acquire_total 2" in text
+    assert "purser_pool_proxies_latency_ms_count 1" in text
 
 
 def test_idempotency_ttl(monkeypatch):

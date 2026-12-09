@@ -60,11 +60,11 @@
 
 **租约过期后资源会怎样？**
 
-reaper 回收槽位并发布 `lease_expired`；资源回到可分配状态（或按隔离/配额策略转移）。持有者再使用时可能遇到 `LeaseLost`。
+过期租约会被回收并发布 `lease_expired`；默认协调路径由 reaper 回收槽位，控制面由 `Reconciler` 处理过期 holding/intent。资源回到可分配状态（或按隔离/配额策略转移），持有者再使用时可能遇到 `LeaseLost`。
 
 **为什么 `release()` 返回 `True`，但我不确定资源是否真的释放了？**
 
-token 已不在协调端时，归还是幂等成功的，且不扣减存储槽位，以避免影响新持有者。用 `pool.leases(rid=rid)` 确认当前占用。
+默认协调路径中，token 已不在协调端时归还是幂等成功的，且不扣减存储槽位，以避免影响新持有者。启用控制面后，归还以 SQL holding、fence 与 owner generation 为准。用 `pool.leases(rid=rid)` 确认当前占用。
 
 **长任务如何保活？**
 
@@ -82,11 +82,15 @@ token 已不在协调端时，归还是幂等成功的，且不扣减存储槽�
 
 **SQLite 能多实例共享吗？**
 
-不建议。多个进程写同一个文件会锁冲突。多实例用 MySQL；或每个实例独立 SQLite + 共享 Redis，但要明确各实例只写自己的库。
+不能以“各实例独立 SQLite + 共享 Redis”的方式部署。多实例必须共享**同一权威数据库**，否则资源、槽位和租约视图会分裂。跨主机多实例优先 MySQL；同机多 worker 且不想引入 Redis 时使用 `LocalScheduler` + `spawn`。多个进程写同一个 SQLite 文件还会增加锁竞争，应限制写入节点并启用 WAL、较短事务与合理的 busy timeout。
 
 **Redis 只是缓存吗？**
 
-不是。协调层保存租约、槽位、心跳与唤醒；丢失会破坏在途状态。必须开启持久化。
+取决于运行时。默认协调路径中，Redis 保存运行期租约、心跳与唤醒，存储层保存资源槽位计数，必须开启持久化；丢失在途租约可能让另一实例重复分配同一资源。启用控制面后，SQL 是 holding/intent/事件/报表的权威，Redis 只是可重建投影与唤醒；Redis 丢失不等于 SQL 持有丢失，但 Redis 命令面不可用时 acquire/renew 失败关闭，release/revoke 仍可凭 SQL 完成。
+
+**进程重启后租约会怎样？**
+
+默认协调路径中，`coordination="memory"` 的租约重启即丢；使用 Redis 时，`Pool.start()` 按其中存活的租约重设存储槽位，Redis 丢失在途租约仍有重复占用风险。启用控制面后，`Pool.start()` 以 SQL holdings 为准重建 Redis 投影并处理过期 holding/intent；Redis 重启不会删除 SQL 持有。SQL 整库丢失则必须按灾难恢复流程处理。
 
 **如何水平扩容消费者？**
 
@@ -98,13 +102,13 @@ token 已不在协调端时，归还是幂等成功的，且不扣减存储槽�
 
 ## 安全
 
-**备份里是明文密钥吗？**
+**备份里包含明文吗？**
 
-是。`backup()` 为了让恢复能精确重现资源，包含明文 payload。备份文件必须按密钥材料管理。见[安全模型](security.md)。
+包含。`backup()` / `GET /backup` 是配置和资源导出，为精确恢复资源而包含明文 payload（可能含密码、token 等敏感字段），必须按敏感数据保管。它不是整库备份，不含控制面 holding、intent、config head、outbox 或 usage facts；控制面灾难恢复需整库备份，使用 SQLite 时还需 `.key` 侧车文件，审计库也需备份。见[安全模型](security.md)。
 
 **为什么没配密钥也能读明文？**
 
-未设置 `PURSER_API_KEY` / `PURSER_READONLY_KEY` 时，服务按匿名 admin 处理，这是为了本地开发方便。对共享网络暴露前必须配置密钥或外层鉴权。
+未设置 `PURSER_API_KEY` / `PURSER_READONLY_KEY` 时，仅直接 TCP 回环客户端按匿名 admin 处理，这是为了本地开发方便；非回环请求返回 `401`，`X-Forwarded-For` 不会改变这一判断。对共享网络暴露前必须配置密钥或外层鉴权。
 
 **payload 加密保护什么？**
 
@@ -118,11 +122,11 @@ token 已不在协调端时，归还是幂等成功的，且不扣减存储槽�
 
 **报表能长期保存吗？**
 
-不能。报表来自有界内存账本，重启清空；需要长期留存时定时拉取 `/reports/usage` 落库。见[数据保留](data-retention.md)。
+启用控制面后，报表来自 SQLite/MySQL 中的持久用量 facts/rollups，按保留策略自动清理；默认运行时的报表仍来自有界内存账本，重启清空。需要更长历史时定时拉取 `/reports/usage` 落到外部数仓。见[数据保留](data-retention.md)。
 
 **事件丢失后如何处理？**
 
-事件总线是有界环形缓冲；慢消费者会被丢弃/暂停，不会拖垮发布方。需要可靠投递时订阅后立即落库，或定期拉取 `/events/history`。
+默认运行时的事件历史是有界进程内环形缓冲，重启清空；慢消费者会被丢弃/暂停，需要可靠留痕时应立即写入外部存储。启用控制面后，事件同事务写入 SQL `pool_events`，按全局 cursor 拉取；cursor 返回 `410` 时从 `oldest_seq` 重建快照。
 
 **如何优雅停机？**
 

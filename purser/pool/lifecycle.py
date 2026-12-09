@@ -11,8 +11,14 @@ import asyncio
 import contextlib
 import inspect
 import logging
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
+from purser.backends.mysql import MySqlStorage
+from purser.backends.sqlite import SqliteStorage
+from purser.control.reporting import EventService, ReportingService
+from purser.control.retention import RetentionService
+from purser.control.validation_store import ValidationStore
 from purser.errors import NotStarted, PoolExhausted
 
 if TYPE_CHECKING:
@@ -26,6 +32,8 @@ class LifecycleService:
 
     def __init__(self, pool: ResourcePool) -> None:
         self.pool = pool
+        self._phase5_started = False
+        self._phase5_unsubscribe: Callable[[], None] | None = None
 
     async def start(self) -> None:
         pool = self.pool
@@ -40,6 +48,8 @@ class LifecycleService:
         try:
             await pool._authority.acquire()
             pool._started = True
+            await pool.bus.start()
+            await pool._start_config_runtime()
             if pool.purser.maintenance_enabled:
                 await pool._scheduler.start()
             pool._task_registry.start(pool._lease.reap_loop())
@@ -47,8 +57,15 @@ class LifecycleService:
             if pool.purser.maintenance_enabled:
                 pool._task_registry.start(pool._validation.background_loop())
             await pool._reconcile_leases()
+            if pool.storage.control_plane_version >= 2:
+                pool._task_registry.start(self._phase5_runtime_loop())
+            pool._control_ready = True
         except BaseException:
             pool._started = False
+            pool._control_ready = False
+            self._stop_phase5_runtime()
+            await pool._stop_config_runtime()
+            await pool.bus.stop()
             for task in pool._task_registry.pending():
                 task.cancel()
             pool._task_registry.clear()
@@ -57,6 +74,77 @@ class LifecycleService:
             await pool._authority.release()
             await pool._binding.rollback()
             raise
+
+    async def _phase5_runtime_loop(self) -> None:
+        """Activate phase-5 workers after an at-start or later v2 cutover."""
+
+        pool = self.pool
+        while not self._phase5_started:
+            try:
+                state = await pool.storage.control_pool_state(pool.name)
+                if int(state.get("protocol_version") or 1) >= 2:
+                    await self._start_phase5_runtime()
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # A transient database failure must not kill the fallback poller.
+                logger.exception("phase-5 runtime probe failed for pool %s", pool.name)
+            await asyncio.sleep(0.5)
+
+    async def _start_phase5_runtime(self) -> None:
+        pool = self.pool
+        if self._phase5_started:
+            return
+        storage = pool.storage
+        if not isinstance(storage, (SqliteStorage, MySqlStorage)):
+            return
+        store = ValidationStore(storage)
+        pool._validation.ensure_durable(store)
+        events = EventService(storage, pool._coordination)
+
+        async def wake_after_commit(_event: Any) -> None:
+            # Domain services publish their local projection only after the SQL
+            # transaction commits.  The payload is merely a hint; SSE always
+            # re-reads the global database cursor.
+            await events.wakeup.publish(pool.name, await events.latest_seq())
+
+        self._phase5_unsubscribe = pool.bus.subscribe(wake_after_commit)
+        reporting = ReportingService(storage)
+        pool._task_registry.start(self._rollup_loop(reporting, pool.name))
+        pool._task_registry.start(self._retention_loop(storage, pool.name))
+        self._phase5_started = True
+
+    async def _rollup_loop(self, reporting: ReportingService, pool: str) -> None:
+        while True:
+            try:
+                result = await reporting.aggregate_usage(pool=pool, limit=1000)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("usage rollup worker failed for pool %s", pool)
+                result = {"processed": 0}
+            if not result["processed"]:
+                await asyncio.sleep(0.5)
+
+    async def _retention_loop(
+        self, storage: SqliteStorage | MySqlStorage, pool: str
+    ) -> None:
+        retention = RetentionService(storage)
+        while True:
+            try:
+                await retention.prune(pool=pool)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("control-plane retention worker failed for pool %s", pool)
+            await asyncio.sleep(3600.0)
+
+    def _stop_phase5_runtime(self) -> None:
+        unsubscribe, self._phase5_unsubscribe = self._phase5_unsubscribe, None
+        if unsubscribe is not None:
+            unsubscribe()
+        self._phase5_started = False
 
     async def ensure_started(self, operation: str) -> None:
         pool = self.pool
@@ -95,12 +183,16 @@ class LifecycleService:
         pool = self.pool
         pool._ensure_process()
         pool._started = False
+        pool._control_ready = False
+        self._stop_phase5_runtime()
         start_task, pool._start_task = pool._start_task, None
         if start_task is not None and not start_task.done():
             start_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await start_task
         await pool._scheduler.stop()
+        await pool._stop_config_runtime()
+        await pool._validation.close()
         await pool._drain()
         try:
             # Shutdown must never wedge on a stuck heartbeat task.
@@ -144,6 +236,9 @@ class LifecycleService:
                     await result
             await pool._coordination.close()
         finally:
-            await pool._authority.release()
-            await pool._binding.release()
-            pool.purser._release_pool_claims(pool)
+            try:
+                await pool._authority.release()
+                await pool._binding.release()
+                pool.purser._release_pool_claims(pool)
+            finally:
+                await pool.bus.stop()

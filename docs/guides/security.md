@@ -7,7 +7,7 @@ Purser 的安全边界由三部分组成：**谁能调用**（服务认证）、
 | 形态 | 边界 | 默认安全姿态 |
 | --- | --- | --- |
 | 嵌入式库 | 进程内即信任边界 | 能 import 并构造 `Purser` 的代码拥有一切权限 |
-| `purser serve` | HTTP 调用方 | 未配置密钥时**匿名即 admin** |
+| `purser serve` | HTTP 调用方 | 未配置密钥时仅回环连接对端匿名 admin；配置任一密钥后必须鉴权 |
 | `LocalScheduler` / `ProcessPurser` | 同机 IPC | 同一用户/主机内信任，靠随机 `authkey` 认证 |
 | 后端（SQLite / MySQL / Redis） | 部署基础设施 | 凭据在连接串里，库内 payload 可选加密 |
 
@@ -36,11 +36,13 @@ curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
 
 比较使用 `hmac.compare_digest`，不会因长度或前缀泄露时序。密钥本身没有过期、轮换或作用域机制；轮换就是改环境变量并重启。
 
-!!! danger "未配置任何密钥 = 匿名 admin"
+!!! danger "未配置任何密钥：仅本机匿名 admin"
 
-    `api_key` 与 `readonly_key` 都为空时，所有请求都被当作 `admin`，包括读取明文 payload 和导出备份。这只适合本机开发。
+    服务从 ASGI 连接对端地址判断回环（`127.0.0.1` / `::1`），不信任 `X-Forwarded-For`。两把密钥都为空时，只有回环连接可以匿名执行 admin 操作；非回环连接统一返回 `401`。本机即使携带无效或格式错误的 Bearer token 也返回 `401`，不会回退匿名。
 
-    **只配置 `PURSER_READONLY_KEY`** 又是一种陷阱：此时缺失 token 是 `401`，只读 token 是 `readonly`，而没有任何 token 能成为 admin，备份与密钥读取会永远失败。生产环境要么同时配置两个，要么只配置 `PURSER_API_KEY`。
+    监听非回环地址且没有密钥时服务仍会启动，但会打印醒目警告。生产环境必须配置 `PURSER_API_KEY`，不要依赖代理地址头。
+
+    **只配置 `PURSER_READONLY_KEY`** 时没有匿名管理员，也没有任何 token 能成为 admin；备份与明文读取需要同时配置 admin key。这是有意的安全默认值。
 
 ### 操作者与追踪
 
@@ -52,8 +54,8 @@ curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
 
 - `purser serve` 默认监听 `127.0.0.1:8000`，**不内置 TLS**。对外提供服务时必须置于支持 TLS 的反向代理之后。
 - 服务没有配置 CORS 中间件；浏览器跨源调用默认不可用，控制台通过同源加载。
-- `/healthz`、`/readyz`、`/metrics` **不鉴权**；`/metrics/snapshot` 需要读权限。不要把 `/metrics` 直接暴露到公网。
-- 控制台静态页本身不校验密钥，密钥由页面输入后随请求发送。不要把它当作访问控制。
+- 仅 `/healthz`、`/readyz` 始终匿名；`/metrics`、`/metrics/snapshot`、OpenAPI、控制台静态页和所有业务路由都要求回环匿名访问或有效 Bearer token。不要把 `/metrics` 直接暴露到公网。
+- 控制台静态页也受中央认证中间件保护；密钥由页面输入后随请求发送，不是独立的访问控制边界。
 
 ## 敏感字段加密
 
@@ -117,7 +119,7 @@ ps = Purser(
 ## 后端与 IPC
 
 - MySQL / Redis 的连接串通常包含口令：用环境变量或密钥管理服务注入，不要提交到版本库，也不要在命令行历史里留下明文。
-- 协调 Redis 必须按持久化组件部署（AOF）。丢失在途租约不仅是可用性问题，还会让同一资源被重复并发使用。
+- 默认协调路径的 Redis 必须按持久化组件部署（AOF）。丢失在途租约不仅是可用性问题，还会让同一资源被重复并发使用。启用控制面后，SQL 是权威，Redis 只保存可重建投影与唤醒提示，丢失后可由 Reconciler 重建。
 - 同进程内的两个 `Purser` 不能共享存储、协调或适配器实例；库会在装配时抛 `IsolationConflict`。`PURSER_ALLOW_SHARED_BACKENDS=1` 只用于模拟多主机的测试脚手架，不是安全开关。
 - `LocalScheduler` 的 IPC 使用随机 `authkey`；Windows 走命名管道，POSIX 走临时目录下的 Unix socket。能读到 `PURSER_LOCAL_SCHEDULER` 环境变量的同用户进程可以连接它，因此不要把它注入到不可信子进程。
 
@@ -128,7 +130,7 @@ ps = Purser(
 - [ ] 设置稳定的 `PURSER_SECRET_KEY` 或受保护的 SQLite 密钥文件；验证重启后明文仍可读。
 - [ ] 备份文件加密保存，并做过一次恢复演练。
 - [ ] 配置 `audit_path`，并定期导出审计；`/audit/verify` 返回 `ok: true`。
-- [ ] Redis 开启 AOF，MySQL 使用独立账号与最小权限。
+- [ ] 默认协调路径的 Redis 开启 AOF；启用控制面后，确认 SQL 权威数据已备份，并验证 Redis 投影可重建。MySQL 使用独立账号与最小权限。
 - [ ] 检查日志与告警中没有明文 payload、连接串或 API key。
 
 更完整的部署清单见[生产检查清单](production-checklist.md)；漏洞报告流程见仓库根目录 [`SECURITY.md`](https://github.com/kusen-alpha/purser/blob/master/SECURITY.md)。

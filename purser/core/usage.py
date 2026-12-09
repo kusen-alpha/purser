@@ -28,6 +28,30 @@ _GROUP_FIELDS = {
     "kind": ("kind", "(unknown)"),
 }
 
+ROLLUP_GRAIN = "hour"
+ROLLUP_BUCKET_SECONDS = 3600
+
+
+def usage_group_key(
+    group_by: str,
+    *,
+    consumer: str | None,
+    target: str | None,
+    pool: str,
+    kind: str,
+) -> str:
+    """Normalize a durable fact/holding dimension exactly like the v1 ledger."""
+
+    if group_by not in _GROUP_FIELDS:
+        raise ValueError(f"unknown group_by {group_by!r}")
+    field, fallback = _GROUP_FIELDS[group_by]
+    value = locals()[field]
+    return str(value) if value else fallback
+
+
+def usage_bucket_start(released_at: float) -> int:
+    return int(released_at // ROLLUP_BUCKET_SECONDS * ROLLUP_BUCKET_SECONDS)
+
 
 class UsageLedger:
     """In-memory, bounded log of completed leases.

@@ -2,6 +2,8 @@
 
 `SyncPurser` 把异步内核包装成阻塞 API，供同步代码、线程池任务或旧框架使用。它不是“复制一份实现”，而是在独立线程里运行同一个内核。
 
+需要连接远程 `purser serve` 时，使用 `SyncHttpPurser`：它也在专属事件循环线程中运行异步 HTTP 客户端，但不会在本机创建资源池内核。安装 `httpx` 后即可 `from purser import SyncHttpPurser`；同步事件迭代器会跨线程交付事件，`close()` 会取消订阅并关闭连接。
+
 ## 线程模型
 
 ```text

@@ -1,6 +1,6 @@
 # 门面族与运行时选择
 
-purser 只有一个内核，但内核可运行在三种运行时中：当前事件循环、专属线程、专属进程。门面族把三种运行时包装成同一套调用约定，让你按部署形态换一个类，业务代码不用改。
+purser 只有一个内核，但内核可运行在三种本地运行时中：当前事件循环、专属线程、专属进程；同一内核也可以通过 HTTP 门面连接远端服务。门面族把不同运行时包装成相近的调用约定，让你按部署形态换一个类，业务代码不用改。
 
 日常只需要两个入口：单进程用 `Purser`，同主机跨进程共享用 `ProcessPurser`；需要阻塞客户端或发布环境变量地址时，再用它的底层 `LocalScheduler`。`SyncPurser` / `ThreadPurser` 用于同步代码与跨线程共享。
 
@@ -18,7 +18,7 @@ purser 只有一个内核，但内核可运行在三种运行时中：当前事�
 | `ProcessPurser` | 本机子进程（调度进程） | 同步 | `async`（IPC） | 异步 worker 共享资源池 |
 | `SyncProcessPurser` | 本机子进程（调度进程） | 同步 | 同步（IPC） | 同步 worker 共享资源池 |
 
-所有门面遵循同一约定：
+本地门面遵循同一约定：
 
 - 管理方法（`register_adapter`、`create_pool`、`ensure_pool`、`get_pool`、`pool_names`，只读属性 `pools`）是同步调用；
 - `delete_pool()` 是异步的（要关闭池任务与后端连接）：`Purser` / `ThreadPurser` / `ProcessPurser` 用 `await`，`SyncPurser` / `SyncProcessPurser` 为同步调用；
@@ -50,6 +50,61 @@ async with ProcessPurser() as ps:
     async with pool.lease(req=AcquireRequest(consumer="worker-1")) as lease:
         ...
 ```
+
+## HTTP 门面 {#http-facades}
+
+`HttpPurser` 连接 `purser serve`，不在客户端进程内运行内核。安装可选依赖：
+
+```bash
+pip install httpx
+```
+
+```python
+from purser import AcquireRequest, HttpPurser
+
+async with HttpPurser("http://127.0.0.1:8000", api_key="...") as ps:
+    pool = await ps.ensure_pool("proxies", "proxy")
+    await pool.generate([{"host": "1.2.3.4", "port": 8080}])
+    async with pool.lease(AcquireRequest(consumer="crawler")) as lease:
+        print(lease.rid, lease.payload)
+```
+
+同步代码使用 `SyncHttpPurser`；它在专属事件循环线程中运行同一个异步客户端，公开方法均为阻塞调用：
+
+```python
+from purser import SyncHttpPurser
+
+with SyncHttpPurser("http://127.0.0.1:8000", api_key="...") as ps:
+    pool = ps.ensure_pool("proxies", "proxy")
+    with pool.lease(consumer="crawler") as lease:
+        print(lease.payload)
+```
+
+HTTP 门面与本地协议的有意差异：
+
+- 管理面涉及网络 I/O，因此异步门面的 `create_pool` / `ensure_pool` / `get_pool` /
+  `pool_names` / `delete_pool` 都是 `async`；同步门面全部阻塞。HTTP 门面不提供
+  需要同步网络 I/O 的 `pools` 属性，请用 `await pool_names()` 或 `pool_names()` 枚举。
+- 任意 Python 适配器仍在服务端本地 `register_adapter()`；HTTP 只查询 `/adapters`
+  并调用 generate，不上传或执行适配器代码。
+- `start()` / `close()` 只管理客户端连接和订阅，不启动或关闭远端池；池生命周期由服务端管理。
+- 资源目录返回 JSON 视图字典，而不是服务端内存中的 `Resource` 实例；租约返回
+  `HttpLease` / `SyncHttpLease`，提供 `renew()`、`release()` 和上下文管理器。
+- HTTP 租约由服务端 `LeaseManager` 续约，客户端不启动第二条心跳。长任务仍需按 TTL
+  主动续约，并在退出时归还。
+- 写请求默认不重试；显式 `retry_writes=True` 时，单次调用及内部重试复用同一个
+  `Idempotency-Key`。读取默认有限重试，`409` 等业务冲突不会自动重试。
+
+事件同时支持异步迭代与回调；同步门面提供阻塞迭代器：
+
+```python
+async for event in ps.events(pool="proxies", after_seq=0):
+    print(event)
+
+await ps.subscribe(lambda event: print(event), pool="proxies")
+```
+
+池级游标是整数；全局 `/events` 使用带版本的多池游标，每池 `v` 标识当前事件来源，避免直接合并进程内池级与 SQL 全局数据库的不同序号空间。两类游标不能混用。服务端返回 `410` 表示游标已过期，客户端使用 `resume_from` 重新订阅。
 
 ## ThreadPurser
 

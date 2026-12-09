@@ -15,6 +15,7 @@ pip install pypurser
 | Redis 协调 / 多实例部署 | `pip install "redis>=5"` | 使用 `coordination="redis"` 时报错 |
 | MySQL 存储 | `pip install aiomysql` | 使用 `storage="mysql"` 时报错 |
 | REST API / Web 控制台（`purser serve`） | `pip install fastapi uvicorn` | 启动服务时报错 |
+| HTTP 门面（`HttpPurser` / `SyncHttpPurser`） | `pip install httpx` | 使用 `purser.http` 时报错 |
 
 ## 验证安装
 

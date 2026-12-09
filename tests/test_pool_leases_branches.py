@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import inspect
 import logging
 import time
 
@@ -34,8 +35,10 @@ from purser.errors import (
     BadConfig,
     BadState,
     LeaseConflict,
+    LeaseExpired,
     LeaseLimitReached,
     LeaseLost,
+    LeaseRevoked,
     NoSuitableResource,
     PoolExhausted,
     ResourceBusy,
@@ -117,13 +120,23 @@ async def test_renew_after_release_reports_lease_lost(make_pool):
         await pool.renew(lease)
 
 
-async def test_renew_after_force_revoke_reports_lease_lost(make_pool):
+async def test_renew_after_force_revoke_reports_lease_revoked(make_pool):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.admin.force_revoke(rid, reason="ops")
 
-    with pytest.raises(LeaseLost):
+    with pytest.raises(LeaseRevoked):
+        await pool.renew(lease)
+
+
+async def test_renew_expired_lease_reports_lease_expired(make_pool):
+    pool = make_pool()
+    await seed(pool, n=1)
+    lease = await pool.acquire(AcquireRequest(consumer="c"))
+    lease.expires_at = time.time() - 1.0
+
+    with pytest.raises(LeaseExpired):
         await pool.renew(lease)
 
 
@@ -691,6 +704,9 @@ async def test_reap_loop_logs_errors_and_reraises_cancel(make_pool, monkeypatch,
         with pytest.raises(asyncio.CancelledError):
             await pool._lease.reap_loop()
     assert "reaper loop failed" in caplog.text
+    # The pool fixture's finalizer awaits between scheduling points; leaving the
+    # patched global ``asyncio.sleep`` installed breaks its teardown.
+    monkeypatch.undo()
 
 
 # -- idempotent acquisition ------------------------------------------------
@@ -979,17 +995,59 @@ async def test_commit_rejects_mutex_group_conflict(make_pool):
     await pool.release(held)
 
 
-async def test_acquire_cancelled_during_register_rolls_back(make_pool, monkeypatch):
+async def test_acquire_cancelled_during_register_releases_slot_once(make_pool, monkeypatch):
+    pool = make_pool()
+    [rid] = await seed(pool, n=1)
+    real_acquire = pool.storage.transition_acquire
+    real_release = pool.storage.transition_release
+    release_calls = 0
+
+    async def cancelled(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    async def release_then_reacquire(*args, **kwargs):
+        nonlocal release_calls
+        release_calls += 1
+        result = await real_release(*args, **kwargs)
+        if release_calls == 1:
+            replacement = await real_acquire(pool.name, rid, 1)
+            assert replacement.ok
+        return result
+
+    monkeypatch.setattr(pool._coordination, "register_lease", cancelled)
+    monkeypatch.setattr(pool.storage, "transition_release", release_then_reacquire)
+    with pytest.raises(asyncio.CancelledError):
+        await pool.acquire(AcquireRequest())
+    assert release_calls == 1
+    assert await _slots(pool, rid) == 1
+
+
+async def test_acquire_cancelled_during_state_notification_rolls_back(make_pool, monkeypatch):
     pool = make_pool()
     [rid] = await seed(pool, n=1)
 
     async def cancelled(*args, **kwargs):
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(pool._coordination, "register_lease", cancelled)
+    monkeypatch.setattr(pool._state, "notify_state_changed", cancelled)
     with pytest.raises(asyncio.CancelledError):
         await pool.acquire(AcquireRequest())
     assert await _slots(pool, rid) == 0
+
+
+async def test_acquire_cancelled_during_adapter_callback_rolls_back(make_pool, monkeypatch):
+    pool = make_pool()
+    [rid] = await seed(pool, n=1)
+
+    async def cancelled(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(pool.adapter, "on_acquire", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await pool.acquire(AcquireRequest(consumer="c"))
+    assert await _slots(pool, rid) == 0
+    assert pool._leases.active_count() == 0
+    assert not pool._lease.consumer_holds.get("c")
 
 
 async def test_acquire_cancelled_after_register_rolls_back(make_pool, monkeypatch):
@@ -1198,7 +1256,8 @@ async def test_acquire_explains_running_validate_job(make_pool, monkeypatch):
     monkeypatch.setattr(
         pool._validation, "_spawn", lambda coro: (coro.close(), None)[1]
     )
-    job = pool._start_validate_job("job-1", ["new-1"], "system")
+    started = pool._start_validate_job("job-1", ["new-1"], "system")
+    job = await started if inspect.isawaitable(started) else started
     assert job["status"] == "running"
 
     with pytest.raises(PoolExhausted) as exc:

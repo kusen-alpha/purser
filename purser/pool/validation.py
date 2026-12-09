@@ -8,7 +8,15 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, cast
 
 from purser.backends.base import ResourcePatch
+from purser.backends.mysql import MySqlStorage
+from purser.backends.sqlite import SqliteStorage
 from purser.config import PoolConfig
+from purser.control.reporting import (
+    ControlTransaction,
+    control_plane_enabled,
+    insert_durable_event,
+)
+from purser.control.validation_store import ValidationStore
 from purser.core.health import HealthReport, ValidationGate
 from purser.core.resource import SiteFailure
 from purser.core.state import ResourceState
@@ -20,6 +28,143 @@ from purser.pool.state_ops import StateOps
 from purser.pool.validation_jobs import ValidationJobs
 
 logger = logging.getLogger("purser")
+
+ValidationProbe = Callable[[str, int], Awaitable[HealthReport | bool]]
+
+
+async def probe_resource(ctx: PoolContext, rid: str, attempt: int) -> HealthReport:
+    """Repeatable external probe without local health/state transitions.
+
+    The durable worker may invoke this more than once after a crash.  Adapter
+    authors must therefore keep validators safe to repeat; applying the report
+    to scheduling state remains a separate, fenced runtime concern.
+    """
+
+    del attempt
+    resource = await require_resource(ctx, rid)
+    try:
+        return cast(HealthReport, await ctx.adapter.validate_with_checks(resource))
+    except BadConfig:
+        raise
+    except Exception as exc:
+        ctx.guard_error("validate", exc)
+        return HealthReport.fail(str(exc))
+
+
+class DurableValidationRunner:
+    """At-least-once external probing with fenced, at-most-once persistence.
+
+    This service is deliberately independent of ``ValidationService``'s local
+    queue.  The runtime layer starts one or more runners per v2 pool and injects
+    a repeatable probe; query/cancel routes only need the shared store.
+    """
+
+    def __init__(
+        self,
+        store: ValidationStore,
+        *,
+        owner_id: str,
+        probe: ValidationProbe,
+        apply_result: Callable[
+            [ControlTransaction, str, str, bool, str | None], Awaitable[None]
+        ]
+        | None = None,
+        spawn: Callable[[Any], asyncio.Task[Any]] = asyncio.create_task,
+        lease_seconds: float = 30.0,
+        poll_interval: float = 0.5,
+    ) -> None:
+        self._store = store
+        self._owner_id = owner_id
+        self._probe = probe
+        self._apply_result = apply_result
+        self._spawn = spawn
+        self._lease_seconds = lease_seconds
+        self._poll_interval = poll_interval
+        self._task: asyncio.Task[None] | None = None
+
+    @property
+    def owner_id(self) -> str:
+        return self._owner_id
+
+    async def create_job(
+        self, pool: str, job_id: str, rids: Sequence[str], operator: str
+    ) -> dict[str, Any]:
+        return await self._store.create_job(pool, job_id, rids, operator)
+
+    async def run_once(self, pool: str, *, job_id: str | None = None) -> bool:
+        item = await self._store.claim_item(
+            pool,
+            self._owner_id,
+            job_id=job_id,
+            lease_seconds=self._lease_seconds,
+        )
+        if item is None:
+            return False
+        rid = str(item["rid"])
+        claimed_job = str(item["job_id"])
+        generation = int(item["owner_generation"])
+        fence = int(item["fence"])
+        running = await self._store.mark_running(
+            pool,
+            claimed_job,
+            rid,
+            self._owner_id,
+            owner_generation=generation,
+            fence=fence,
+        )
+        if not running:
+            return True
+        try:
+            report = await self._probe(rid, int(item["attempt"]))
+        except asyncio.CancelledError:
+            # Do not persist a fabricated failure.  The lease expires and any
+            # instance can repeat the external probe.
+            raise
+        except Exception as exc:
+            logger.exception("durable validate %s failed for %s", claimed_job, rid)
+            report = HealthReport.fail(str(exc))
+        alive = report if isinstance(report, bool) else report.alive
+        error = None if alive else (
+            "validation failed" if isinstance(report, bool) else report.error
+        )
+        await self._store.complete_item(
+            pool,
+            claimed_job,
+            rid,
+            self._owner_id,
+            owner_generation=generation,
+            fence=fence,
+            alive=alive,
+            error=error,
+            apply_result=self._apply_result,
+        )
+        return True
+
+    async def run_forever(self, pool: str, *, job_id: str | None = None) -> None:
+        while True:
+            try:
+                worked = await self.run_once(pool, job_id=job_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("durable validation worker failed for pool %s", pool)
+                worked = False
+            if not worked:
+                await asyncio.sleep(self._poll_interval)
+
+    def start(self, pool: str, *, job_id: str | None = None) -> asyncio.Task[None]:
+        if self._task is None or self._task.done():
+            self._task = self._spawn(self.run_forever(pool, job_id=job_id))
+        return self._task
+
+    async def stop(self) -> None:
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
 
 class ValidationService:
@@ -40,8 +185,29 @@ class ValidationService:
         self._sem = semaphore
         self._jobs = jobs
         self._queues: dict[str, asyncio.Queue[str]] = {}
+        self._durable_runner: DurableValidationRunner | None = None
         self._spawn = spawn
         self._serve_waiters = serve_waiters
+
+    def ensure_durable(self, store: ValidationStore) -> DurableValidationRunner:
+        """Create the shared v2 runner once and start it when the pool is live."""
+
+        if self._durable_runner is None:
+            self._durable_runner = DurableValidationRunner(
+                store,
+                owner_id=str(self.ctx.purser.instance_id),
+                probe=lambda rid, attempt: probe_resource(self.ctx, rid, attempt),
+                apply_result=self._apply_durable_result,
+                spawn=self._spawn,
+            )
+        if self.ctx.purser.started:
+            self._durable_runner.start(self.ctx.name)
+        return self._durable_runner
+
+    async def close(self) -> None:
+        runner, self._durable_runner = self._durable_runner, None
+        if runner is not None:
+            await runner.stop()
 
     def bind_waker(self, waker: Callable[[], Awaitable[Any]]) -> None:
         self._serve_waiters = waker
@@ -92,6 +258,32 @@ class ValidationService:
     # -- batch validate jobs ----------------------------------------------
 
     def start_job(
+        self, job_id: str, rids: Sequence[str], operator: str
+    ) -> ValidateJobView | Awaitable[ValidateJobView]:
+        """Start a legacy local job or durably enqueue a control-plane v2 job.
+
+        SQL-backed pools return an awaitable so the catalog can finish the
+        transactional job insert before acknowledging an import.  Memory pools
+        retain the historical synchronous return value.
+        """
+
+        if isinstance(self.ctx.storage, (SqliteStorage, MySqlStorage)):
+            return self._start_sql_job(job_id, list(rids), operator)
+        return self._start_local_job(job_id, rids, operator)
+
+    async def _start_sql_job(
+        self, job_id: str, rids: list[str], operator: str
+    ) -> ValidateJobView:
+        storage = self.ctx.storage
+        assert isinstance(storage, (SqliteStorage, MySqlStorage))
+        if await control_plane_enabled(storage, self.ctx.name):
+            runner = self.ensure_durable(ValidationStore(storage))
+            job = await runner.create_job(self.ctx.name, job_id, rids, operator)
+            self._jobs.put(job_id, dict(job))
+            return cast(ValidateJobView, job)
+        return self._start_local_job(job_id, rids, operator)
+
+    def _start_local_job(
         self, job_id: str, rids: Sequence[str], operator: str
     ) -> ValidateJobView:
         """Track a batch validation run under ``job_id`` (the import batch id).
@@ -210,6 +402,7 @@ class ValidationService:
             "updated_at": job["updated_at"],
             "operator": job["operator"],
             "pending": max(0, job["total"] - job["done"]),
+            "attempts": 0,
         }
 
     def jobs(self) -> list[ValidateJobView]:
@@ -252,6 +445,93 @@ class ValidationService:
             self._queues.pop(job_id, None)
 
     # -- probes -----------------------------------------------------------
+
+    async def _apply_durable_result(
+        self,
+        tx: ControlTransaction,
+        pool: str,
+        rid: str,
+        alive: bool,
+        error: str | None,
+    ) -> None:
+        storage = self.ctx.storage
+        assert isinstance(storage, (SqliteStorage, MySqlStorage))
+        row = await tx.fetch_one(
+            "SELECT * FROM resources WHERE pool = ? AND id = ?", (pool, rid)
+        )
+        if row is None:
+            return
+        resource = storage._deserialize(row)
+        now = _now()
+        event: str | None = None
+        if alive:
+            if resource.state is ResourceState.DRAINING:
+                return
+            resource.health.update(alive=True, now=now)
+            meta = dict(resource.meta)
+            meta["last_validated_at"] = resource.health.last_checked_at
+            meta["needs_validate"] = 0
+            patch = ResourcePatch(
+                state=(
+                    ResourceState.IDLE
+                    if resource.state in {ResourceState.NEW, ResourceState.VALIDATING}
+                    else None
+                ),
+                health=resource.health,
+                meta_patch=meta,
+            )
+            event = "validate_ok"
+        else:
+            if resource.state not in {
+                ResourceState.NEW,
+                ResourceState.VALIDATING,
+                ResourceState.IDLE,
+                ResourceState.ACTIVE,
+            }:
+                return
+            reason = error or "validation failed"
+            resource.health.update(alive=False, error=reason, now=now)
+            policy = self.ctx.cfg.quarantine
+            created = resource.created_at or now
+            fail_count = resource.health.consecutive_failures
+            threshold = policy.threshold_for(created, now)
+            meta = dict(resource.meta)
+            meta["last_failure_reason"] = reason
+            if fail_count >= threshold:
+                target = ResourceState.BANNED
+                meta["banned_at"] = now
+                meta["banned_reason"] = reason
+                next_available_at = None
+                event = "banned"
+            else:
+                target = ResourceState.QUARANTINED
+                duration = policy.duration(fail_count)
+                meta["quarantine_until"] = now + duration
+                next_available_at = now + duration
+                event = "quarantined"
+            patch = ResourcePatch(
+                state=target,
+                health=resource.health,
+                next_available_at=next_available_at,
+                meta_patch=meta,
+            )
+        patch.apply(resource)
+        values = storage._serialize(resource)
+        await tx.execute(
+            "UPDATE resources SET state = ?, health = ?, meta = ?, "
+            "next_available_at = ?, version = version + 1 WHERE pool = ? AND id = ?",
+            (
+                values["state"],
+                values["health"],
+                values["meta"],
+                values["next_available_at"],
+                pool,
+                rid,
+            ),
+        )
+        await insert_durable_event(
+            tx, pool, event, rid=rid, data={"alive": alive, "error": error}, now=now
+        )
 
     async def validate(
         self,

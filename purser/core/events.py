@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import inspect
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -15,6 +16,90 @@ logger = logging.getLogger("purser.events")
 
 if TYPE_CHECKING:
     Listener = Callable[["Event"], Awaitable[None]]
+
+
+class EventCursorGap(Exception):
+    """The requested global event cursor predates the retained log."""
+
+    def __init__(self, after_seq: int, oldest_seq: int, latest_seq: int) -> None:
+        super().__init__(
+            f"event cursor {after_seq} is older than retained cursor "
+            f"{max(0, oldest_seq - 1)}"
+        )
+        self.after_seq = after_seq
+        self.oldest_seq = oldest_seq
+        self.latest_seq = latest_seq
+
+
+def parse_last_event_id(value: str | None, *, default: int = 0) -> int:
+    """Parse the numeric global ``seq`` carried by SSE's Last-Event-ID."""
+
+    if value is None or not value.strip():
+        return default
+    try:
+        cursor = int(value)
+    except ValueError as exc:
+        raise ValueError("Last-Event-ID must be a non-negative integer") from exc
+    if cursor < 0:
+        raise ValueError("Last-Event-ID must be a non-negative integer")
+    return cursor
+
+
+class EventWakeup:
+    """Best-effort Redis wake hints; the database remains authoritative.
+
+    Producers should call :meth:`publish` only after their SQL commit.  A lost
+    notification is harmless because every consumer also polls on ``timeout``.
+    Memory coordination deliberately has no pub/sub and therefore only polls.
+    """
+
+    def __init__(self, coordination: Any) -> None:
+        self._coordination = coordination
+
+    def _channel(self, pool: str, name: str) -> str:
+        control_key = getattr(self._coordination, "_control_key", None)
+        if callable(control_key):
+            return str(control_key(pool, name))
+        prefix = getattr(self._coordination, "key_prefix", "purser")
+        return f"{prefix}:cp:v2:{{{pool}}}:{name}"
+
+    async def publish(self, pool: str, seq: int) -> None:
+        client = getattr(self._coordination, "_client", None)
+        if client is None:
+            return
+        try:
+            await client.publish(
+                self._channel(pool, "wake"),
+                json.dumps({"pool": pool, "seq": seq}, separators=(",", ":")),
+            )
+        except Exception:
+            # Notification loss must never turn a committed event into a
+            # failed domain operation.
+            logger.debug("event wake publish failed for pool %s", pool, exc_info=True)
+
+    async def wait(self, pool: str, *, timeout: float = 0.5) -> None:
+        client = getattr(self._coordination, "_client", None)
+        if client is None:
+            await asyncio.sleep(timeout)
+            return
+        pubsub: Any = None
+        try:
+            pubsub = client.pubsub()
+            await pubsub.subscribe(
+                self._channel(pool, "wake"), self._channel(pool, "events")
+            )
+            await pubsub.get_message(
+                ignore_subscribe_messages=True, timeout=max(0.0, timeout)
+            )
+        except Exception:
+            logger.debug("event wake subscribe failed for pool %s", pool, exc_info=True)
+            await asyncio.sleep(timeout)
+        finally:
+            if pubsub is not None:
+                try:
+                    await pubsub.aclose()
+                except Exception:
+                    logger.debug("event wake close failed", exc_info=True)
 
 
 @dataclass(slots=True)
@@ -51,10 +136,12 @@ class EventBus:
         *,
         listener_timeout: float = 5.0,
         listener_cooldown: float = 10.0,
+        mirror: EventBus | None = None,
     ) -> None:
         self.maxsize = maxsize
         self.listener_timeout = listener_timeout
         self.listener_cooldown = listener_cooldown
+        self._mirror = mirror
         self._queue: collections.deque[Event] = collections.deque(maxlen=maxsize)
         self._history: collections.deque[Event] = collections.deque(maxlen=maxsize)
         self._listeners: list[Listener] = []
@@ -107,6 +194,14 @@ class EventBus:
         # evicts the oldest event; count only real evictions (E1).
         if before == self.maxsize:
             self.dropped += 1
+        if self._mirror is not None:
+            self._mirror.publish(
+                type_,
+                pool,
+                rid=rid,
+                data=data,
+                trace_id=trace_id,
+            )
         return event
 
     def history(self, after_seq: int = 0, limit: int = 500) -> list[Event]:

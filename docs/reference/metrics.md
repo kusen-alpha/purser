@@ -5,8 +5,10 @@ Purser 的指标是**进程内、无标签**的计数器与直方图。它不依
 ## 访问方式
 
 ```bash
-curl http://127.0.0.1:8000/metrics
-curl http://127.0.0.1:8000/metrics/snapshot
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+  http://127.0.0.1:8000/metrics
+curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
+  http://127.0.0.1:8000/metrics/snapshot
 ```
 
 嵌入式：
@@ -16,7 +18,7 @@ print(ps.metrics.snapshot())
 print(ps.metrics.render_prometheus())
 ```
 
-`/metrics` 不需要鉴权；`/metrics/snapshot` 需要读权限（配置密钥时）。
+`/metrics` 与 `/metrics/snapshot` 均受保护，需要有效 Bearer token（只读或 admin）；两个密钥都未配置时，仅 TCP 回环连接可匿名读取，非回环连接返回 `401`。
 
 ## 命名规则
 
@@ -36,8 +38,9 @@ print(ps.metrics.render_prometheus())
 | `lease_lost_total` | 协调端 token 消失或心跳被拒 | 租约丢失量 |
 | `acquire_replayed` | 幂等键命中已存活租约 | 重放量，过高说明客户端重试频繁 |
 | `preempt_total` | 高优先级抢占成功 | 抢占次数 |
-| `fail_open_total` | 协调层不可用且 `fail_open=True` | 降级次数，非零应立即告警 |
+| `fail_open_total` | 默认运行时协调层不可用且 `fail_open=True` | 降级次数，非零应立即告警；启用控制面后禁止该配置 |
 | `feedback_dropped_total` | 用量反馈多次 CAS 失败被丢弃 | 数据一致性风险，非零应排查 |
+| `affinity_read_fallback` | affinity 索引读取失败后回退扫描候选 | 持续增长说明共享索引异常或数据库负载过高 |
 <!-- catalog:metrics:end -->
 
 这些计数器覆盖内核自身写入的指标。`Metrics.observe()` / `histograms` 是公开能力，但当前版本没有内置直方图观测点；自定义代码可以写入并在 `/metrics/snapshot` 中看到 `count` / `sum` / `min` / `max` / `avg`。
@@ -60,10 +63,15 @@ print(ps.metrics.render_prometheus())
 
 ## Prometheus 抓取
 
+将 `credentials` 占位符替换为实际只读密钥：
+
 ```yaml title="prometheus.yml"
 scrape_configs:
   - job_name: purser
     metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials: "<PURSER_READONLY_KEY>"
     static_configs:
       - targets: ["purser-1:8000", "purser-2:8000"]
 ```

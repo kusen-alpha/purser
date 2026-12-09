@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 UNPUBLISHED = {
     "docs/design/design-doc.md",
     "docs/design/feasibility.md",
-    "docs/design/bundle-v2.md",
+    "docs/design/bundle-two-phase.md",
 }
 
 
