@@ -3,6 +3,48 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- `StatelessLease`：`acquire_mode="stateless"` 的 `acquire()` / `lease()` /
+  `acquire_many()` 返回该 `Lease` 子类（`tracked=False`），`acquire_mode="lease"`
+  仍返回 `Lease`（`tracked=True`）。两者字段与方法一致；`StatelessLease` 的
+  `renew()` 只刷新本地 `expires_at` / `heartbeat_at` 并触发 `on_renew`，`release()`
+  只上报用量与健康反馈且幂等，不写协调层。`LeaseView`、`SyncLease`、
+  `RemoteLease`、`HttpLease` 与 REST 租约视图同步暴露 `tracked`。
+
+- `ProcessPurser.worker(address)` / `SyncProcessPurser.worker(address)`：进程级缓存的 attach
+  门面。同一进程内对同一地址只建一条连接、一组池句柄：首个任务建连并缓存，后续任务直接复用，
+  worker 侧不再需要 initializer 或模块全局变量。`SchedulerAddress` 可随任务参数跨进程传递，
+  也可经 `ps.env()` 发布后零参调用；缓存按 PID 与 `resource_types` 区分，fork 子进程不会复用
+  父进程连接。`close_worker()`（异步 `await ProcessPurser.close_worker()`）在进程结束时统一
+  关闭；`attach()` / `address=` 保留用于需要独立连接句柄的场景。
+
+### 新增
+
+- 租约自带生命周期方法：嵌入式 `Lease`（含 `StatelessLease`）新增 `await lease.renew()` /
+  `await lease.release(...)`，`SyncLease` 提供同名阻塞方法；内部绑定所属池，未绑定的裸租约
+  显式抛 `RuntimeError`。`RemoteLease.from_dict()` 与公开的 `resource_from_dict()` 取代
+  `_resource_from_dict`，`LocalSchedulerClient.resource_class(kind)` 取代私有类型表访问。
+- `Resource.update(**typed_fields)`：批量写入类型化 payload 并执行 `coerce`，未知字段抛
+  `TypeError`；`dataclasses.replace(..., payload=...)` 与类型化字段冲突时改为明确报错。
+- `ResourceMeta` 覆盖全部系统键：调度键（`priority` / `preference` / `group`）与生命周期键
+  （时间戳、原因、`top_ups` 等）都有类型化属性；新增 `scheduling_meta` / `lifecycle_meta`
+  / `user_meta` 三个命名空间视图。
+- `purser.types` 收拢配置枚举、报表视图、协议与 bundle 形状；`purser.backends` 公开内置
+  存储与协调后端。
+
+### 变更（破坏性）
+
+- 顶层 `purser.__all__` 从 122 项压缩到 38 项主路径；`from purser import PoolStats` 等旧
+  属性仍可导入，但不再出现在 `import *` 与文档导入面；次要类型改用 `purser.types` /
+  `purser.backends` / `purser.errors`。
+- 删除 `ResourcePool._consumer_holds` / `ResourcePool._affinity` migration aliases；请改用
+  `pool.leases()`、公开目录方法与 `pool.stats()`。
+- `dataclasses.replace(resource, payload={...})` 不再静默忽略类型化键，冲突时抛
+  `ValueError`；整体替换 payload 请用 `copy_with(payload=...)`。
+
 ## [0.8.0] - 2026-12-09
 
 ### 变更（破坏性）

@@ -66,7 +66,7 @@ await proxies.upsert(
 ## 基础用法：成套获取
 
 ```python
-from purser import BundleRequest, BundleSlot
+from purser.types import BundleRequest, BundleSlot
 
 bundle = await ps.acquire_bundle(
     request=BundleRequest(
@@ -116,7 +116,7 @@ with SyncPurser() as ps:
 `MatchRule` 从先获取到的**锚点成员**取值，给后续成员生成硬过滤 `required_tag=f"{to_tag}:{value}"`：
 
 ```python
-from purser import MatchRule
+from purser.types import MatchRule
 
 bundle = await ps.acquire_bundle(
     request=BundleRequest(
@@ -174,7 +174,7 @@ ps = Purser(
 限制“一次最多几套”“每个任务组最多几套”，并给稀缺池留空位：
 
 ```python
-from purser import BundleFairness
+from purser.types import BundleFairness
 
 ps = Purser(
     bundle_fairness=BundleFairness(

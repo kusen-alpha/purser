@@ -157,9 +157,12 @@ class AdminService:
             raise BadState(f"resource {rid} is already {resource.state.value}")
         pool_state = await self.ctx.storage.control_pool_state(self.ctx.name)
         if int(pool_state.get("protocol_version") or 1) >= 2:
+            banned = ResourceMeta(resource.meta)
+            banned.banned_at = _now()
+            banned.banned_reason = reason
             patch = ResourcePatch(
                 state=ResourceState.BANNED,
-                meta_patch={**resource.meta, "banned_at": _now(), "banned_reason": reason},
+                meta_patch=banned,
             )
             if not await self.state.apply_state(
                 rid, patch, expect_state=resource.state, reason="ban"
@@ -196,9 +199,12 @@ class AdminService:
                 self._consumer_holds.get(lease.consumer, set()).discard(rid)
             await self.ctx.storage.transition_release(self.ctx.name, rid, lease.slots)
         resource = await require_resource(self.ctx, rid)
+        banned = ResourceMeta(resource.meta)
+        banned.banned_at = _now()
+        banned.banned_reason = reason
         patch = ResourcePatch(
             state=ResourceState.BANNED,
-            meta_patch={**resource.meta, "banned_at": _now(), "banned_reason": reason},
+            meta_patch=banned,
         )
         await self.state.cas(rid, patch)
         self.ctx.audit.record(
@@ -312,8 +318,8 @@ class AdminService:
             raise BadConfig("amount must be > 0")
         if quota is not None:
             quota.top_up(amount)
-        meta = dict(resource.meta)
-        meta["top_ups"] = meta.get("top_ups", 0) + 1
+        meta = ResourceMeta(resource.meta)
+        meta.top_ups = meta.top_ups + 1
         new_used_count = resource.used_count
         if amount is not None and resource.usage_quota is not None:
             new_used_count = max(0, resource.used_count - amount)
@@ -378,12 +384,14 @@ class AdminService:
                 max_slots=resource.slots.max_slots,
             ),
         )
-        meta = {
-            key: value
-            for key, value in resource.meta.items()
-            if key not in ("drained_at", "drain_reason")
-        }
-        meta["drain_cancelled_at"] = _now()
+        meta = ResourceMeta(
+            {
+                key: value
+                for key, value in resource.meta.items()
+                if key not in ("drained_at", "drain_reason")
+            }
+        )
+        meta.drain_cancelled_at = _now()
         await self.state.apply_state(
             rid,
             ResourcePatch(state=target, meta_patch=meta),
@@ -705,30 +713,28 @@ class AdminService:
                 clear.add("schedule_window")
             else:
                 extra["schedule_window"] = _schedule_window(schedule_window)
-        meta_patch = {
-            **resource.meta,
-            "updated_by": operator,
-            "update_reason": reason,
-        }
+        meta_patch = ResourceMeta(resource.meta)
+        meta_patch.updated_by = operator
+        meta_patch.update_reason = reason
         meta_clear: set[str] = set()
         if priority is not MISSING:
             if priority is None:
-                meta_patch.pop("priority", None)
+                meta_patch.priority = None
                 meta_clear.add("priority")
             else:
                 if isinstance(priority, bool) or not isinstance(priority, int):
                     raise BadConfig("priority must be an integer or null")
-                meta_patch["priority"] = priority
+                meta_patch.priority = priority
         if preference is not MISSING:
             if preference is None:
-                meta_patch.pop("preference", None)
+                meta_patch.preference = None
                 meta_clear.add("preference")
             else:
                 if isinstance(preference, bool) or not isinstance(
                     preference, (int, float)
                 ):
                     raise BadConfig("preference must be a number or null")
-                meta_patch["preference"] = float(preference)
+                meta_patch.preference = float(preference)
         patch = ResourcePatch(
             payload=payload,
             tags=tags if tags is not None else resource.tags,
@@ -906,7 +912,7 @@ class AdminService:
             "errors": [],
         }
         async for resource in self.ctx.storage.scan(self.ctx.name):
-            if resource.meta.get("batch_id") != batch_id:
+            if resource.meta.batch_id != batch_id:
                 continue
             try:
                 if action == "requalify":

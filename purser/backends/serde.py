@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any, Protocol
 
+from purser.core.meta import ResourceMeta
 from purser.core.resource import HealthStats, Quota, Resource, SiteFailure, Slots
 from purser.core.state import ResourceState
 
@@ -188,5 +189,5 @@ def deserialize_row(
             if row["schedule_window"]
             else None
         ),
-        meta=parse(row["meta"], {}),
+        meta=ResourceMeta(parse(row["meta"], {})),
     )

@@ -236,12 +236,13 @@ class ResourcePool:
         )
         self._lifecycle = LifecycleService(self)
         self._validation.bind_waker(self._notify_waiters)
-        self._lease.bind(renew=self._renew, revoker=self._admin.force_revoke)
+        self._lease.bind(
+            renew=self._renew,
+            revoker=self._admin.force_revoke,
+            release=self.release,
+        )
         self._leases.on_expire = self._lease.on_expired
         self._leases.on_lost = self._lease.on_lost
-        # Migration aliases: tests and out-of-package code still reach these.
-        self._consumer_holds = self._lease.consumer_holds
-        self._affinity = self._lease.affinity
         self._catalog = CatalogService(
             self._ctx,
             self._state,

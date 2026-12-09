@@ -54,7 +54,7 @@
 - **payload 是合并视图**：类型化字段（`host` / `port` / …）在 `to_dict()` 时折回 `payload`；未声明的键也保留在 `payload`。
 - **`used_slots` 与状态联动**：`max_slots=1` 时占用即 `full`；大于 1 时占用中为 `active`。`allocatable` 只在 `idle` / `active` 且有剩余槽位时为真。
 - **`health.score`** 是 0–1 的 EWMA；冷启动为 `0.5`，不是“已验证通过”。
-- **`meta`** 包含框架写入的审计信息（`source` / `batch_id` / `banned_at` / `quarantine_until` 等）。`user_meta` 只保留用户键，`system_meta` 反之。
+- **`meta`** 由三个命名空间组成：调度键（`priority` / `preference` / `group`）、生命周期键（`source` / `batch_id` / 时间戳 / 原因 / `top_ups` 等）和用户键。`scheduling_meta` / `lifecycle_meta` / `user_meta` 分别返回三者，`system_meta` 是前两者的并集；系统键可用 `resource.meta.created_at` 等类型化属性读写。
 - **敏感字段**：密码、cookie、token 在存储中以加密形式存在；`describe(secret=False)` 默认把整个 payload 掩码。备份包含明文，见[安全模型](../guides/security.md)。
 
 ## `Lease`

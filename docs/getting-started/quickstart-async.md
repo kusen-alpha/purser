@@ -80,7 +80,8 @@ await pool.upsert(
     await ps.close()
     ```
 
-默认 `acquire_mode="stateless"`：租约不占槽位、不需要归还，`lease()` 退出时只把
+默认 `acquire_mode="stateless"`：返回的 `StatelessLease`（`Lease` 子类，`tracked=False`）
+不占槽位、不需要归还，`lease()` 退出时只把
 `outcome` 与用量反馈给调度器；手动路径的 `release()` 同样可省略。需要容量上限、
 互斥或消费者并发限制时，建池时显式传 `acquire_mode="lease"`，此时漏归还只能等
 `lease_ttl`（默认 60 秒）后被回收。`lease.resource` 是类型化快照，可直接读

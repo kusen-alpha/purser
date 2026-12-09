@@ -38,6 +38,12 @@ benchmark 所需依赖，`requirements-docs.txt` 提供文档站工具。
 | `purser/sync.py` | 同步 Purser |
 | `tests/` | 单元、边界、混沌、多进程与真实后端集成测试 |
 
+## 公开导出原则
+
+- 顶层 `purser.__all__` 只放主路径：嵌入式/同步/进程/HTTP 门面、租约与资源核心类型、`PoolConfig`、适配器注册、`PurserError` 与 `is_retryable`。
+- 次要类型按命名空间分层：配置枚举、报表视图、协议与 bundle 形状放 `purser.types`；存储与协调后端放 `purser.backends`；具体异常放 `purser.errors`。
+- 新增导出先问“5 分钟上手是否需要”；答案是否就进命名空间，不改顶层。快照测试会拦截任何顶层增减，修改时同步更新 `tests/test_public_api_snapshot.py`。
+
 ## 文档贡献
 
 - 新增行为优先更新参考页，再补指南中的做法说明；

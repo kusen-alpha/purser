@@ -147,7 +147,7 @@ async def test_force_revoke_clears_consumer_hold(make_pool):
     [rid] = await seed(pool, n=1)
     await pool.acquire(AcquireRequest(consumer="c"))
     await pool.admin.force_revoke(rid, operator="ops", reason="kick")
-    assert pool._consumer_holds.get("c") == set()  # hold cleared
+    assert pool._lease.consumer_holds.get("c") == set()  # hold cleared
     # The kicked consumer enters a short cooldown (F5): a plain acquire waits.
     with pytest.raises(PoolExhausted):
         await pool.acquire(AcquireRequest(consumer="c", timeout=0.1))

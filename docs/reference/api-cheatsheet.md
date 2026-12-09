@@ -10,7 +10,7 @@
 | 查看池统计 | `await pool.stats()` | `GET /pools/{pool}` |
 | 新建池 | `ps.create_pool(name, kind, **cfg)` | `POST /pools` |
 | 幂等取或建 | `ps.ensure_pool(...)` | `POST /pools/ensure`（HTTP 门面） |
-| 热更新配置 | `await pool.reconfigure(**kw)` | `PATCH /pools/{pool}` |
+| 热更新配置 | `pool.reconfigure(**kw)`（同步） | `PATCH /pools/{pool}` |
 | 删除池 | `await ps.delete_pool(name, force=False)` | `DELETE /pools/{pool}?force=` |
 | 排空池 | `await pool.admin.drain(...)`（资源级） | `POST /pools/{pool}/drain` |
 | 维护任务 | `await pool.admin.maintain(name)` | `POST /pools/{pool}/maintenance/{task}` |

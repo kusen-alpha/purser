@@ -1,4 +1,4 @@
-"""PeriodicScheduler: six idempotent maintenance tasks."""
+"""PeriodicScheduler: eight idempotent maintenance tasks."""
 
 from __future__ import annotations
 

@@ -305,8 +305,8 @@ def _apply_acquire(resource: Resource, slots: int, now: float) -> None:
         ),
     )
     resource.slots.acquire(slots)
-    resource.meta["last_used_at"] = now
-    resource.meta["updated_at"] = now
+    resource.meta.last_used_at = now
+    resource.meta.updated_at = now
 
 
 def _apply_release(
@@ -342,7 +342,7 @@ def _apply_release(
                 max_slots=resource.slots.max_slots,
             ),
         )
-    resource.meta["updated_at"] = now
+    resource.meta.updated_at = now
     return True, None
 
 

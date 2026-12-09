@@ -8,7 +8,7 @@ Purser 的安全边界由三部分组成：**谁能调用**（服务认证）、
 | --- | --- | --- |
 | 嵌入式库 | 进程内即信任边界 | 能 import 并构造 `Purser` 的代码拥有一切权限 |
 | `purser serve` | HTTP 调用方 | 未配置密钥时仅回环连接对端匿名 admin；配置任一密钥后必须鉴权 |
-| `LocalScheduler` / `ProcessPurser` | 同机 IPC | 同一用户/主机内信任，靠随机 `authkey` 认证 |
+| `ProcessPurser` / `SyncProcessPurser` | 同机 IPC | 同一用户/主机内信任，靠随机 `authkey` 认证 |
 | 后端（SQLite / MySQL / Redis） | 部署基础设施 | 凭据在连接串里，库内 payload 可选加密 |
 
 ## 服务认证
@@ -121,7 +121,7 @@ ps = Purser(
 - MySQL / Redis 的连接串通常包含口令：用环境变量或密钥管理服务注入，不要提交到版本库，也不要在命令行历史里留下明文。
 - 默认协调路径的 Redis 必须按持久化组件部署（AOF）。丢失在途租约不仅是可用性问题，还会让同一资源被重复并发使用。启用控制面后，SQL 是权威，Redis 只保存可重建投影与唤醒提示，丢失后可由 Reconciler 重建。
 - 同进程内的两个 `Purser` 不能共享存储、协调或适配器实例；库会在装配时抛 `IsolationConflict`。`PURSER_ALLOW_SHARED_BACKENDS=1` 只用于模拟多主机的测试脚手架，不是安全开关。
-- `LocalScheduler` 的 IPC 使用随机 `authkey`；Windows 走命名管道，POSIX 走临时目录下的 Unix socket。能读到 `PURSER_LOCAL_SCHEDULER` 环境变量的同用户进程可以连接它，因此不要把它注入到不可信子进程。
+- 同机 IPC（`ProcessPurser` / `SyncProcessPurser`）使用随机 `authkey`；Windows 走命名管道，POSIX 走临时目录下的 Unix socket。能读到 `PURSER_LOCAL_SCHEDULER` 环境变量的同用户进程可以连接它，因此不要把它注入到不可信子进程。
 
 ## 上线前的最小检查
 

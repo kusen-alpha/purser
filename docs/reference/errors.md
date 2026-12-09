@@ -47,7 +47,7 @@ except PurserError as exc:
 | `IntentNotFound` | 指定 durable intent 不存在 | 核对 intent id；REST 查询返回 404 |
 | `FenceConflict` | 旧 owner generation/resource fence 尝试写当前状态 | 回读权威状态，使用当前 token/fence |
 | `ReadinessFailed` | 一项或多项强制 readiness 检查失败 | 修复检查项；`GET /readyz` 返回 503 |
-| `SchedulerUnavailable` | 调度进程（`ProcessPurser` / `SyncProcessPurser` / `LocalScheduler`）不可连接、已关闭或启动超时 | 检查调度进程是否存活与地址 |
+| `SchedulerUnavailable` | 调度进程（`ProcessPurser` / `SyncProcessPurser`）不可连接、已关闭或启动超时 | 检查调度进程是否存活与地址 |
 | `SchedulerTimeout` | 本地调度 IPC 在期限内未响应 | 检查调度进程负载与请求超时 |
 | `SchedulerProtocolError` | IPC 地址/消息格式非法或响应 id 不匹配 | 检查 `PURSER_LOCAL_SCHEDULER` 与消息格式 |
 

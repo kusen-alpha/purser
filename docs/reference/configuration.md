@@ -68,7 +68,7 @@ REST 与浏览器控制台使用同一份契约：`GET /config/schema` 返回字
 | --- | --- | --- |
 | `allocator` | `health` | `random` / `rotate` / `least` / `priority`；也可用 `register_allocator` 注册自定义实现 |
 | `scheduler` | `priority_quota` | `fifo`（严格到达顺序）/ `token_bucket`（配合 `rate_limit`、`rate_burst` 做每消费者限速） |
-| `acquire_mode` | `stateless` | `stateless`：只取样不占用槽位，无需归还（归还仅用于反馈用量与健康）；`lease`：占有租约，受容量/互斥/消费者上限约束 |
+| `acquire_mode` | `stateless` | `stateless`：返回 `StatelessLease`（`tracked=False`），只取样不占用槽位，无需归还（归还仅用于反馈用量与健康）；`lease`：返回 `Lease`（`tracked=True`），占有租约，受容量/互斥/消费者上限约束 |
 | `max_leases_per_consumer` | `None` | 单消费者同时持有的租约上限；`None` 不限制 |
 | `rate_limit` | `None` | `token_bucket` 下每消费者每秒的获取次数（req/s） |
 | `rate_burst` | `None` | 令牌桶突发容量；默认取 `ceil(rate_limit)` |
@@ -166,7 +166,7 @@ REST 与浏览器控制台使用同一份契约：`GET /config/schema` 返回字
 
     `PATCH /pools/{pool}` 不能修改：`secret_fields`、`event_queue_size`。`storage` / `coordination` 属于部署层，修改会返回 `422`；原样回传当前值则被忽略。需要换后端时重建资源池，见[多实例部署](../guides/multi-instance.md)。
 
-    `PoolConfig` 不包含 `schema_version`；传入该字段会被视为未知配置。备份文档仍保留顶层 `schema_version`，用于备份格式版本，与池配置无关。
+    `PoolConfig` 不包含 `schema_version`；传入该字段会被视为未知配置。备份文档的顶层 `schema_version` 表示备份格式版本，与池配置无关。
 
 ## 池注册文件
 

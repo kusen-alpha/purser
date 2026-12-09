@@ -18,7 +18,6 @@
 | [REST API](rest-api/index.md) | 端点、鉴权、幂等、错误映射 |
 | [配置](configuration.md) | 环境变量、`PoolConfig`、场景预设、`/config/schema`、热更新限制 |
 | [内置资源适配器](resource-adapters.md) | `ProxyAdapter` / `AccountAdapter` 的字段、并发与验活 |
-| [LocalScheduler](local-scheduler.md) | `ProcessPurser` 的底层实现：进程管理、阻塞客户端、IPC 协议与环境变量 |
 | [错误处理](errors.md) | 异常清单与 REST 状态码 |
 | [错误码](error-codes.md) | 33 个错误码的类、可重试性与 REST 映射 |
 | [状态机](state-machine.md) | 12 个状态、事件与转移表 |

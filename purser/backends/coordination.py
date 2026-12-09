@@ -43,12 +43,13 @@ def _redis_error() -> type[BaseException]:
 
 
 def _encode_lease(lease: Lease) -> str:
-    # ``resource`` is a process-local typed snapshot, not coordination state.
+    # ``resource`` is a process-local typed snapshot and the bound lifecycle
+    # callbacks close over the owning pool; neither belongs in coordination.
     return json.dumps(
         {
             item.name: getattr(lease, item.name)
             for item in fields(lease)
-            if item.name not in ("payload", "resource")
+            if item.name not in ("payload", "resource", "_renew_fn", "_release_fn")
         }
     )
 

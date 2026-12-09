@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from purser.backends.base import ResourcePatch
+from purser.core.meta import ResourceMeta
 from purser.core.resource import Lease, UsageOutcome
 from purser.core.state import ALLOCATABLE_STATES, ResourceState
 from purser.facade._helpers import _now
@@ -59,7 +60,7 @@ class UsageService:
                 site: copy.copy(failure)
                 for site, failure in resource.site_failures.items()
             }
-            meta = dict(resource.meta)
+            meta = ResourceMeta(resource.meta)
             consume = used if used is not None else (lease.used or 1)
             used_count = resource.used_count + consume
             next_available_at = resource.next_available_at
@@ -69,7 +70,7 @@ class UsageService:
                     self.state.record_site_failure(site_failures, lease.target, now)
             if outcome in (UsageOutcome.TIMEOUT, UsageOutcome.NETWORK_ERROR, UsageOutcome.BANNED):
                 health.update(alive=False, error=outcome.value, now=now)
-                meta["needs_validate"] = now
+                meta.needs_validate = now
             elif outcome is UsageOutcome.OK and latency_ms is not None:
                 # Real usage is a stronger signal than periodic probes.
                 health.update(alive=True, latency_ms=latency_ms, now=now)

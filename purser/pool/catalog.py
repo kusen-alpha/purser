@@ -170,8 +170,7 @@ class CatalogService:
     @staticmethod
     def _matches(resource: Resource, needle: str) -> bool:
         fields = [resource.id, resource.kind, *resource.tags]
-        for key in ("batch_id", "source"):
-            value = resource.meta.get(key)
+        for value in (resource.meta.batch_id, resource.meta.source):
             if value is not None:
                 fields.append(str(value))
         return needle in " ".join(fields).casefold()
@@ -181,7 +180,7 @@ class CatalogService:
 
         grouped: dict[str, dict[str, Any]] = {}
         async for resource in self.ctx.storage.scan(self.ctx.name):
-            batch_id = str(resource.meta.get("batch_id") or "").strip()
+            batch_id = str(resource.meta.batch_id or "").strip()
             if not batch_id:
                 continue
             item = grouped.setdefault(
@@ -190,14 +189,14 @@ class CatalogService:
                     "batch_id": batch_id,
                     "total": 0,
                     "states": {},
-                    "source": resource.meta.get("source"),
+                    "source": resource.meta.source,
                     "created_at": None,
                 },
             )
             item["total"] += 1
             states = item["states"]
             states[resource.state.value] = states.get(resource.state.value, 0) + 1
-            created = resource.meta.get("created_at")
+            created = resource.meta.created_at or None
             if isinstance(created, (int, float)) and (
                 item["created_at"] is None or created < item["created_at"]
             ):
@@ -314,8 +313,9 @@ class CatalogService:
             value = _record_value(record, dedup_key) if dedup_key else MISSING
             if value is not MISSING:
                 resource.id = str(value)
-            resource.meta.setdefault("source", source)
-            resource.meta["batch_id"] = report.batch_id
+            if resource.meta.source is None:
+                resource.meta.source = source
+            resource.meta.batch_id = report.batch_id
             if not explicit_slots and self.ctx.cfg.max_slots:
                 resource.slots.max_slots = self.ctx.cfg.max_slots
             if resource.expires_at is None and self.ctx.cfg.expires_in:
@@ -339,10 +339,10 @@ class CatalogService:
                     resource.used_count = existing.used_count
                     resource.next_available_at = existing.next_available_at
                     resource.meta = ResourceMeta({**existing.meta, **resource.meta})
-                    resource.meta["updated_at"] = _now()
+                    resource.meta.updated_at = _now()
                     expected = existing.version
                 else:
-                    resource.meta["created_at"] = _now()
+                    resource.meta.created_at = _now()
                     expected = 0
                 try:
                     await self.ctx.storage.put(
@@ -491,12 +491,13 @@ class CatalogService:
                 continue
             if existing is not None:
                 resource.version = existing.version
-                resource.meta.setdefault("created_at", existing.meta.get("created_at", _now()))
+                if resource.meta.created_at == 0.0:
+                    resource.meta.created_at = existing.meta.created_at or _now()
                 expected = existing.version
             else:
-                resource.meta["created_at"] = resource.meta.get("created_at") or _now()
+                resource.meta.created_at = resource.meta.created_at or _now()
                 expected = 0
-            resource.meta["updated_at"] = _now()
+            resource.meta.updated_at = _now()
             try:
                 for attempt in range(3):
                     try:
@@ -553,7 +554,7 @@ class CatalogService:
             if normalized:
                 state = ResourceState.IDLE
         meta_raw = entry.get("meta")
-        meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
+        meta = ResourceMeta(meta_raw) if isinstance(meta_raw, dict) else ResourceMeta()
         if normalized:
             for key in _RESTORE_TRANSIENT_META:
                 meta.pop(key, None)

@@ -65,7 +65,7 @@ Redis 连接与操作带 5 秒超时，并强制 RESP2 以兼容 Redis < 6。该
 
 - 启用控制面后，SQLite 写路径使用 `BEGIN IMMEDIATE`；MySQL 使用 InnoDB 事务和固定锁顺序。仍有高频并发写时优先 MySQL。
 - 版本/head CAS 冲突抛 `VersionConflict`；调用方重新读取后重试，不能盲重放写操作。
-- 启用控制面后，权威租约状态在 SQL；Redis 与本地 `pool._leases` 都是投影/缓存。
+- 启用控制面后，权威租约状态在 SQL；Redis 与本地活跃租约缓存都是投影/缓存。
 
 ## 幂等获取
 

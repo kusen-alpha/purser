@@ -133,16 +133,16 @@ def test_config_payload_and_dataclass_helpers():
 
 
 def test_resource_from_dict_rejects_non_mapping_and_unknown_state():
-    assert client_mod._resource_from_dict(None) is None
-    assert client_mod._resource_from_dict("r1") is None
-    resource = client_mod._resource_from_dict(
+    assert client_mod.resource_from_dict(None) is None
+    assert client_mod.resource_from_dict("r1") is None
+    resource = client_mod.resource_from_dict(
         {"id": "r1", "kind": "fakecheck", "state": "not-a-state"}
     )
     assert resource.state is ResourceState.NEW
 
 
 def test_resource_from_dict_restores_every_wire_field():
-    resource = client_mod._resource_from_dict(
+    resource = client_mod.resource_from_dict(
         {
             "id": "r1",
             "kind": "fakecheck",
@@ -172,7 +172,7 @@ def test_resource_from_dict_restores_every_wire_field():
     assert resource.quota == Quota(limit=4)
     assert resource.schedule_window == ("08:00", "20:00")
 
-    empty = client_mod._resource_from_dict(
+    empty = client_mod.resource_from_dict(
         {"id": "r2", "kind": "fakecheck", "schedule_window": []}
     )
     assert empty.schedule_window is None
@@ -182,7 +182,7 @@ def test_resource_from_dict_restores_every_wire_field():
             raise AssertionError("class constructor must not bypass the wire shape")
 
     with pytest.raises(TypeError):
-        client_mod._resource_from_dict(
+        client_mod.resource_from_dict(
             {"id": "r3", "kind": "fakecheck"}, NeedsPositional
         )
 

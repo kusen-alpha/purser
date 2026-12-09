@@ -18,9 +18,10 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import threading
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from typing import Any, TypeVar, overload
+from typing import Any, TypeVar, cast, overload
 
 from purser.adapter_spec import AdapterSpec, load_adapter
 from purser.adapters import ResourceAdapter, default_resource_types
@@ -35,6 +36,7 @@ from purser.protocols import MISSING
 from purser.remote import RemotePool, SyncRemotePool
 
 _T = TypeVar("_T")
+_W = TypeVar("_W", bound="ProcessPurser | SyncProcessPurser")
 
 __all__ = ["ProcessPurser", "SyncProcessPurser"]
 
@@ -143,13 +145,61 @@ def _as_spec(target: Any) -> AdapterSpec:
     return AdapterSpec.of(_require_zero_arg(target))
 
 
+# -- process-cached worker handles ----------------------------------------
+
+_WORKER_LOCK = threading.Lock()
+_WORKER_INSTANCES: dict[
+    tuple[int, type, SchedulerAddress, tuple[tuple[str, type[Resource]], ...]],
+    Any,
+] = {}
+
+
+def _worker_key(
+    cls: type,
+    address: SchedulerAddress,
+    resource_types: Mapping[str, type[Resource]] | None,
+) -> tuple[int, type, SchedulerAddress, tuple[tuple[str, type[Resource]], ...]]:
+    # The PID keeps forked children from reusing the parent's connection;
+    # the resource-type map keeps differing registrations on separate handles.
+    types = tuple(
+        sorted((str(kind), impl) for kind, impl in (resource_types or {}).items())
+    )
+    return (os.getpid(), cls, address, types)
+
+
+def _worker_handle(
+    cls: type[_W],
+    address: SchedulerAddress | Mapping[str, Any] | str | None,
+    resource_types: Mapping[str, type[Resource]] | None,
+) -> _W:
+    resolved = resolve_address(address)
+    key = _worker_key(cls, resolved, resource_types)
+    with _WORKER_LOCK:
+        handle = _WORKER_INSTANCES.get(key)
+        if handle is not None and not handle.closed:
+            return cast(_W, handle)
+        handle = cls(address=resolved, resource_types=resource_types)
+        _WORKER_INSTANCES[key] = handle
+        return handle
+
+
+def _drop_worker_handles(cls: type[_W]) -> list[_W]:
+    pid = os.getpid()
+    with _WORKER_LOCK:
+        keys = [
+            key for key in _WORKER_INSTANCES if key[0] == pid and key[1] is cls
+        ]
+        return [cast(_W, _WORKER_INSTANCES.pop(key)) for key in keys]
+
+
 class ProcessPurser:
     """Purser-shaped facade over a local scheduler process.
 
     Owned mode (default) constructs and starts the scheduler process; attach
     mode takes an existing ``address`` and never shuts it down.  Attached
     instances are picklable (address plus resource types), which makes them
-    usable as worker-side handles.
+    usable as worker-side handles.  :meth:`worker` caches one attached handle
+    per process, so pool tasks need no module globals or initializer.
     """
 
     def __init__(
@@ -233,6 +283,31 @@ class ProcessPurser:
         """Attach to an existing scheduler; ``address`` defaults to the env var."""
 
         return cls(address=resolve_address(address), **kwargs)
+
+    @classmethod
+    def worker(
+        cls,
+        address: SchedulerAddress | Mapping[str, Any] | str | None = None,
+        *,
+        resource_types: Mapping[str, type[Resource]] | None = None,
+    ) -> ProcessPurser:
+        """Return this process's cached attach handle for ``address``.
+
+        One handle (connection plus pool handles) exists per process, address
+        and resource-type map: the first caller attaches, later callers reuse
+        it.  ``address`` defaults to ``PURSER_LOCAL_SCHEDULER``.  Do not
+        ``close()`` a worker handle inside a task; call :meth:`close_worker`
+        at process teardown instead.
+        """
+
+        return _worker_handle(cls, address, resource_types)
+
+    @classmethod
+    async def close_worker(cls) -> None:
+        """Close every worker handle this process cached."""
+
+        for handle in _drop_worker_handles(cls):
+            await handle.close()
 
     # -- state ------------------------------------------------------------
     def __getstate__(self) -> Any:
@@ -485,7 +560,9 @@ class SyncProcessPurser:
     mode takes an existing ``address`` and never shuts it down.  Pools are
     :class:`~purser.remote.SyncRemotePool` objects, so a worker without an
     event loop calls ``pool.lease(...)`` directly.  Attached instances are
-    picklable (address plus resource types).
+    picklable (address plus resource types).  :meth:`worker` caches one
+    attached handle per process, so pool tasks need no module globals or
+    initializer.
     """
 
     def __init__(
@@ -565,6 +642,31 @@ class SyncProcessPurser:
         """Attach to an existing scheduler; ``address`` defaults to the env var."""
 
         return cls(address=resolve_address(address), **kwargs)
+
+    @classmethod
+    def worker(
+        cls,
+        address: SchedulerAddress | Mapping[str, Any] | str | None = None,
+        *,
+        resource_types: Mapping[str, type[Resource]] | None = None,
+    ) -> SyncProcessPurser:
+        """Return this process's cached attach handle for ``address``.
+
+        One handle (connection plus pool handles) exists per process, address
+        and resource-type map: the first caller attaches, later callers reuse
+        it.  ``address`` defaults to ``PURSER_LOCAL_SCHEDULER``.  Do not
+        ``close()`` a worker handle inside a task; call :meth:`close_worker`
+        at process teardown instead.
+        """
+
+        return _worker_handle(cls, address, resource_types)
+
+    @classmethod
+    def close_worker(cls) -> None:
+        """Close every worker handle this process cached."""
+
+        for handle in _drop_worker_handles(cls):
+            handle.close()
 
     # -- state ------------------------------------------------------------
     def __getstate__(self) -> Any:

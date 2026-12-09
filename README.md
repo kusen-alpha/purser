@@ -38,9 +38,10 @@ asyncio.run(main())
 ```
 
 至此完成：首次 `acquire` 会自动启动运行时，结束时用 `await ps.close()`（或
-`async with ps:`）做清理。池默认 `acquire_mode="stateless"`：取样不占槽位，`lease()`
-退出时只反馈用量与 `outcome`，无需归还；需要槽位、互斥或消费者上限时建池传
-`acquire_mode="lease"`。手动路径用 `await pool.acquire(consumer=...)` +
+`async with ps:`）做清理。池默认 `acquire_mode="stateless"`：`acquire()` 返回
+`StatelessLease`（`Lease` 子类，`tracked=False`），取样不占槽位，`lease()` 退出时只反馈
+用量与 `outcome`，无需归还；需要槽位、互斥或消费者上限时建池传 `acquire_mode="lease"`，
+返回 `Lease`（`tracked=True`）。手动路径用 `await pool.acquire(consumer=...)` +
 `await pool.release(lease)`（stateless 下 `release` 可省略，只用于反馈）。
 
 低频管理操作（封禁、排空、强制撤销、维护任务）统一放在 `pool.admin` 命名空间，
@@ -70,25 +71,44 @@ await pool.admin.maintain(name="validating_gc")
 > `close()` 之后再 acquire 会抛 `NotStarted`（可从顶层导入）；同一进程内重启
 > 不受支持，新建一个 `Purser` 即可。
 
-### 同机多进程：`connect()`
+### 同机多进程：`ProcessPurser`
 
-调度进程持有唯一的 `Purser`，业务进程用 `connect()` 获取覆盖数据面与只读目录的异步门面
-（`acquire`/`lease`/`release`/`renew`/`stats`/`query`/`counts`/`get` 等；IPC 调用在线程池中执行，
-不阻塞事件循环）：
+调度进程持有唯一的 `Purser`；worker 进程用 `SyncProcessPurser.worker(address)` /
+`ProcessPurser.worker(address)` 取得进程级缓存的门面，再 `ensure_pool()` 取池。池对象覆盖数据面与
+只读目录（`acquire`/`lease`/`release`/`renew`/`stats`/`query`/`counts`/`get` 等；IPC 调用在线程池中
+执行，不阻塞事件循环）：
 
 ```python
-from purser import AcquireRequest, LocalScheduler, connect
+import asyncio
+import functools
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import freeze_support
 
-sched = LocalScheduler(adapters=[MyAdapter()]).start()
-sched.create_pool(name="proxies", kind="proxy")
-sched.upsert(pool="proxies", records=[{"host": "1.2.3.4", "port": 8080}])
+from purser import AcquireRequest, ProcessPurser, SyncProcessPurser
 
-pool = connect(pool="proxies", address=sched.address)   # 或省略地址，读 PURSER_LOCAL_SCHEDULER
-async with pool.lease(consumer="worker") as lease:
-    print(lease.rid, lease.payload)
+
+def task(seed: int, address) -> str:            # worker 进程
+    ps = SyncProcessPurser.worker(address)
+    pool = ps.ensure_pool(name="proxies", kind="proxy")
+    with pool.lease(req=AcquireRequest(consumer=f"w{seed}")) as lease:
+        return lease.rid
+
+
+async def main() -> None:                       # 父进程
+    async with ProcessPurser() as ps:
+        pool = ps.create_pool(name="proxies", kind="proxy")
+        await pool.upsert(records=[{"host": "1.2.3.4", "port": 8080}])
+        handle = functools.partial(task, address=ps.address)
+        with ProcessPoolExecutor(max_workers=2) as ex:
+            print(list(ex.map(handle, range(2))))
+
+
+if __name__ == "__main__":
+    freeze_support()                            # Windows / spawn 必需
+    asyncio.run(main())
 ```
 
-`connect(..., resource_types={"proxy": ProxyResource})` 后，跨进程的 `lease.resource` 会恢复为
+`worker(address, resource_types={"proxy": ProxyResource})` 后，跨进程的 `lease.resource` 会恢复为
 类型化对象（未注册时是通用 `Resource`）。所有租约对象都满足 `LeaseView` 协议
 （`token` / `pool` / `rid` / `payload` / `resource` / `used` / `outcome` / `expired()`），
 异步、同步、远端三种视图可以共用同一段只读代码。
@@ -153,7 +173,7 @@ ps = Purser(storage="sqlite", coordination="redis",
 
 - [文档首页](docs/index.md)：安装、两个快速开始与按角色划分的文档地图。
 - 指南：[资源可用性判定](docs/guides/availability.md)、[租约生命周期](docs/guides/lease-lifecycle.md)、[导入与验活](docs/guides/import-and-validate.md)、[多实例部署](docs/guides/multi-instance.md)、[门面选择](docs/guides/facades.md)。
-- 参考：[Python API](docs/reference/python-api/index.md)、[REST API](docs/reference/rest-api/index.md)、[配置](docs/reference/configuration.md)、[内置资源适配器](docs/reference/resource-adapters.md)、[LocalScheduler](docs/reference/local-scheduler.md)、[错误处理](docs/reference/errors.md)、[状态机](docs/reference/state-machine.md)。
+- 参考：[Python API](docs/reference/python-api/index.md)、[REST API](docs/reference/rest-api/index.md)、[配置](docs/reference/configuration.md)、[内置资源适配器](docs/reference/resource-adapters.md)、[错误处理](docs/reference/errors.md)、[状态机](docs/reference/state-machine.md)。
 
 本地构建：
 

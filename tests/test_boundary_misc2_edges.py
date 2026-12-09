@@ -35,7 +35,7 @@ async def test_affinity_records_and_normalises(make_pool):
     ids = await seed(pool, n=2)
     lease = await pool.acquire(AcquireRequest(consumer="c", timeout=2.0))
     assert lease.rid in ids
-    assert pool._affinity["c"].get(lease.rid, 0) >= 1
+    assert pool._lease.affinity["c"].get(lease.rid, 0) >= 1
     candidates = [await pool.get(rid) for rid in ids]
     scores = await pool._lease._affinity_scores("c", candidates)
     assert scores[lease.rid] == 1.0

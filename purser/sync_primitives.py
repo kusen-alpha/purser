@@ -132,6 +132,10 @@ class SyncLease:
     def target(self, value: str | None) -> None:
         self._write("target", value)
 
+    @property
+    def tracked(self) -> bool:
+        return self._lease.tracked
+
     # -- snapshots --------------------------------------------------------
     @property
     def payload(self) -> dict[str, Any] | None:
@@ -154,6 +158,24 @@ class SyncLease:
 
     def expired(self, now: float | None = None) -> bool:
         return self._lease.expired(now)
+
+    def renew(self, *, used: int | None = None) -> float:
+        """Extend this lease through its pool and return ``expires_at``."""
+
+        return self._sync_pool.renew(self, used=used)
+
+    def release(
+        self,
+        *,
+        outcome: UsageOutcome | str | None = None,
+        used: int | None = None,
+        latency_ms: float | None = None,
+    ) -> bool:
+        """Return this lease through its pool with optional feedback."""
+
+        return self._sync_pool.release(
+            self, outcome=outcome, used=used, latency_ms=latency_ms
+        )
 
     def _write(self, name: str, value: Any) -> None:
         if self._released:

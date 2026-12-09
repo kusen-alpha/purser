@@ -22,7 +22,7 @@
 | 12 | 同 consumer 未持有该资源（除非 `allow_duplicate=True`） | 已持有，跳过 |
 | 13 | 消费者租约数未达 `max_leases_per_consumer` | 已达上限，跳过（失败消息中出现 `consumer_limit`） |
 
-默认 `acquire_mode="stateless"`：第 2、11、12、13 步跳过——取样不占槽位、不登记消费者持有，其余状态/标签/时段/冷却/失败/配额检查保持不变。需要容量控制、互斥或消费者上限时，显式设置 `acquire_mode="lease"`。
+默认 `acquire_mode="stateless"`：返回 `StatelessLease`（`tracked=False`），第 2、11、12、13 步跳过——取样不占槽位、不登记消费者持有，其余状态/标签/时段/冷却/失败/配额检查保持不变。需要容量控制、互斥或消费者上限时，显式设置 `acquire_mode="lease"`，此时返回 `Lease`（`tracked=True`）。
 
 指定 `rid` 只缩小资源范围，不会绕过上述硬过滤或 `on_request_check`。定向获取等待槽位/冷却/时段恢复，超时抛 `ResourceBusy`；请求级校验拒绝抛 `NoSuitableResource`。同一 consumer 对同一 `rid` 的重复请求仍返回原租约，这是定向获取的既有去重语义；设置 `allow_duplicate=True` 后才按新租约申请额外槽位。
 

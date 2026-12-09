@@ -6,33 +6,42 @@
 
 ## 导入面
 
-顶层 `purser` 导出嵌入式异步主路径、同步门面、内置后端和常用类型：
+顶层 `purser` 只保留主路径（38 项）：
 
 ```python
 from purser import (
     # Purser 与资源池
-    Purser, ResourcePool,
-    # 请求、租约与结果
-    AcquireRequest, Lease, LeaseView, BatchLease, ImportReport, HealthReport,
-    # 资源与插件
-    Resource, ResourceAdapter, PayloadField, ProxyAdapter, AccountAdapter,
-    # 枚举与视图
-    ResourceState, UsageOutcome, CheckVerdict,
-    PoolStats, UsageReport, ValidateJobView,
+    Purser, ResourcePool, EmbeddedPurser,
+    # 请求、租约与资源
+    AcquireRequest, Lease, StatelessLease, BatchLease, UsageOutcome,
+    Resource, ResourceAdapter, ProxyResource, AccountResource, PayloadField,
+    HealthReport, ImportReport, CheckVerdict, ResourceState,
+    # 配置
+    PoolConfig, POOL_PROFILES,
     # 同步与同机多进程
-    SyncPurser, SyncPool, SyncLease, SyncBatchLease,
-    ProcessPurser, SyncProcessPurser, LocalScheduler,
+    SyncPurser, SyncPool, SyncLease,
+    ProcessPurser, SyncProcessPurser, RemotePool, SyncRemotePool,
+    connect, connect_sync, LocalScheduler,
     # HTTP 客户端（需安装 httpx）
-    HttpPurser, SyncHttpPurser, HttpPool, SyncHttpPool,
-    HttpLease, SyncHttpLease, HttpBundleLease,
+    HttpPurser, SyncHttpPurser, HttpLease, SyncHttpLease,
+    # 插件注册
+    AdapterSpec, register_default_adapter, validator,
     # 异常
-    PurserError, PoolEmpty, PoolExhausted, NoSuitableResource, LeaseConflict,
+    PurserError, is_retryable,
 )
 ```
 
-内置 `MemoryStorage`、`SqliteStorage`、`MySqlStorage`、`MemoryCoordination`、`RedisCoordination` 可从顶层 `purser` 导入。后端按字符串选择，自定义后端当前没有公开注册入口；连接与场景配置见[后端配置示例](../../guides/backend-configuration.md)。
+次要类型按命名空间分层：配置枚举、报表视图、协议与 bundle 形状从 `purser.types` 导入；内置后端从 `purser.backends` 导入；具体异常类从 `purser.errors` 导入。
 
-`Sync*` 的用法见[同步 Purser](../../guides/sync-facade.md)；同机多进程优先用 [`ProcessPurser`](../../guides/facades.md#processpurser)（同步 worker 用 `SyncProcessPurser`），其底层进程管理与阻塞客户端见 [LocalScheduler](../local-scheduler.md)。HTTP 异步/同步客户端见[门面族与运行时选择](../../guides/facades.md#http-facades)，安装 `httpx` 后可从顶层导入。它们复用同一内核，但门面签名和能力并不完全一致：例如 `SyncPool.release()` 与 HTTP 池的 `release()` 支持 `latency_ms`，`ThreadPool.release()` 与 `RemotePool.release()` 不支持；HTTP 门面返回 JSON 视图字典，不提供本地 `pools` 映射或 `register_adapter()`。本组页面的详细签名以嵌入式异步实现为准，门面间的能力差异见[协议与门面契约](../protocols.md)与[门面族与运行时选择](../../guides/facades.md)。
+```python
+from purser.backends import MemoryStorage, SqliteStorage, MemoryCoordination
+from purser.types import AcquireMode, PoolStats, UsageReport, BundleRequest
+from purser.errors import PoolExhausted, NoSuitableResource
+```
+
+后端按字符串选择，自定义后端当前没有公开注册入口；连接与场景配置见[后端配置示例](../../guides/backend-configuration.md)。
+
+`Sync*` 的用法见[同步 Purser](../../guides/sync-facade.md)；同机多进程优先用 [`ProcessPurser`](../../guides/facades.md#processpurser)（同步 worker 用 `SyncProcessPurser`），worker 进程内用 `ProcessPurser.worker(address)` / `SyncProcessPurser.worker(address)` 取得进程级缓存的 attach 门面。HTTP 异步/同步客户端见[门面族与运行时选择](../../guides/facades.md#http-facades)，安装 `httpx` 后可从顶层导入。它们复用同一内核，但门面签名和能力并不完全一致：例如 `SyncPool.release()` 与 HTTP 池的 `release()` 支持 `latency_ms`，`ThreadPool.release()` 与 `RemotePool.release()` 不支持；HTTP 门面返回 JSON 视图字典，不提供本地 `pools` 映射或 `register_adapter()`。本组页面的详细签名以嵌入式异步实现为准，门面间的能力差异见[协议与门面契约](../protocols.md)与[门面族与运行时选择](../../guides/facades.md)。
 
 ## 对象地图
 
@@ -40,7 +49,7 @@ from purser import (
 | --- | --- | --- |
 | `Purser` | [Purser](purser.md) | 生命周期、池注册表、适配器注册、用量报表、备份恢复、事件/审计/指标 |
 | `ResourcePool` | [ResourcePool](pools.md) | 导入、查询、遍历、统计等数据面方法，以及 `pool.admin` 管理操作、验活任务、维护扫描 |
-| `AcquireRequest` / `Lease` / `BatchLease` | [AcquireRequest / Lease / BatchLease](acquisition.md) | 获取参数、租约字段、续约、归还、批量与强制撤销 |
+| `AcquireRequest` / `Lease` / `StatelessLease` / `BatchLease` | [AcquireRequest / Lease / BatchLease](acquisition.md) | 获取参数、租约字段、续约、归还、批量与强制撤销 |
 | `Resource` / `ResourceAdapter` / `PayloadField` | [Resource / ResourceAdapter](resources.md) | 资源字段、类型化 payload、插件钩子与注册 |
 | `HttpPurser` / `SyncHttpPurser` / `HttpPool` / `HttpLease` | [HTTP 门面](../../guides/facades.md#http-facades) | 连接 REST 服务的异步/同步客户端、远程池与租约；不注册本地适配器 |
 
@@ -77,7 +86,7 @@ asyncio.run(main())
 ## 通用约定
 
 - **操作者与原因**：嵌入式管理方法的 `operator` 默认 `"system"`；`pool.admin` 的 `ban`、`suspend`、`drain`、`set_state`、`force_revoke`、`update`、`move`、`recall` 的 `reason` 必填。REST 层的 `operator` 来自 `X-Operator` 头（缺省 `api`）。
-- **管理操作命名空间**：18 个低频管理操作（`apply_defaults`、`ban`、`drain`、`validate`、`force_revoke`、`maintain` 等）位于 `pool.admin`，方法名不变；数据面方法（`acquire`、`release`、`upsert`、`stats` 等）仍在池顶层。`SyncPool` / `ThreadPool` / `RemotePool` / `SyncRemotePool` 也提供 `.admin`，覆盖范围见[协议与门面契约](../protocols.md)。
+- **管理操作命名空间**：19 个低频管理操作（`apply_defaults`、`ban`、`drain`、`validate`、`force_revoke`、`maintain` 等）位于 `pool.admin`，方法名不变；数据面方法（`acquire`、`release`、`upsert`、`stats` 等）仍在池顶层。`SyncPool` / `ThreadPool` / `RemotePool` / `SyncRemotePool` 也提供 `.admin`，覆盖范围见[协议与门面契约](../protocols.md)。
 - **返回值视图**：`stats()`、`report_usage()`、`validate_job*()` 返回 `TypedDict` 视图（运行时是普通 `dict`，可直接 JSON 序列化）；资源对象返回类型化 `Resource` 子类。
 - **状态与异常**：状态取值见[状态机](../state-machine.md)，异常清单与 REST 状态码映射见[错误处理](../errors.md)。
 - **数据平面**：池的 `storage` / `coordination` 是两个独立平面；丢失语义与多实例风险见[多实例部署](../../guides/multi-instance.md)。
@@ -93,7 +102,7 @@ asyncio.run(main())
 3. **参数表**：字段、类型、默认值、语义；布尔参数写清 `True` 时的行为。
 4. **返回**：返回对象或视图的字段；失败时抛什么。
 5. **示例**：最短可运行片段，含必须的 import。
-6. **注意**：并发、幂等、跨进程或版本差异等容易踩的点。
+6. **注意**：并发、幂等、跨进程等容易踩的点。
 
 签名、默认值和异常以源码实现为准，注解与运行时接受值不一致时以实现为准。REST 端点按[端点页](../rest-api/index.md)的“方法 / 路径 / 参数 / 响应 / 错误”结构组织。
 

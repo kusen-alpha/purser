@@ -71,10 +71,12 @@ def _optional_dataclass(cls: Any, raw: Any) -> Any:
     return None if raw is None else _build_dataclass(cls, raw)
 
 
-def _resource_from_dict(
+def resource_from_dict(
     data: Any,
     cls: type[Resource] | None = None,
 ) -> Resource | None:
+    """Rebuild a resource from its IPC/REST snapshot, preserving every field."""
+
     if not isinstance(data, dict):
         return None
     try:
@@ -139,6 +141,7 @@ class RemoteLease:
         "_used",
         "_trace_id",
         "_target",
+        "_tracked",
         "_outcome",
         "_payload",
         "_resource",
@@ -166,11 +169,24 @@ class RemoteLease:
         self._used = int(data.get("used", 0))
         self._trace_id = data.get("trace_id")
         self._target = data.get("target")
+        self._tracked = bool(data.get("tracked", True))
         self._outcome = UsageOutcome(str(data.get("outcome", UsageOutcome.OK.value)))
         self._payload = data.get("payload")
-        self._resource = _resource_from_dict(data.get("resource"), resource_cls)
+        self._resource = resource_from_dict(data.get("resource"), resource_cls)
         self._released = False
         self._replayed = bool(data.get("replayed"))
+
+    @classmethod
+    def from_dict(
+        cls,
+        client: LocalSchedulerClient,
+        data: dict[str, Any],
+        *,
+        resource_cls: type[Resource] | None = None,
+    ) -> RemoteLease:
+        """Build a worker-side lease from its IPC payload."""
+
+        return cls(client, dict(data), resource_cls)
 
     # -- identity ---------------------------------------------------------
     @property
@@ -222,6 +238,10 @@ class RemoteLease:
         return self._target
 
     @property
+    def tracked(self) -> bool:
+        return self._tracked
+
+    @property
     def payload(self) -> dict[str, Any] | None:
         return self._payload
 
@@ -263,8 +283,10 @@ class RemoteLease:
     def expired(self, now: float | None = None) -> bool:
         return (now or time.time()) >= self._expires_at
 
-    def renew(self) -> float:
-        expires_at = self._client.renew(self._pool, self._token, used=self._used)
+    def renew(self, *, used: int | None = None) -> float:
+        expires_at = self._client.renew(
+            self._pool, self._token, used=self._used if used is None else used
+        )
         self._expires_at = expires_at
         self._heartbeat_at = time.time()
         return float(expires_at)
@@ -334,6 +356,11 @@ class LocalSchedulerClient:
         if not isinstance(cls, type) or not issubclass(cls, Resource):
             raise BadConfig("resource type must be a Resource subclass")
         self._resource_types[str(kind)] = cls
+
+    def resource_class(self, kind: str) -> type[Resource] | None:
+        """The ``Resource`` subclass registered for ``kind``, if any."""
+
+        return self._resource_types.get(str(kind))
 
     def _resource_cls_for(
         self,

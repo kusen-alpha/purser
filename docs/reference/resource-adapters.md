@@ -55,7 +55,7 @@ ps.register_adapter(
 - 多目标时至少 `ceil(2n/3)` 个通过才算健康（3 个目标即 2/3），延迟取通过目标的最小值。
 - 所有探针都处于退避期时返回“alive + all probes disabled”，避免误判；全部目标同时不可达时暂停判断，而不是把整池判定为失败。
 - 每次探测受 `timeout`（默认 8 秒）约束。
-- 按目标实时验活：请求带 `AcquireRequest(probe=...)`（REST 同名字段）时，取得该代理前会对目标 URL 实测（复用同一探针），`PASS/FAIL` 走池的请求级校验与缓存；不传 `probe` 维持原来的生命周期探测，行为不变。
+- 按目标实时验活：请求带 `AcquireRequest(probe=...)`（REST 同名字段）时，取得该代理前会对目标 URL 实测（复用同一探针），`PASS/FAIL` 走池的请求级校验与缓存；不传 `probe` 时执行生命周期探测。
 
 > 池配置不提供探测目标字段；探测目标只能配在 `ProxyAdapter` 上。
 

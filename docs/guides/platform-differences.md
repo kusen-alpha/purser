@@ -7,7 +7,7 @@ Purser 的 Python API 跨平台一致，但**进程、IPC、文件锁与信号**
 | 维度 | Linux / macOS | Windows |
 | --- | --- | --- |
 | 默认多进程启动方式 | `spawn`（可显式改 `fork`，不推荐） | `spawn`（唯一可用） |
-| `LocalScheduler` IPC | Unix domain socket（临时目录） | 命名管道 `\\.\pipe\purser-*` |
+| 同机 IPC 调度（`ProcessPurser`） | Unix domain socket（临时目录） | 命名管道 `\\.\pipe\purser-*` |
 | 跨进程继承 `Purser` | `fork` 会继承，但子进程首次使用报错 | 不会发生（无 `fork`） |
 | 协调层权威锁 | `fcntl.lockf` 侧车文件锁 | `msvcrt.locking` 侧车文件锁 |
 | 优雅停机 | SIGTERM / SIGINT | 控制台事件 / 进程管理器终止 |
@@ -17,7 +17,7 @@ Purser 的 Python API 跨平台一致，但**进程、IPC、文件锁与信号**
 
 ## 多进程与入口保护
 
-`LocalScheduler` 与 `ProcessPurser` 默认 `start_method="spawn"`。这意味着子进程会重新 import 主模块，**不会**继承父进程的 `Purser`、事件循环、连接或租约。
+`ProcessPurser` / `SyncProcessPurser` 默认 `start_method="spawn"`。这意味着子进程会重新 import 主模块，**不会**继承父进程的 `Purser`、事件循环、连接或租约。
 
 ```python
 # main.py
@@ -48,7 +48,7 @@ if __name__ == "__main__":
 - 地址通过 `PURSER_LOCAL_SCHEDULER` 传递，内容是带 `authkey` 的 JSON。不要把它注入到不可信子进程。
 - 单条 IPC 消息上限为 32 MiB。资源 payload 很大时，不要整批塞进一次调用；分批导入或把大对象放在外部存储，只把引用放进 payload。
 - Unix socket 文件会在关闭时清理；Windows 命名管道随进程消失。
-- 容器内使用同机 IPC（`ProcessPurser` / `LocalScheduler`）时，worker 与调度进程必须共享同一 IPC 命名空间（同一容器或共享 socket 卷）。跨主机请改用 `purser serve` + Redis。
+- 容器内使用同机 IPC（`ProcessPurser` / `SyncProcessPurser`）时，worker 与调度进程必须共享同一 IPC 命名空间（同一容器或共享 socket 卷）。跨主机请改用 `purser serve` + Redis。
 
 ## 文件锁与 SQLite
 
@@ -62,7 +62,7 @@ if __name__ == "__main__":
 
 - Linux 容器/服务：SIGTERM 触发 uvicorn 的 lifespan 关闭，`Purser.close()` 执行；设置 `drain_timeout` 可等待在途租约。
 - Windows：没有 POSIX 的 SIGTERM 语义。交互式运行时用 Ctrl+C；作为服务运行时由服务管理器发送控制台事件或直接终止进程。直接终止不会等待 `drain_timeout`，在途租约要等 TTL 到期后由 reaper 回收。
-- 调度进程是拥有者启动的 daemon 子进程，拥有者退出时随之结束（owned 的 `ProcessPurser` 与 `LocalScheduler` 行为一致）；需要独立生命周期时改用 `purser serve`。
+- 调度进程是拥有者启动的 daemon 子进程，拥有者退出时随之结束；需要独立生命周期时改用 `purser serve`。
 - 不要依赖 `atexit` 做关键清理；崩溃与 `kill -9` 都不会执行。
 
 ## 路径、权限与部署

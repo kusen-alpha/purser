@@ -195,6 +195,6 @@ async def test_request_affinity_key_is_shared(make_pool):
     pool = make_pool()
     await seed(pool, 2)
     lease = await pool.acquire(consumer="c", affinity="team", timeout=0)
-    assert pool._affinity["team"][lease.rid] == 1.0
-    assert "c" not in pool._affinity
+    assert pool._lease.affinity["team"][lease.rid] == 1.0
+    assert "c" not in pool._lease.affinity
     await pool.release(lease)

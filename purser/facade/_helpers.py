@@ -180,22 +180,22 @@ def _apply_import_fields(resource: Resource, data: dict[str, Any]) -> None:
     if "priority" in data:
         raw = data["priority"]
         if raw is None:
-            resource.meta.pop("priority", None)
+            resource.meta.priority = None
         else:
             if isinstance(raw, bool) or not isinstance(raw, int):
                 raise BadConfig("priority must be an integer or null")
-            resource.meta["priority"] = raw
+            resource.meta.priority = raw
     if "preference" in data:
         raw = data["preference"]
         if raw is None:
-            resource.meta.pop("preference", None)
+            resource.meta.preference = None
         else:
             if isinstance(raw, bool) or not isinstance(raw, (int, float)):
                 raise BadConfig("preference must be a number or null")
-            resource.meta["preference"] = float(raw)
+            resource.meta.preference = float(raw)
     source = data.get("source")
     if source:
-        resource.meta["source"] = str(source)
+        resource.meta.source = str(source)
 
 
 @dataclass(slots=True)

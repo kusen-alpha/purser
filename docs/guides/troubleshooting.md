@@ -65,7 +65,7 @@ print(await pool.leases(rid=rid))
 
 **`IsolationConflict`**
 
-同一个 `Purser` 实例被跨线程/进程共享，或 sync 对象被 pickle。每个进程/拥有者单独创建实例；同机多进程用 `ProcessPurser` / `SyncProcessPurser`（worker 侧 attach 后取池），见[多进程使用](multiprocessing.md)。
+同一个 `Purser` 实例被跨线程/进程共享，或 sync 对象被 pickle。每个进程/拥有者单独创建实例；同机多进程用 `ProcessPurser` / `SyncProcessPurser`（worker 侧用 `worker(address)` 取得进程级缓存门面后取池），见[多进程使用](multiprocessing.md)。
 
 ### `BackendUnavailable`
 
@@ -81,7 +81,7 @@ curl http://127.0.0.1:8000/readyz
 
 ### 调度器通信异常
 
-只出现在 `ProcessPurser` / `LocalScheduler` / `connect()` / `connect_sync()` 路径，涉及 `SchedulerUnavailable` / `SchedulerTimeout` / `SchedulerProtocolError`：
+只出现在 `ProcessPurser` / `SyncProcessPurser` 路径（含 `connect()` / `connect_sync()` 快捷方式），涉及 `SchedulerUnavailable` / `SchedulerTimeout` / `SchedulerProtocolError`：
 
 | 异常 | 常见原因 |
 | --- | --- |
@@ -167,7 +167,7 @@ await pool.admin.validate_check(rid=rid, check="check_name")
 
 **SQLite `database is locked`**
 
-多个进程同时写同一个 SQLite 文件。先确认是否只有一个受控写节点，并用 WAL、较短事务与合理 busy timeout 降低锁竞争。多实例必须共享**同一权威数据库**；每个实例使用独立 SQLite 文件、仅共享 Redis 会造成资源与槽位视图分裂，不是受支持部署。跨主机多实例优先 MySQL；同机多 worker 且不想引入 Redis 时使用 `LocalScheduler` + `spawn`。
+多个进程同时写同一个 SQLite 文件。先确认是否只有一个受控写节点，并用 WAL、较短事务与合理 busy timeout 降低锁竞争。多实例必须共享**同一权威数据库**；每个实例使用独立 SQLite 文件、仅共享 Redis 会造成资源与槽位视图分裂，不是受支持部署。跨主机多实例优先 MySQL；同机多 worker 且不想引入 Redis 时使用 `ProcessPurser` / `SyncProcessPurser`（`spawn`）。
 
 **重启后租约丢失或视图不一致**
 

@@ -172,7 +172,7 @@ curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
   http://127.0.0.1:8000/operations/<intent_id>
 ```
 
-响应是 `operation_intents` 视图，包含 `operation`、`status`、`owner_generation`、`attempts`、`result_json`、`error` 与时间戳；不存在返回 `404`。查询只表示持久操作进度，不等于外部副作用已经确认。当前并非所有维护动作都返回 `202`，其余管理端点仍保持原有同步契约。
+响应是 `operation_intents` 视图，包含 `operation`、`status`、`owner_generation`、`attempts`、`result_json`、`error` 与时间戳；不存在返回 `404`。查询只表示持久操作进度，不等于外部副作用已经确认。当前并非所有维护动作都返回 `202`，其余管理端点使用同步契约。
 
 ## 保留策略
 

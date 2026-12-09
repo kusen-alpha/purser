@@ -278,8 +278,8 @@ class MemoryStorage(StorageBackend):
         )
         resource.slots.acquire(slots)
         now = _now()
-        resource.meta["last_used_at"] = now
-        resource.meta["updated_at"] = now
+        resource.meta.last_used_at = now
+        resource.meta.updated_at = now
         resource.state = target
         resource.version += 1
         self._reindex(pool, rid, old_state, target)
@@ -298,7 +298,7 @@ class MemoryStorage(StorageBackend):
         return_slots = min(slots, resource.slots.used_slots)
         resource.slots.release(return_slots)
         resource.version += 1
-        resource.meta["updated_at"] = _now()
+        resource.meta.updated_at = _now()
         if resource.state is ResourceState.DRAINING:
             new_state = (
                 ResourceState.ARCHIVED
@@ -333,8 +333,10 @@ class MemoryStorage(StorageBackend):
         if resource.state is ResourceState.DRAINING:
             if slots <= 0:
                 new_state = ResourceState.ARCHIVED
-                resource.meta.setdefault("archived_at", _now())
-                resource.meta.setdefault("archived_reason", "reconcile: lost leases")
+                if resource.meta.archived_at is None:
+                    resource.meta.archived_at = _now()
+                if resource.meta.archived_reason is None:
+                    resource.meta.archived_reason = "reconcile: lost leases"
             else:
                 new_state = ResourceState.DRAINING
         elif (
@@ -357,7 +359,7 @@ class MemoryStorage(StorageBackend):
         resource.slots.used_slots = slots
         resource.state = new_state
         resource.version += 1
-        resource.meta["updated_at"] = _now()
+        resource.meta.updated_at = _now()
         self._reindex(pool, rid, old_state, new_state)
         self._sync_allocatable(pool, resource, was_open)
         return True

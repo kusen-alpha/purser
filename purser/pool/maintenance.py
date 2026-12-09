@@ -133,7 +133,7 @@ class MaintenanceService:
             return {"periodic_unban": 0}
         now = _now()
         async for resource in self.ctx.storage.scan(self.ctx.name, states={ResourceState.BANNED}):
-            banned_at = float(resource.meta.get("banned_at") or 0.0)
+            banned_at = resource.meta.banned_at or 0.0
             if now - banned_at >= self.ctx.cfg.unban_after:
                 await self.admin.unban(resource.id, operator="system", reason="auto unban after ttl")
                 moved += 1
@@ -142,13 +142,13 @@ class MaintenanceService:
     async def _maintenance_lost(self) -> dict[str, int]:
         moved = 0
         async for resource in self.ctx.storage.scan(self.ctx.name, states={ResourceState.LOST}):
-            if _now() - float(resource.meta.get("lost_at") or _now()) >= self.ctx.cfg.lost_retention:
+            if _now() - (resource.meta.lost_at or _now()) >= self.ctx.cfg.lost_retention:
+                archived = ResourceMeta(resource.meta)
+                archived.archived_at = _now()
+                archived.archived_reason = "lost_gc"
                 if await self.state.cas(
                     resource.id,
-                    ResourcePatch(
-                        state=ResourceState.ARCHIVED,
-                        meta_patch={**resource.meta, "archived_at": _now(), "archived_reason": "lost_gc"},
-                    ),
+                    ResourcePatch(state=ResourceState.ARCHIVED, meta_patch=archived),
                 ):
                     moved += 1
         return {"lost_gc": moved}
@@ -156,7 +156,7 @@ class MaintenanceService:
     async def _maintenance_validating(self) -> dict[str, int]:
         moved = 0
         async for resource in self.ctx.storage.scan(self.ctx.name, states={ResourceState.VALIDATING}):
-            started = float(resource.meta.get("validate_started_at") or _now())
+            started = resource.meta.validate_started_at or _now()
             if _now() - started >= self.ctx.cfg.validate_timeout:
                 await self.validation.on_failure(
                     resource.id, "validation timed out", from_states={ResourceState.VALIDATING}
@@ -192,7 +192,7 @@ class MaintenanceService:
     async def _maintenance_archive(self) -> dict[str, int]:
         deleted = 0
         async for resource in self.ctx.storage.scan(self.ctx.name, states={ResourceState.ARCHIVED}):
-            archived_at = float(resource.meta.get("archived_at") or _now())
+            archived_at = resource.meta.archived_at or _now()
             if _now() - archived_at >= self.ctx.cfg.archive_retention:
                 resource.payload = {"erased": True}  # secure erase before delete
                 await self.ctx.storage.delete(self.ctx.name, resource.id)
@@ -207,7 +207,7 @@ class MaintenanceService:
         """Archive resources that expired long ago (opt-in via config).
 
         Only resources flipped off by ``expires_at`` (they carry
-        ``meta["expired_at"]``) are considered, so a manually suspended
+        ``meta.expired_at``) are considered, so a manually suspended
         resource is never touched.  Disabled by default: ``cfg.expired_retention``
         must be set to an age in seconds.
         """
@@ -220,23 +220,19 @@ class MaintenanceService:
         async for resource in self.ctx.storage.scan(
             self.ctx.name, states={ResourceState.SUSPENDED}
         ):
-            expired_at = resource.meta.get("expired_at")
+            expired_at = resource.meta.expired_at
             if expired_at is None:
                 continue
             if resource.slots.used_slots > 0:
                 continue
             if now - float(expired_at) < retention:
                 continue
+            archived = ResourceMeta(resource.meta)
+            archived.archived_at = now
+            archived.archived_reason = "expire_gc"
             if await self.state.cas(
                 resource.id,
-                ResourcePatch(
-                    state=ResourceState.ARCHIVED,
-                    meta_patch={
-                        **resource.meta,
-                        "archived_at": now,
-                        "archived_reason": "expire_gc",
-                    },
-                ),
+                ResourcePatch(state=ResourceState.ARCHIVED, meta_patch=archived),
             ):
                 moved += 1
                 self.ctx.purser.audit.record(

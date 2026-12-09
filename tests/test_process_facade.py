@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import multiprocessing as mp
 import os
 import pickle
+from concurrent.futures import ProcessPoolExecutor
 
 import pytest
-from facade_adapters import FacadeAdapter, NeedsArgsAdapter
+from facade_adapters import FacadeAdapter, FacadeResource, NeedsArgsAdapter
 
 from purser import AdapterSpec, ProcessPurser, SyncProcessPurser, SyncRemotePool
 from purser.errors import BadConfig, IsolationConflict, PoolNotFound
 from purser.local import SchedulerUnavailable
-from purser.local.protocol import ENV_VAR
+from purser.local.protocol import ENV_VAR, default_address
 
 
 async def test_owned_process_facade_round_trip():
@@ -235,3 +237,128 @@ def test_sync_owned_env_publishes_and_restores(monkeypatch):
     finally:
         ps.close()
     assert os.environ[ENV_VAR] == "previous"
+
+
+# -- worker(): process-cached attach handles -------------------------------
+
+
+def _worker_task(seed: int, address) -> tuple[int, str]:
+    ps = SyncProcessPurser.worker(address)
+    pool = ps.ensure_pool("devices", "facade")
+    with pool.lease(consumer=f"w{seed}") as lease:
+        return os.getpid(), lease.rid
+
+
+def test_worker_reuses_one_handle_per_address():
+    address = default_address()
+    first = SyncProcessPurser.worker(address)
+    try:
+        assert not first.owned
+        assert first.address == address
+        # Every address form resolves to the same cache key.
+        assert SyncProcessPurser.worker(address.to_dict()) is first
+        assert SyncProcessPurser.worker(address.to_env()) is first
+    finally:
+        first.close()
+    rebuilt = SyncProcessPurser.worker(address)
+    try:
+        assert rebuilt is not first and not rebuilt.closed
+    finally:
+        SyncProcessPurser.close_worker()
+    assert rebuilt.closed
+
+
+def test_worker_defaults_to_the_env_address(monkeypatch):
+    address = default_address()
+    monkeypatch.setenv(ENV_VAR, address.to_env())
+    try:
+        handle = SyncProcessPurser.worker()
+        assert handle.address == address
+        assert SyncProcessPurser.worker(address) is handle
+    finally:
+        SyncProcessPurser.close_worker()
+
+
+def test_worker_separates_resource_type_maps():
+    address = default_address()
+    try:
+        plain = SyncProcessPurser.worker(address)
+        typed = SyncProcessPurser.worker(
+            address, resource_types={"facade": FacadeResource}
+        )
+        assert typed is not plain
+        assert typed._resource_types == {"facade": FacadeResource}
+    finally:
+        SyncProcessPurser.close_worker()
+    assert plain.closed and typed.closed
+
+
+def test_worker_handles_are_pid_scoped(monkeypatch):
+    address = default_address()
+    parent = SyncProcessPurser.worker(address)
+    fork_pid = os.getpid() + 1
+    with monkeypatch.context() as patch:
+        patch.setattr("purser.process.os.getpid", lambda: fork_pid)
+        child = SyncProcessPurser.worker(address)
+        assert child is not parent
+        SyncProcessPurser.close_worker()
+        # Closing in the "child" must leave the inherited handle untouched.
+        assert child.closed and not parent.closed
+    SyncProcessPurser.close_worker()
+    assert parent.closed
+
+
+async def test_async_worker_reuses_one_handle_per_address():
+    address = default_address()
+    first = ProcessPurser.worker(address)
+    try:
+        assert ProcessPurser.worker(address) is first
+        await first.close()
+        rebuilt = ProcessPurser.worker(address)
+        assert rebuilt is not first and not rebuilt.closed
+    finally:
+        await ProcessPurser.close_worker()
+    assert rebuilt.closed
+
+
+async def test_worker_handles_are_not_shared_between_facades():
+    address = default_address()
+    sync_handle = SyncProcessPurser.worker(address)
+    async_handle = ProcessPurser.worker(address)
+    try:
+        assert sync_handle is not async_handle
+    finally:
+        SyncProcessPurser.close_worker()
+        await ProcessPurser.close_worker()
+    assert sync_handle.closed and async_handle.closed
+
+
+def test_worker_handle_is_usable_from_spawned_pool_tasks():
+    with SyncProcessPurser() as owner:
+        owner.register_adapter(AdapterSpec.of(FacadeAdapter))
+        pool = owner.create_pool(
+            "devices",
+            "facade",
+            config={"acquire_mode": "lease", "max_slots": 2},
+        )
+        rids = {f"d{index}" for index in range(4)}
+        pool.upsert([{"id": rid} for rid in sorted(rids)])
+
+        ctx = mp.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=2, mp_context=ctx) as executor:
+            futures = [
+                executor.submit(_worker_task, seed, owner.address)
+                for seed in range(4)
+            ]
+            outcomes = [future.result(60) for future in futures]
+
+        pids = {pid for pid, _ in outcomes}
+        assert len(pids) <= 2 and os.getpid() not in pids
+        assert {rid for _, rid in outcomes} <= rids
+        assert pool.stats()["active_leases"] == 0
+
+        lease = pool.acquire(consumer="main", timeout=5)
+        try:
+            assert lease.rid in rids
+        finally:
+            lease.release()

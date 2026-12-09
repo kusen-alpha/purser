@@ -20,7 +20,7 @@ flowchart LR
 
 ## 运行时启动
 
-`acquire()` / `lease()` / `acquire_many()` 首次调用会自动启动运行时（也会自动启动 Purser），不再要求先 `await ps.start()`。`async with Purser() as ps:` 仍推荐使用——它负责提前启动并确保退出时清理：
+`acquire()` / `lease()` / `acquire_many()` 首次调用会自动启动运行时（也会自动启动 Purser），无需先 `await ps.start()`。`async with Purser() as ps:` 负责提前启动并确保退出时清理：
 
 ```python
 async with Purser() as ps:      # 可选：提前启动 + 退出时 close()
@@ -79,8 +79,10 @@ await ps.close()
     try:
         ...
     finally:
-        await pool.release(lease, used=1)
+        await lease.release(used=1)  # 等价：await pool.release(lease, used=1)
     ```
+
+租约对象自带 `release()` / `renew()`：嵌入式 `Lease` 与 `HttpLease` 为 `async`，`SyncLease` 与 `RemoteLease` 阻塞。切换门面时业务代码无需改写归还方式。
 
 上下文管理器在退出时自动按 `lease.outcome` 归还。`lease.resource` 是 acquire 时加载的类型化快照；需要最新状态或租约由其他进程重建时，用 `await pool.require(rid=lease.rid)`。
 
@@ -102,10 +104,13 @@ await ps.close()
 ## 无占用取样（默认 `stateless`）
 
 只需要“获取一份资源、不归还、不占并发”的脚本用默认模式即可，调用面保持不变：
+`acquire()` 返回 `StatelessLease`（`tracked=False`），与 `Lease` 字段和方法一致；
+`renew()` 只刷新本地 `expires_at` / `heartbeat_at` 并触发 `on_renew`，`release()`
+只上报用量与健康反馈且可重复调用，两者都不写协调层。
 
 ```python
 pool = ps.create_pool(name="proxies", kind="proxy", allocator="random")  # acquire_mode 默认 stateless
-proxy = await pool.acquire()        # 仍返回 Lease，但不注册租约、不占槽位
+proxy = await pool.acquire()        # 返回 StatelessLease，不注册租约、不占槽位
 ```
 
 需要容量控制、互斥或消费者上限时显式切回租约模式：
@@ -163,7 +168,7 @@ await pool.admin.force_revoke(rid="r42", operator="alice", reason="single lease"
 for lease in list(await pool.leases(rid="r42")):
     try:
         await pool.admin.force_revoke(
-            rid=\"r42\", operator="alice", reason="credential leak", token=lease.token
+            rid="r42", operator="alice", reason="credential leak", token=lease.token
         )
     except LeaseConflict:
         pass  # 已被并发归还或回收

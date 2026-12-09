@@ -55,7 +55,7 @@ curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
   http://127.0.0.1:8000/operations/op_...
 ```
 
-响应是 `operation_intents` 视图，包含 operation、status、owner generation、attempts、request/result、error 与时间戳；不存在返回 `404`。终态成功不保证外部副作用被确认，适配器仍需按 at-least-once 去重。未启用控制面时，`ban` 保持原有同步响应；其余同步端点也保持原状态码和响应信封，不承诺所有响应统一同步或异步。详见 [ControlPlane](../control-plane.md#operations-api)。
+响应是 `operation_intents` 视图，包含 operation、status、owner generation、attempts、request/result、error 与时间戳；不存在返回 `404`。终态成功不保证外部副作用被确认，适配器仍需按 at-least-once 去重。未启用控制面时，`ban` 返回同步响应；其余同步端点返回同步状态码和响应信封，不承诺所有响应统一同步或异步。详见 [ControlPlane](../control-plane.md#operations-api)。
 
 ## 审计
 
@@ -95,7 +95,7 @@ curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
   http://127.0.0.1:8000/config/schema
 ```
 
-返回 `profiles`、`immutable`、`fields` 与 `resource_fields`：每个字段带类型、分组、标签、可选值、范围、是否可空、是否可热更新、默认值与说明。控制台的建池弹窗和资源调度字段直接由此渲染，不再维护另一份硬编码表单。字段语义见[配置参考](../configuration.md)。
+返回 `profiles`、`immutable`、`fields` 与 `resource_fields`：每个字段带类型、分组、标签、可选值、范围、是否可空、是否可热更新、默认值与说明。控制台的建池弹窗和资源调度字段直接由此渲染，没有独立的硬编码表单。字段语义见[配置参考](../configuration.md)。
 
 ## 备份
 
@@ -136,7 +136,7 @@ curl -X POST "http://127.0.0.1:8000/restore?conflict=skip" \
 其他约定：
 
 - **租约不迁移**：恢复后所有租约计 0，占用态（`new/validating/active/full/draining/lost`）归一为 `IDLE`（计入 `normalized`）；`banned/quarantined/suspended/quota_exhausted/archived` 原样保留。
-- **池存储/协调取自当前部署**：备份中的 `storage`、`coordination` 会被剥离；旧池配置若含 `schema_version` 也会剥离。顶层 `schema_version` 是备份格式版本，仍保留。
+- **池存储/协调取自当前部署**：备份中的 `storage`、`coordination` 会被剥离；池配置中的 `schema_version` 也会被剥离。顶层 `schema_version` 是备份格式版本，不属于池配置。
 - 池不存在按备份 `kind` 创建（`created_pools`）；同名同 `kind` 复用（`reused_pools`）；同名不同 `kind` 报错并跳过。
 - 响应报告：`{ok, format, conflict, created_pools, reused_pools, imported, updated, skipped, normalized, leases_ignored, errors[]}`；单条失败不中断整体。
 - 备份 JSON 只包含池配置、资源与池级活动租约摘要；intent/holding/config head/outbox/facts 不属于该备份格式。启用或回滚控制面必须另做整库、SQLite 密钥与审计库备份，不能把 `/backup` 当作协议迁移工具。

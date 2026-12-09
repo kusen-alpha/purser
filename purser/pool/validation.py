@@ -18,6 +18,7 @@ from purser.control.reporting import (
 )
 from purser.control.validation_store import ValidationStore
 from purser.core.health import HealthReport, ValidationGate
+from purser.core.meta import ResourceMeta
 from purser.core.resource import SiteFailure
 from purser.core.state import ResourceState
 from purser.core.views import ValidateJobCancelView, ValidateJobView
@@ -468,9 +469,9 @@ class ValidationService:
             if resource.state is ResourceState.DRAINING:
                 return
             resource.health.update(alive=True, now=now)
-            meta = dict(resource.meta)
-            meta["last_validated_at"] = resource.health.last_checked_at
-            meta["needs_validate"] = 0
+            meta = ResourceMeta(resource.meta)
+            meta.last_validated_at = resource.health.last_checked_at
+            meta.needs_validate = 0
             patch = ResourcePatch(
                 state=(
                     ResourceState.IDLE
@@ -495,18 +496,18 @@ class ValidationService:
             created = resource.created_at or now
             fail_count = resource.health.consecutive_failures
             threshold = policy.threshold_for(created, now)
-            meta = dict(resource.meta)
-            meta["last_failure_reason"] = reason
+            meta = ResourceMeta(resource.meta)
+            meta.last_failure_reason = reason
             if fail_count >= threshold:
                 target = ResourceState.BANNED
-                meta["banned_at"] = now
-                meta["banned_reason"] = reason
+                meta.banned_at = now
+                meta.banned_reason = reason
                 next_available_at = None
                 event = "banned"
             else:
                 target = ResourceState.QUARANTINED
                 duration = policy.duration(fail_count)
-                meta["quarantine_until"] = now + duration
+                meta.quarantine_until = now + duration
                 next_available_at = now + duration
                 event = "quarantined"
             patch = ResourcePatch(
@@ -554,6 +555,8 @@ class ValidationService:
         if state is ResourceState.ACTIVE:
             pass  # validate in place, no state change
         elif state in (ResourceState.NEW, ResourceState.IDLE):
+            validating = ResourceMeta(resource.meta)
+            validating.validate_started_at = now
             entered = await self.ctx.storage.set_state(
                 self.ctx.name,
                 rid,
@@ -561,7 +564,7 @@ class ValidationService:
                 expect_state=state,
                 patch=ResourcePatch(
                     state=ResourceState.VALIDATING,
-                    meta_patch={**resource.meta, "validate_started_at": now},
+                    meta_patch=validating,
                 ),
             )
             if not entered:
@@ -625,9 +628,9 @@ class ValidationService:
                 return
             health = resource.health
             health.update(alive=True, latency_ms=report.latency_ms, now=_now())
-            meta = dict(resource.meta)
-            meta["last_validated_at"] = health.last_checked_at
-            meta["needs_validate"] = 0
+            meta = ResourceMeta(resource.meta)
+            meta.last_validated_at = health.last_checked_at
+            meta.needs_validate = 0
             patch = ResourcePatch(
                 state=(
                     ResourceState.IDLE
@@ -668,17 +671,17 @@ class ValidationService:
             created = resource.created_at or now
             fail_count = health.consecutive_failures
             threshold = policy.threshold_for(created, now)
-            meta = dict(resource.meta)
-            meta["last_failure_reason"] = reason
+            meta = ResourceMeta(resource.meta)
+            meta.last_failure_reason = reason
             if fail_count >= threshold:
                 target = ResourceState.BANNED
-                meta["banned_at"] = now
-                meta["banned_reason"] = reason
+                meta.banned_at = now
+                meta.banned_reason = reason
                 next_available_at = None
             else:
                 target = ResourceState.QUARANTINED
                 duration = policy.duration(fail_count)
-                meta["quarantine_until"] = now + duration
+                meta.quarantine_until = now + duration
                 next_available_at = now + duration
             patch = ResourcePatch(
                 state=target,

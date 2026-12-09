@@ -145,7 +145,7 @@ class SmsAdapter(ResourceAdapter):
 - `both=False`：只做注册（供 UI `GET /adapters` 展示），不自动执行；需要时用 `await pool.admin.validate_check(rid=rid, check="check_expiry")` 按名运行单条，只返回 `HealthReport`，不写健康统计、不改状态。
 - 检查项沿 MRO 合并，子类同名覆盖父类；必须是 `async` 方法，否则在类创建时报 `TypeError`。
 
-UI 侧一致性：`GET /adapters` 会在每个适配器下返回 `validators: [{"name", "both"}]`；`POST /pools/{pool}/resources/{rid}/validate` 带 `{"check": "name"}` 触发单条检查（只出报告，审计动作 `validate_check`），不带 `check` 时仍是完整生命周期验活。
+UI 侧一致性：`GET /adapters` 会在每个适配器下返回 `validators: [{"name", "both"}]`；`POST /pools/{pool}/resources/{rid}/validate` 带 `{"check": "name"}` 触发单条检查（只出报告，审计动作 `validate_check`），不带 `check` 时执行完整生命周期验活。
 
 ## 类型化字段
 
@@ -181,7 +181,9 @@ class SmsResource(Resource):
 - `hydrate()`（get/require/query 读取）：执行 `normalize_payload()`，不强制 `required`。
 - 类型化属性是写入 API；直接整体赋值 `resource.payload = {...}` 会替换类型化视图，未包含的声明字段清空。
 - `resource.extra` 返回未声明自定义键的深拷贝。
-- `dataclasses.asdict` 会暴露 `_payload`，不支持；请用 `to_dict()` 与 `copy_with()`。
+- `resource.update(port=8081)` 批量写入类型化字段并执行 `coerce`，未知字段直接抛 `TypeError`。
+- `copy_with(payload=...)` 整体替换 payload；`dataclasses.replace(..., payload=...)` 同时携带类型化字段时会明确报错，而非静默忽略。
+- 实现说明：`dataclasses.asdict` 仍会暴露 `_payload`；序列化请用 `to_dict()`。
 
 ## 注册与建池
 

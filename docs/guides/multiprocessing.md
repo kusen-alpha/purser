@@ -23,27 +23,23 @@
 - **owned**（默认）：父进程构造并启动调度进程，`close()` 关闭它；
 - **attach**（`address=`）：worker 连接已存在的调度进程，`close()` 只关闭自己的连接。
 
-父进程 owned、进程池 worker 通过地址连接的完整示例：
+worker 侧用 `SyncProcessPurser.worker(address)` / `ProcessPurser.worker(address)` 取得**进程级缓存**的 attach 门面。每个 worker 进程、每个地址只建一个门面：第一次调用建立连接并缓存池句柄，之后的任务只有字典查找。
+
+父进程 owned、进程池 worker 共享的完整示例：
 
 ```python
 # main.py
 import asyncio
+import functools
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import freeze_support
 
 from purser import AcquireRequest, ProcessPurser, SyncProcessPurser
 
-_purser: SyncProcessPurser | None = None
 
-
-def worker_init() -> None:
-    global _purser
-    _purser = SyncProcessPurser.attach()   # 地址取自 PURSER_LOCAL_SCHEDULER
-
-
-def task(seed: int) -> str:
-    assert _purser is not None
-    pool = _purser.ensure_pool(name="proxies", kind="proxy")
+def task(seed: int, address) -> str:
+    ps = SyncProcessPurser.worker(address)   # 每进程唯一的 attach 门面
+    pool = ps.ensure_pool(name="proxies", kind="proxy")
     with pool.lease(req=AcquireRequest(consumer=f"p{seed}")) as lease:
         return lease.rid
 
@@ -55,22 +51,20 @@ async def main() -> None:
             {"id": "p1", "host": "1.2.3.4", "port": 8080},
             {"id": "p2", "host": "5.6.7.8", "port": 3128},
         ])
-        with ps.env():                  # 子进程继承 PURSER_LOCAL_SCHEDULER
-            with ProcessPoolExecutor(
-                max_workers=4, initializer=worker_init
-            ) as ex:
-                print(list(ex.map(task, range(8))))
+        handle = functools.partial(task, address=ps.address)  # 地址随参数跨进程传递
+        with ProcessPoolExecutor(max_workers=4) as ex:
+            print(list(ex.map(handle, range(8))))
 
 
 if __name__ == "__main__":
-    freeze_support()                   # Windows / spawn 必需
+    freeze_support()                    # Windows / spawn 必需
     asyncio.run(main())
 ```
 
-worker 侧统一为“先获取 Purser，再从 Purser 获取池”，之后的 `lease` / `upsert` / `stats` / `admin` 调用与本地池完全一致：
+worker 侧的顺序是“先获取 Purser，再从 Purser 获取池”，之后的 `lease` / `upsert` / `stats` / `admin` 调用与本地池完全一致：
 
 ```text
-SyncProcessPurser(...) / ProcessPurser(...)
+SyncProcessPurser.worker(address) / ProcessPurser.worker(address)
         ↓  ensure_pool(name, kind) / get_pool(name)
      池对象（SyncRemotePool / RemotePool）
         ↓
@@ -79,15 +73,14 @@ lease / release / upsert / stats / admin...
 
 | worker 类型 | 入口 | 池对象 |
 | --- | --- | --- |
-| 同步（进程池 / 回调） | `SyncProcessPurser.attach()` 或 `SyncProcessPurser(address=...)` | `SyncRemotePool` |
-| 异步 | `ProcessPurser.attach()` 或 `ProcessPurser(address=...)` | `RemotePool` |
+| 同步（进程池 / 回调） | `SyncProcessPurser.worker(address)` | `SyncRemotePool` |
+| 异步 | `ProcessPurser.worker(address)` | `RemotePool` |
 
-`attach()` 从 `PURSER_LOCAL_SCHEDULER` 读取地址（由 `ps.env()` 发布）；需要显式交接时传 `address=ps.address`。异步 worker 的完整写法：
+异步 worker 的完整写法：
 
 ```python
-# 异步 worker：attach 一个已存在的调度进程
-ps = ProcessPurser(address=address)
-await ps.start()
+# 异步 worker：每进程缓存的 attach 门面
+ps = ProcessPurser.worker(address)
 pool = ps.ensure_pool(name="proxies", kind="proxy")
 async with pool.lease(req=AcquireRequest(consumer="w1")) as lease:
     ...
@@ -95,59 +88,14 @@ async with pool.lease(req=AcquireRequest(consumer="w1")) as lease:
 
 要点：
 
-- `ps.env()` 把地址发布为 `PURSER_LOCAL_SCHEDULER`，子进程中的 `ProcessPurser.attach()` / `SyncProcessPurser.attach()` 自动读取，退出或 `close()` 时恢复；需要显式交接时用 `ps.address.to_env()` 或直接传 `ps.address`；
+- `worker(address)` 按“进程 + 地址 + `resource_types`”缓存：首个任务建连并缓存池句柄，后续任务复用同一门面；`SchedulerAddress` 可 pickle，直接放进任务参数即可；
+- 地址缺省时 `worker()` 从 `PURSER_LOCAL_SCHEDULER` 读取（由 `ps.env()` 发布）；显式传 address 时不需要 `ps.env()`。地址含 authkey，按密钥保管；
+- 不要在 task 内 `close()` worker 门面；进程结束或切换调度进程时调用 `SyncProcessPurser.close_worker()`（异步为 `await ProcessPurser.close_worker()`）；
+- 需要每个任务独立连接时，直接构造 attach 门面：`SyncProcessPurser(address=address)` / `attach()`；
 - owned 的 `close()` 会关闭调度进程，必须放在所有 worker 退出之后；attach 的 `close()` 只关闭自己的连接，worker 不得关闭调度进程；
-- 自定义 `ResourceAdapter` 在 owned 构造时用 `adapters=[MyResourceAdapter()]` 传入，或经 `register_adapter(adapter=AdapterSpec.of(MyAdapter))` 远程注册；带 live 状态的实例只能走构造参数；
+- 自定义 `ResourceAdapter` 在 owned 构造时用 `adapters=[MyResourceAdapter()]` 传入，或经 `register_adapter(adapter=AdapterSpec.of(MyAdapter))` 远程注册；带 live 状态的实例只能走构造参数；worker 侧需要类型化资源时，用 `worker(address, resource_types={"proxy": ProxyResource})` 注册；
 - `coordination="memory"` 也成立：协调状态始终在调度进程内，worker 只需地址；
-- `task` / `worker_init` 必须在模块顶层定义，导入时不创建任何 purser 对象。
-
-## 底层等价物：LocalScheduler
-
-`ProcessPurser` owned 内部持有一个 `LocalScheduler`；后者负责进程启停并提供阻塞客户端。以下情况直接使用 `LocalScheduler`：
-
-- 同步代码，不使用事件循环，希望阻塞式 `with sched.lease(...)`；
-- 需要直接使用 `LocalSchedulerClient` / `SchedulerAddress` 做底层接入；
-- 已有进程监督框架，只需要调度进程的启停封装。
-
-```python
-from concurrent.futures import ProcessPoolExecutor
-from multiprocessing import freeze_support
-
-from purser import AcquireRequest, LocalScheduler, SyncProcessPurser
-
-_purser: SyncProcessPurser | None = None
-
-
-def worker_init() -> None:
-    global _purser
-    _purser = SyncProcessPurser.attach()   # 读取 PURSER_LOCAL_SCHEDULER
-
-
-def task(seed: int) -> str:
-    assert _purser is not None
-    pool = _purser.ensure_pool(name="proxies", kind="proxy")
-    with pool.lease(req=AcquireRequest(consumer=f"p{seed}")) as lease:
-        return lease.rid
-
-
-if __name__ == "__main__":
-    freeze_support()
-    with LocalScheduler(storage="sqlite", sqlite_path="purser.db") as sched:
-        sched.create_pool(name="proxies", kind="proxy")
-        sched.upsert(pool="proxies", records=[
-            {"id": "p1", "host": "1.2.3.4", "port": 8080},
-        ])
-        with sched.env():
-            with ProcessPoolExecutor(max_workers=4, initializer=worker_init) as ex:
-                print(list(ex.map(task, range(8))))
-```
-
-补充：
-
-- `LocalScheduler` 默认 `start_method="spawn"`，worker 不继承任何 purser 状态，地址经 `PURSER_LOCAL_SCHEDULER` 传入；
-- `SchedulerAddress` 可 pickle，也可直接作为子进程参数传给 `SyncProcessPurser(address=address)` 或 `ProcessPurser(address=address)`；
-- worker 侧仍按“Purser → 池”的顺序使用；需要直接操作底层连接（多池共享一个 socket、自定义重连）时，才用 `LocalSchedulerClient`（见 [LocalScheduler 参考](../reference/local-scheduler.md)）；
-- 阻塞客户端 API、错误表与协议细节见 [LocalScheduler 参考](../reference/local-scheduler.md)。
+- `task` 必须在模块顶层定义，导入时不创建任何 purser 对象。
 
 ## 跨主机：服务多实例
 

@@ -185,3 +185,56 @@ async def test_builtin_pools_satisfy_the_protocol(purser: Purser) -> None:
     pool = purser.ensure_pool("contract-protocol", "fakecheck")
     assert isinstance(pool, PoolProtocol)
     assert isinstance(purser, PurserProtocol)
+
+
+def test_lease_objects_expose_native_lifecycle() -> None:
+    from purser.core.resource import Lease
+    from purser.http.client import HttpLease
+    from purser.local.client import RemoteLease
+    from purser.sync_primitives import SyncLease
+
+    # Embedded and REST leases are awaitable; worker-IPC and loop-proxy
+    # leases block so the same business code works through Sync* facades.
+    assert inspect.iscoroutinefunction(Lease.renew)
+    assert inspect.iscoroutinefunction(Lease.release)
+    assert inspect.iscoroutinefunction(HttpLease.renew)
+    assert inspect.iscoroutinefunction(HttpLease.release)
+    assert not inspect.iscoroutinefunction(RemoteLease.renew)
+    assert not inspect.iscoroutinefunction(RemoteLease.release)
+    assert not inspect.iscoroutinefunction(SyncLease.renew)
+    assert not inspect.iscoroutinefunction(SyncLease.release)
+
+
+async def test_embedded_lease_release_returns_slots(make_pool) -> None:
+    from conftest import seed
+
+    from purser import AcquireRequest
+
+    pool = make_pool(acquire_mode="lease")
+    [rid] = await seed(pool, n=1)
+    lease = await pool.acquire(AcquireRequest(consumer="contract"))
+
+    assert await lease.renew() == lease.expires_at
+    assert await lease.release(outcome="ok", used=1, latency_ms=5.0) is True
+
+    resource = await pool.storage.get(pool.name, rid)
+    assert resource is not None
+    assert resource.slots.used_slots == 0
+    assert resource.used_count == 1
+    # Releasing again is a no-op rather than a double free.
+    assert await lease.release() is True
+    assert resource.slots.used_slots == 0
+
+
+def test_unbound_lease_lifecycle_points_at_the_pool() -> None:
+    from purser.core.resource import Lease
+
+    lease = Lease.new("p", "r")
+    with pytest.raises(RuntimeError, match=r"pool\.release\(lease\)"):
+        import asyncio
+
+        asyncio.run(lease.release())
+    with pytest.raises(RuntimeError, match=r"pool\.renew\(lease\)"):
+        import asyncio
+
+        asyncio.run(lease.renew())

@@ -6,16 +6,15 @@ import enum
 import inspect
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
-from dataclasses import InitVar, asdict, dataclass, field, replace
+from dataclasses import InitVar, asdict, dataclass, field, fields, replace
 from typing import (
     TYPE_CHECKING,
     Any,
     ClassVar,
     Protocol,
     TypeVar,
-    cast,
     get_origin,
     runtime_checkable,
 )
@@ -33,7 +32,7 @@ ResourceT = TypeVar("ResourceT", bound="Resource")
 # the two namespaces can be told apart instead of living indistinguishably
 # in one bag.
 SCHEDULING_META_KEYS: frozenset[str] = frozenset({"priority", "preference", "group"})
-SYSTEM_META_KEYS: frozenset[str] = frozenset(
+LIFECYCLE_META_KEYS: frozenset[str] = frozenset(
     {
         "source",
         "batch_id",
@@ -71,13 +70,26 @@ SYSTEM_META_KEYS: frozenset[str] = frozenset(
         "switched_at",
         "switched_from",
     }
-) | SCHEDULING_META_KEYS
+)
+SYSTEM_META_KEYS: frozenset[str] = LIFECYCLE_META_KEYS | SCHEDULING_META_KEYS
+
+
+def is_scheduling_meta_key(key: str) -> bool:
+    """True when ``key`` participates in allocation ordering."""
+
+    return key in SCHEDULING_META_KEYS
+
+
+def is_lifecycle_meta_key(key: str) -> bool:
+    """True when ``key`` records lifecycle history or timing."""
+
+    return key in LIFECYCLE_META_KEYS or key.startswith("cooldown:")
 
 
 def is_system_meta_key(key: str) -> bool:
     """True when ``key`` is owned by the framework, not user metadata."""
 
-    return key in SYSTEM_META_KEYS or key.startswith("cooldown:")
+    return is_scheduling_meta_key(key) or is_lifecycle_meta_key(key)
 
 
 def _now() -> float:
@@ -275,9 +287,77 @@ class Lease:
     resource: Resource | None = field(
         default=None, repr=False, compare=False
     )  # typed snapshot loaded by this process at acquire time
+    _renew_fn: Callable[..., Awaitable[Any]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _release_fn: Callable[..., Awaitable[Any]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
-    @staticmethod
+    def _bind(
+        self,
+        *,
+        renew: Callable[..., Awaitable[Any]],
+        release: Callable[..., Awaitable[Any]],
+    ) -> None:
+        self._renew_fn = renew
+        self._release_fn = release
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Lease:
+        """Copy the snapshot while keeping the owning-pool bindings shared.
+
+        ``_renew_fn`` / ``_release_fn`` are bound to a pool that intentionally
+        refuses to be copied; a copied lease must keep talking to the same pool.
+        """
+
+        clone = self.__class__.__new__(self.__class__)
+        memo[id(self)] = clone
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if item.name in ("_renew_fn", "_release_fn"):
+                setattr(clone, item.name, value)
+            else:
+                setattr(clone, item.name, deepcopy(value, memo))
+        return clone
+
+    async def renew(self, *, used: int | None = None) -> float:
+        """Extend this lease through its owning pool and return ``expires_at``."""
+
+        if self._renew_fn is None:
+            raise RuntimeError(
+                "lease is not bound to a pool; call pool.renew(lease) instead"
+            )
+        await self._renew_fn(self, used)
+        return float(self.expires_at)
+
+    async def release(
+        self,
+        *,
+        outcome: UsageOutcome | str | None = None,
+        used: int | None = None,
+        latency_ms: float | None = None,
+    ) -> bool:
+        """Return this lease through its owning pool with optional feedback."""
+
+        if self._release_fn is None:
+            raise RuntimeError(
+                "lease is not bound to a pool; call pool.release(lease) instead"
+            )
+        return bool(
+            await self._release_fn(
+                self, outcome=outcome, used=used, latency_ms=latency_ms
+            )
+        )
+
+    @property
+    def tracked(self) -> bool:
+        """Whether this lease reserves capacity and participates in coordination."""
+
+        return True
+
+    @classmethod
     def new(
+        cls,
         pool: str,
         rid: str,
         *,
@@ -290,7 +370,7 @@ class Lease:
         now: float | None = None,
     ) -> Lease:
         now = now or _now()
-        return Lease(
+        return cls(
             token=uuid.uuid4().hex,
             pool=pool,
             rid=rid,
@@ -306,6 +386,16 @@ class Lease:
 
     def expired(self, now: float | None = None) -> bool:
         return (now or _now()) >= self.expires_at
+
+
+class StatelessLease(Lease):
+    """Lease for ``acquire_mode="stateless"``: no slot, no coordination writes."""
+
+    __slots__ = ()
+
+    @property
+    def tracked(self) -> bool:
+        return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,8 +477,9 @@ class Resource:
     keys stay in :attr:`extra`.
 
     This is not a plain DTO: ``dataclasses.asdict`` exposes ``_payload`` and
-    ``dataclasses.replace(..., payload=...)`` cannot apply typed payload keys.
-    Use :meth:`to_dict` and :meth:`copy_with` instead.
+    ``dataclasses.replace(..., payload=...)`` conflicts with typed fields
+    instead of applying them.  Use :meth:`to_dict`, :meth:`update` and
+    :meth:`copy_with` for serialization and bulk typed writes.
     """
 
     id: str
@@ -413,7 +504,7 @@ class Resource:
     next_available_at: float | None = None
     mutex_group: str | None = None
     schedule_window: tuple[str, str] | None = None
-    meta: dict[str, Any] = field(default_factory=dict)
+    meta: ResourceMeta = field(default_factory=ResourceMeta)
 
     typed_payload_fields: ClassVar[tuple[str, ...]] = ()
     _payload_field_map: ClassVar[dict[str, PayloadField]] = {}
@@ -468,6 +559,18 @@ class Resource:
                 if incoming is not None and spec is not None:
                     incoming = self._coerce(spec, incoming)
                 setattr(self, name, incoming)
+                continue
+            spec = self._payload_field_map.get(name)
+            current = getattr(self, name)
+            if incoming is not None and spec is not None:
+                incoming = self._coerce(spec, incoming)
+            if incoming != current:
+                raise ValueError(
+                    f"payload[{name!r}]={incoming!r} conflicts with typed field "
+                    f"{name}={current!r}; dataclasses.replace() cannot apply "
+                    "payload typed keys together with typed fields, use "
+                    "copy_with(payload=...)"
+                )
         self._payload = data
 
     def _coerce(self, spec: PayloadField, value: Any) -> Any:
@@ -541,8 +644,28 @@ class Resource:
         return deepcopy(self._payload)
 
     @property
+    def scheduling_meta(self) -> dict[str, Any]:
+        """Meta entries that steer allocation (priority/preference/group)."""
+
+        return {
+            key: self.meta[key]
+            for key in self.meta
+            if is_scheduling_meta_key(key)
+        }
+
+    @property
+    def lifecycle_meta(self) -> dict[str, Any]:
+        """Meta entries recording lifecycle timestamps, reasons and counters."""
+
+        return {
+            key: self.meta[key]
+            for key in self.meta
+            if is_lifecycle_meta_key(key)
+        }
+
+    @property
     def system_meta(self) -> dict[str, Any]:
-        """Framework-owned meta entries (timestamps, reasons, cooldowns)."""
+        """Framework-owned meta entries (both namespaces above combined)."""
 
         return {
             key: self.meta[key]
@@ -579,6 +702,27 @@ class Resource:
         data["tags"] = sorted(self.tags)
         return data
 
+    def update(self: ResourceT, **fields: Any) -> ResourceT:
+        """Apply typed payload fields in place and return ``self``.
+
+        Values go through the declared ``coerce`` hook, so this is the safe
+        alternative to assigning typed attributes in bulk and calling
+        :meth:`normalize_payload` afterwards.
+        """
+
+        unknown = set(fields) - set(self.typed_payload_fields)
+        if unknown:
+            raise TypeError(
+                f"unknown typed payload fields: {sorted(unknown)}; "
+                "assign resource.payload for custom keys"
+            )
+        for name, value in fields.items():
+            spec = self._payload_field_map.get(name)
+            if value is not None and spec is not None and spec.coerce is not None:
+                value = self._coerce(spec, value)
+            setattr(self, name, value)
+        return self
+
     def copy_with(
         self: ResourceT,
         *,
@@ -592,7 +736,10 @@ class Resource:
         supported replacement.
         """
 
-        clone = replace(self, **changes)
+        # ``dataclasses.replace`` re-reads the merged ``payload`` view, which
+        # would carry stale typed values alongside ``changes``.  Pass the
+        # custom-only bag so typed kwargs stay authoritative.
+        clone = replace(self, payload=self.extra, **changes)
         if payload is not None:
             clone.payload = dict(payload)
         return clone
@@ -622,19 +769,18 @@ class Resource:
 
     @property
     def created_at(self) -> float:
-        return float(self.meta.get("created_at", 0.0))
+        return self.meta.created_at
 
     @property
     def updated_at(self) -> float:
-        return float(self.meta.get("updated_at", 0.0))
+        return self.meta.updated_at
 
     @property
     def last_used_at(self) -> float | None:
-        v = self.meta.get("last_used_at")
-        return float(v) if v is not None else None
+        return self.meta.last_used_at
 
     def mark_updated(self, now: float | None = None) -> None:
-        self.meta["updated_at"] = now or _now()
+        self.meta.updated_at = now or _now()
 
     def usable_at(
         self, now: float | None = None, consumer: str | None = None
@@ -655,7 +801,7 @@ class Resource:
             v = self.meta.get(key)
             if v is not None:
                 candidates.append(float(v))
-        meta = cast(ResourceMeta, self.meta)
+        meta = self.meta
         if meta.quarantine_until is not None:
             candidates.append(meta.quarantine_until)
         return max(candidates)
@@ -774,10 +920,12 @@ def describe_resource(resource: Resource, *, secret: bool = False) -> dict[str, 
 class LeaseView(Protocol):
     """Read-only surface shared by async, sync and remote lease objects.
 
-    ``Lease`` (embedded), ``SyncLease`` (loop-proxy) and ``RemoteLease``
-    (worker IPC) all satisfy this protocol, so callers that only need to read
-    a lease can be written once.  Renewal/release stay on the owning facade:
-    their signatures differ between the blocking and asyncio worlds.
+    ``Lease`` (embedded), ``SyncLease`` (loop-proxy), ``RemoteLease`` (worker
+    IPC) and ``HttpLease`` (REST) all satisfy this protocol.  Every lease also
+    exposes ``release()`` / ``renew()`` natively: blocking objects return
+    immediately, ``Lease`` and ``HttpLease`` are awaitable.  This protocol
+    intentionally covers only the shared, side-effect-free reads; the
+    lifecycle signatures differ between the blocking and asyncio worlds.
     """
 
     token: str
@@ -793,6 +941,7 @@ class LeaseView(Protocol):
     used: int
     trace_id: str | None
     target: str | None
+    tracked: bool
     payload: dict[str, Any] | None
     resource: Resource | None
     outcome: UsageOutcome

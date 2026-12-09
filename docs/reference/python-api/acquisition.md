@@ -77,7 +77,7 @@ lease = await pool.acquire(
 - `slots <= 0`、`use_limit < 0` 抛 `BadConfig`。
 - 同一 consumer 重复获取同一资源时，默认返回已有租约；`allow_duplicate=True` 才允许第二份租约。
 - 传入 `idempotency_key` 时，同池同 key 的重复调用返回同一份仍存活的租约；同实例并发同 key 合流执行。共享 Redis 时支持跨实例重放；若另一实例正在首次获取同 key，本次请求明确抛 `BadConfig`，不会重复占槽。
-- 默认 `acquire_mode="stateless"`：返回的 `Lease` 不占槽位、不需要归还，`release()` 只反馈用量与健康；需要容量/互斥/消费者上限时设 `acquire_mode="lease"`。
+- 默认 `acquire_mode="stateless"`：返回 `StatelessLease`（`tracked=False`），不占槽位、不需要归还，`release()` 只反馈用量与健康；需要容量/互斥/消费者上限时设 `acquire_mode="lease"`，返回 `Lease`（`tracked=True`）。
 
 失败矩阵：
 
@@ -230,10 +230,11 @@ Lease(
 | `started_at` / `expires_at` / `heartbeat_at` | `float` | 起始、到期与最近心跳时间（epoch 秒） |
 | `use_limit` / `used` | <code>int &#124; None</code> / `int` | 使用次数上限与已用次数 |
 | `outcome` | `UsageOutcome` | 归还时上报的结果，默认 `UsageOutcome.OK` |
+| `tracked` | `bool` | 是否占用槽位并参与协调；`Lease` 为 `True`，`StatelessLease` 为 `False` |
 | `payload` | <code>dict &#124; None</code> | 获取时资源 payload 的副本，便于持有者直接使用 |
 | `resource` | <code>Resource &#124; None</code> | 本进程加载的类型化资源快照；跨进程重建的租约为 `None`，需要最新状态时用 `await pool.require(rid=lease.rid)` |
 
-直接构造 `Lease` 适合反序列化或测试；正常运行时应通过 `acquire()` / `lease()` 获取已登记的租约。
+直接构造 `Lease` 适合反序列化或测试；正常运行时应通过 `acquire()` / `lease()` 获取已登记的租约。`acquire_mode="stateless"` 返回 `StatelessLease`：它是 `Lease` 的零字段子类，除 `tracked` 外字段与方法完全一致，`renew()` 只刷新本地时间戳并调用 `on_renew`，`release()` 只上报反馈且幂等。
 
 ## 续约与归还
 
@@ -267,7 +268,7 @@ except LeaseLost:
     ...
 ```
 
-**注意**：心跳由 `LeaseManager` 按 `lease_ttl / 3` 自动续约；`max_lease_duration` 会给续约到期时间封顶，总寿命用尽后停止续约并由 reaper 回收。跨进程调用时可先更新本地 `lease.used` 再续约。`stateless` 模式签发的取样租约没有协调端 token，续约只刷新本地 `expires_at` 与 `heartbeat_at`，不访问协调层。
+**注意**：心跳由 `LeaseManager` 按 `lease_ttl / 3` 自动续约；`max_lease_duration` 会给续约到期时间封顶，总寿命用尽后停止续约并由 reaper 回收。跨进程调用时可先更新本地 `lease.used` 再续约。`stateless` 模式签发的 `StatelessLease` 没有协调端 token，续约只刷新本地 `expires_at` 与 `heartbeat_at`，不访问协调层。
 
 ### `pool.release()` {#pool-release}
 

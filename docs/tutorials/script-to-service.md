@@ -82,7 +82,7 @@ from purser import AcquireRequest, ProcessPurser, UsageOutcome
 
 
 async def main(address) -> None:
-    ps = ProcessPurser(address=address)
+    ps = ProcessPurser.worker(address)      # 进程级缓存；同一进程可反复调用
     pool = ps.ensure_pool(name="proxies", kind="proxy")
     try:
         async with pool.lease(req=AcquireRequest(consumer="worker-1")) as lease:
@@ -93,18 +93,18 @@ async def main(address) -> None:
                 lease.outcome = UsageOutcome.NETWORK_ERROR
                 raise
     finally:
-        await ps.close()
+        await ProcessPurser.close_worker()
 ```
 
 要点：
 
-- `ProcessPurser` owned 在父进程启动唯一的调度进程；worker 先 `attach()` 获取 Purser，再 `ensure_pool()` 获取池，最后操作资源。异步 worker 用 `ProcessPurser`，同步 worker 用 `SyncProcessPurser`。
+- `ProcessPurser` owned 在父进程启动唯一的调度进程；worker 用 `worker(address)` 取得进程级缓存的 Purser，再 `ensure_pool()` 获取池，最后操作资源。异步 worker 用 `ProcessPurser`，同步 worker 用 `SyncProcessPurser`；进程结束时用 `close_worker()` 统一关闭。
 - `connect()` 返回 `RemotePool`，数据面方法与本地池同名；同步 worker 用 `connect_sync()` 得到 `SyncRemotePool`，语法与 `SyncPool` 一致（两者都是单池快捷方式）。`lease.resource` 默认是通用 `Resource`，传 `resource_types={"proxy": ProxyResource}` 可恢复类型化对象。
 - IPC 调用在线程池中执行，不阻塞事件循环；但每次调用有超时，调度进程挂掉会抛 `SchedulerUnavailable` / `SchedulerTimeout`。
 - `ProcessPurser` 默认 `start_method="spawn"`，Windows 与 macOS 行为一致；worker 侧不要创建新的 `Purser`。
 - 调度进程退出后，worker 的租约按 TTL 回收；重启后调度进程会对账协调层，见[重启对账](../guides/multi-instance.md#restart-reconcile)。
 
-完整 API 与地址格式见 [LocalScheduler 参考](../reference/local-scheduler.md)（`ProcessPurser` 的底层实现）。
+完整 API 见 [门面族与运行时选择](../guides/facades.md#processpurser)。
 
 ## 2. REST 服务：purser serve
 

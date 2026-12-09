@@ -46,7 +46,7 @@
 
 **`stateless` 模式是什么？**
 
-`acquire_mode="stateless"` 是默认模式：只取样、不占槽位，也不需要归还；`release()` 仅用于反馈用量与健康。适合只读的随机取样场景，不适合需要互斥的资源；需要容量控制时改用 `acquire_mode="lease"`。
+`acquire_mode="stateless"` 是默认模式：`acquire()` 返回 `StatelessLease`（`tracked=False`），只取样、不占槽位，也不需要归还；`release()` 仅用于反馈用量与健康。适合只读的随机取样场景，不适合需要互斥的资源；需要容量控制时改用 `acquire_mode="lease"`，返回 `Lease`（`tracked=True`）。
 
 **资源被封禁后会丢数据吗？**
 
@@ -82,7 +82,7 @@
 
 **SQLite 能多实例共享吗？**
 
-不能以“各实例独立 SQLite + 共享 Redis”的方式部署。多实例必须共享**同一权威数据库**，否则资源、槽位和租约视图会分裂。跨主机多实例优先 MySQL；同机多 worker 且不想引入 Redis 时使用 `LocalScheduler` + `spawn`。多个进程写同一个 SQLite 文件还会增加锁竞争，应限制写入节点并启用 WAL、较短事务与合理的 busy timeout。
+不能以“各实例独立 SQLite + 共享 Redis”的方式部署。多实例必须共享**同一权威数据库**，否则资源、槽位和租约视图会分裂。跨主机多实例优先 MySQL；同机多 worker 且不想引入 Redis 时使用 `ProcessPurser` / `SyncProcessPurser`（`spawn`）。多个进程写同一个 SQLite 文件还会增加锁竞争，应限制写入节点并启用 WAL、较短事务与合理的 busy timeout。
 
 **Redis 只是缓存吗？**
 

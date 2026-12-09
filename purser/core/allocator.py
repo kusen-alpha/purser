@@ -7,11 +7,9 @@ import random
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import cast
 
 from purser.allocator_registry import register_allocator_name
 from purser.config import Weights
-from purser.core.meta import ResourceMeta
 from purser.core.resource import AcquireRequest, Resource
 from purser.errors import BadConfig
 
@@ -114,7 +112,7 @@ class HealthWeightedAllocator(Allocator):
             last = res.last_used_at
             if last is not None:
                 age = _clamp01((now - last) / 3600.0)
-            pref = cast(ResourceMeta, res.meta).preference
+            pref = res.meta.preference
             aff = 0.0
             if ctx.affinity_scores is not None:
                 aff = ctx.affinity_scores.get(res.id, 0.0)
@@ -177,7 +175,7 @@ class StaticPriorityAllocator(Allocator):
 
     def rank(self, candidates: list[Resource], ctx: AllocationContext) -> list[tuple[Resource, float]]:
         def priority(res: Resource) -> float:
-            meta = cast(ResourceMeta, res.meta)
+            meta = res.meta
             if ctx.group_priority and meta.group:
                 return float(ctx.group_priority.get(meta.group, 0))
             return float(meta.priority)

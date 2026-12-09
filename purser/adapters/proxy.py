@@ -12,6 +12,7 @@ from typing import Annotated, Any
 
 from purser.adapters.base import ResourceAdapter
 from purser.core.health import HealthReport, ProbeGuard
+from purser.core.meta import ResourceMeta
 from purser.core.resource import (
     AcquireRequest,
     CheckVerdict,
@@ -103,7 +104,7 @@ class ProxyAdapter(ResourceAdapter):
                 kind=self.kind,
                 payload=custom,
                 tags=tags,
-                meta={"source": spec["source"]} if spec.get("source") else {},
+                meta=ResourceMeta({"source": spec["source"]}) if spec.get("source") else ResourceMeta(),
                 host=host,
                 port=int(port),
                 protocol=spec.get("protocol"),

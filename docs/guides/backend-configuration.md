@@ -50,7 +50,7 @@ purser serve
 
 ## 场景三：多实例（sqlite/mysql + Redis 协调） {#multi-instance-setup}
 
-多个进程共享同一批资源：存储用共享的 sqlite/mysql，调度用 redis。仅配置这两个后端时池仍使用默认协调路径；必须按[多实例部署](multi-instance.md)停写排空，并显式调用 `await pool.enable_control_plane()` 才启用控制面。默认协调路径的 Redis 必须按持久化组件部署（AOF），不能当纯缓存；启用控制面后 Redis 投影丢失可从 SQL 重建，但仍需高可用、独立 DB 与持久化以降低中断。
+多个进程共享同一批资源：存储用共享的 sqlite/mysql，调度用 redis。仅配置这两个后端时，池使用默认协调路径；启用控制面必须按[多实例部署](multi-instance.md)停写排空，并显式调用 `await pool.enable_control_plane()`。默认协调路径的 Redis 必须按持久化组件部署（AOF），不能当纯缓存；启用控制面后 Redis 投影丢失可从 SQL 重建，但仍需高可用、独立 DB 与持久化以降低中断。
 
 ```bash
 pip install "redis>=5"   # 协调层客户端（redis-py 自带 asyncio）

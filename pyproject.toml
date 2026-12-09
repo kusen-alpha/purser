@@ -99,6 +99,11 @@ select = ["E", "F", "W", "I", "UP", "B"]
 # declaration is never needed.
 ignore = ["E501", "UP009"]
 
+[tool.ruff.lint.per-file-ignores]
+# The facade keeps secondary names importable (``from purser import PoolStats``)
+# while ``__all__`` advertises only the curated main path.
+"purser/__init__.py" = ["F401"]
+
 [tool.ruff.lint.isort]
 # Grouped aliased re-exports (``from x import y as y``) stay one block so
 # compatibility shims in ``purser.config`` remain readable.

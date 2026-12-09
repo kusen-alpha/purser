@@ -7,6 +7,7 @@ from typing import Annotated, Any
 
 from purser.adapters.base import ResourceAdapter
 from purser.core.health import HealthReport
+from purser.core.meta import ResourceMeta
 from purser.core.resource import PayloadField, Resource
 
 
@@ -39,7 +40,7 @@ class AccountAdapter(ResourceAdapter):
                 kind=self.kind,
                 payload=payload,
                 tags=frozenset(spec.get("tags") or ()),
-                meta={"source": spec["source"]} if spec.get("source") else {},
+                meta=ResourceMeta({"source": spec["source"]}) if spec.get("source") else ResourceMeta(),
                 username=spec.get("username"),
                 email=spec.get("email"),
                 password=spec.get("password"),

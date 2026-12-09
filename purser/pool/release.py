@@ -6,10 +6,12 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 
 from purser.backends.base import ResourcePatch
+from purser.core.meta import ResourceMeta
 from purser.core.resource import (
     AcquireRequest,
     Lease,
     Resource,
+    StatelessLease,
     UsageOutcome,
 )
 from purser.core.state import ResourceState
@@ -73,7 +75,7 @@ class ReleaseService:
             raise LeaseLimitReached(
                 f"lease {lease.token} reached use_limit={lease.use_limit}"
             )
-        if lease.token in self._stateless_leases:
+        if not lease.tracked:
             # A stateless borrow holds no coordination claim or slot and is not
             # reaped; renew only refreshes the deadline the caller observes.
             lease.expires_at = _now() + self.ctx.cfg.lease_ttl
@@ -138,7 +140,7 @@ class ReleaseService:
         outcome = cast(UsageOutcome, coerce_usage_outcome(outcome))
         if lease.token in self._stateless_leases:
             return await self._release_stateless(
-                lease, outcome, used, latency_ms=latency_ms
+                cast(StatelessLease, lease), outcome, used, latency_ms=latency_ms
             )
         if await self.leases.control_enabled():
             return await self._release_control(
@@ -307,7 +309,7 @@ class ReleaseService:
 
     async def _release_stateless(
         self,
-        lease: Lease,
+        lease: StatelessLease,
         outcome: UsageOutcome | None,
         used: int | None,
         *,
@@ -564,9 +566,8 @@ class ReleaseService:
             if policy == "quota"
             else ResourceState.SUSPENDED
         )
-        patch = ResourcePatch(
-            state=target,
-            meta_patch={**resource.meta, "expired_at": _now()},
-        )
+        expired = ResourceMeta(resource.meta)
+        expired.expired_at = _now()
+        patch = ResourcePatch(state=target, meta_patch=expired)
         await self.state.apply_state(resource.id, patch, expect_state=resource.state, reason="expired")
         self.ctx.bus.publish("expired", self.ctx.name, rid=resource.id)

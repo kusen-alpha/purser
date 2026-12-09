@@ -157,6 +157,7 @@ def lease_view(lease: Any, *, admin: bool) -> dict[str, Any]:
         "used": lease.used,
         "target": lease.target,
         "trace_id": lease.trace_id,
+        "tracked": lease.tracked,
         "outcome": lease.outcome.value,
         "payload": lease.payload if admin else mask_payload(lease.payload or {}),
     }

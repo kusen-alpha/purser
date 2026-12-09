@@ -444,9 +444,9 @@ class _Service:
         if method == "describe" and args and isinstance(args[0], dict):
             # Workers send resource snapshots because live objects cannot
             # cross the IPC boundary; rebuild a generic Resource for describe.
-            from purser.local.client import _resource_from_dict
+            from purser.local.client import resource_from_dict
 
-            args[0] = _resource_from_dict(args[0])
+            args[0] = resource_from_dict(args[0])
         value = getattr(target, method)(*args, **kwargs)
         return {"value": _pool_value(value, pool)}
 
@@ -682,6 +682,7 @@ def _lease_payload(lease: SyncLease) -> dict[str, Any]:
         "used": lease.used,
         "trace_id": lease.trace_id,
         "target": lease.target,
+        "tracked": lease.tracked,
         "outcome": lease.outcome.value,
         "payload": lease.payload,
         "resource": None if resource is None else resource.to_dict(),

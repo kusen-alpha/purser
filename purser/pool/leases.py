@@ -23,6 +23,7 @@ from purser.core.resource import (
     Lease,
     Resource,
     SiteFailure,
+    StatelessLease,
     UsageOutcome,
 )
 from purser.core.state import ALLOCATABLE_STATES, ResourceState
@@ -54,6 +55,7 @@ logger = logging.getLogger("purser")
 
 RenewFn = Callable[[Lease, int | None], Awaitable[Any]]
 RevokeFn = Callable[..., Awaitable[Any]]
+ReleaseFn = Callable[..., Awaitable[Any]]
 
 
 class LeaseService:
@@ -78,7 +80,7 @@ class LeaseService:
         self.consumer_holds: dict[str, set[str]] = defaultdict(set)
         self.affinity: dict[str, dict[str, float]] = defaultdict(dict)
         self._check_cache: dict[tuple[str, str, str], tuple[CheckVerdict, float]] = {}
-        self._stateless_leases: OrderedDict[str, Lease] = OrderedDict()
+        self._stateless_leases: OrderedDict[str, StatelessLease] = OrderedDict()
         self._idem_inflight: dict[str, asyncio.Future[Lease]] = {}
         self._rate_buckets: dict[str, _TokenBucket] = {}
         # Tokens granted while coordination was degraded (fail_open): they were
@@ -86,6 +88,7 @@ class LeaseService:
         self._degraded_tokens: set[str] = set()
         self._renew_cb: RenewFn | None = None
         self._revoker: RevokeFn | None = None
+        self._release_cb: ReleaseFn | None = None
         # One serving pass at a time.  The tick and the inline release path
         # both drain the heap; without this lock a release could hand the heap
         # head's slot to a later waiter while the head is mid-allocation.
@@ -107,9 +110,17 @@ class LeaseService:
             raise BadConfig("control-plane v2 does not support fail_open")
         return True
 
-    def bind(self, *, renew: RenewFn, revoker: RevokeFn) -> None:
+    def bind(
+        self, *, renew: RenewFn, revoker: RevokeFn, release: ReleaseFn
+    ) -> None:
         self._renew_cb = renew
         self._revoker = revoker
+        self._release_cb = release
+
+    def _attach(self, lease: Lease) -> Lease:
+        assert self._release_cb is not None
+        lease._bind(renew=self._renew_cb or self.control.renew, release=self._release_cb)
+        return lease
 
     def is_degraded(self, token: str) -> bool:
         return token in self._degraded_tokens
@@ -289,6 +300,7 @@ class LeaseService:
             if holding is None or holding["status"] != "active" or holding["expires_at"] <= _now():
                 return None
             replayed = await self.control.lease_for_holding(holding)
+            self._attach(replayed)
             self.ctx.leases.register(replayed, self._renew_cb or self.control.renew)
             if replayed.consumer:
                 self.consumer_holds[replayed.consumer].add(replayed.rid)
@@ -302,6 +314,7 @@ class LeaseService:
             return None
         if replayed.expired():
             return None
+        self._attach(replayed)
         if replayed.resource is None:
             resource = await self.ctx.storage.get(self.ctx.name, replayed.rid)
             if resource is None:
@@ -320,7 +333,7 @@ class LeaseService:
             return cast("Lease", internal)
         return self._stateless_leases.get(token)
 
-    def stateless_lease(self, token: str) -> Lease | None:
+    def stateless_lease(self, token: str) -> StatelessLease | None:
         return self._stateless_leases.get(token)
 
     def _rate_bucket(self, consumer: str | None) -> _TokenBucket:
@@ -1151,7 +1164,8 @@ class LeaseService:
         if await self.control_enabled():
             if stateless:
                 raise BadConfig("control-plane v2 requires acquire_mode='lease'")
-            return await self.control.acquire(req, resource)
+            acquired = await self.control.acquire(req, resource)
+            return None if acquired is None else self._attach(acquired)
         if stateless:
             if resource.state not in ALLOCATABLE_STATES:
                 return None
@@ -1170,7 +1184,8 @@ class LeaseService:
                 req.consumer, resource.mutex_group, rid
             ):
                 return None
-        lease = Lease.new(
+        lease_cls = StatelessLease if stateless else Lease
+        lease = lease_cls.new(
             self.ctx.name,
             rid,
             consumer=req.consumer,
@@ -1181,8 +1196,11 @@ class LeaseService:
             trace_id=req.trace_id,
         )
         lease.target = req.target
+        self._attach(lease)
         if stateless:
-            return await self._commit_stateless(req, resource, lease)
+            return await self._commit_stateless(
+                req, resource, cast(StatelessLease, lease)
+            )
         old_state = resource.state
         result = await self.ctx.storage.transition_acquire(self.ctx.name, rid, lease.slots)
         if not result.ok or result.resource is None:
@@ -1257,12 +1275,12 @@ class LeaseService:
         return lease
 
     async def _commit_stateless(
-        self, req: AcquireRequest, resource: Resource, lease: Lease
-    ) -> Lease:
+        self, req: AcquireRequest, resource: Resource, lease: StatelessLease
+    ) -> StatelessLease:
         """Hand out a borrow without occupying a slot or registering a lease.
 
-        The returned ``Lease`` is only remembered pool-side so an explicit
-        ``release()`` can still deliver usage/health feedback.
+        The returned ``StatelessLease`` is only remembered pool-side so an
+        explicit ``release()`` can still deliver usage/health feedback.
         """
 
         leased = self.ctx.adapter.hydrate(resource)
@@ -1291,7 +1309,7 @@ class LeaseService:
             self.ctx.guard_error("on_acquire", exc)
         return lease
 
-    def _remember_stateless(self, lease: Lease) -> None:
+    def _remember_stateless(self, lease: StatelessLease) -> None:
         self._stateless_leases[lease.token] = lease
         while len(self._stateless_leases) > self._STATELESS_MEMORY:
             self._stateless_leases.popitem(last=False)

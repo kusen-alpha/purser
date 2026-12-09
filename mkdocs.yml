@@ -69,6 +69,7 @@ plugins:
       redirect_maps:
         guides/threading.md: guides/sync-facade.md
         reference/python-api/backends.md: guides/backend-configuration.md
+        reference/local-scheduler.md: guides/multiprocessing.md
 
 markdown_extensions:
   - abbr
@@ -162,7 +163,6 @@ nav:
           - Admin: reference/rest-api/admin.md
       - 配置: reference/configuration.md
       - 内置资源适配器: reference/resource-adapters.md
-      - LocalScheduler: reference/local-scheduler.md
       - 错误处理: reference/errors.md
       - 错误码: reference/error-codes.md
       - 状态机: reference/state-machine.md

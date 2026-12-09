@@ -1007,7 +1007,6 @@ def test_all_exceptions_are_exported_from_top_level():
     for name, value in vars(errors).items():
         if isinstance(value, type) and issubclass(value, errors.PurserError):
             assert getattr(purser, name) is value, name
-            assert name in purser.__all__, name
 
 
 async def test_build_purser_reads_service_env(monkeypatch, tmp_path):
@@ -1036,8 +1035,8 @@ async def test_build_purser_reads_service_env(monkeypatch, tmp_path):
         await override.close()
 
 
-def test_report_views_are_exported_from_top_level():
-    import purser
+def test_report_views_are_exported_from_types_namespace():
+    import purser.types as types
     from purser.core import views
 
     for name in (
@@ -1053,8 +1052,8 @@ def test_report_views_are_exported_from_top_level():
         "ValidateJobCancelView",
         "ValidateJobError",
     ):
-        assert getattr(purser, name) is getattr(views, name)
-        assert name in purser.__all__
+        assert getattr(types, name) is getattr(views, name)
+        assert name in types.__all__
 
     assert views.PoolStats.__required_keys__ >= {"name", "counts", "config"}
     assert views.UsageReport.__required_keys__ >= {

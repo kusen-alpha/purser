@@ -25,8 +25,8 @@ from purser.errors import BadConfig, ResourceNotFound
 from purser.local.client import (
     LocalSchedulerClient,
     RemoteLease,
-    _resource_from_dict,
     resolve_address,
+    resource_from_dict,
 )
 from purser.local.protocol import SchedulerAddress
 
@@ -134,8 +134,8 @@ class RemotePool:
     def _resource(self, data: Any) -> Resource | None:
         if not isinstance(data, dict):
             return None
-        cls = self._client._resource_types.get(str(data.get("kind", "")))
-        return _resource_from_dict(data, cls)
+        cls = self._client.resource_class(str(data.get("kind", "")))
+        return resource_from_dict(data, cls)
 
     # -- data plane -------------------------------------------------------
     async def acquire(
@@ -427,8 +427,8 @@ class SyncRemotePool:
     def _resource(self, data: Any) -> Resource | None:
         if not isinstance(data, dict):
             return None
-        cls = self._client._resource_types.get(str(data.get("kind", "")))
-        return _resource_from_dict(data, cls)
+        cls = self._client.resource_class(str(data.get("kind", "")))
+        return resource_from_dict(data, cls)
 
     # -- data plane -------------------------------------------------------
     def acquire(

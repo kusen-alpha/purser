@@ -652,3 +652,61 @@ def test_pool_config_default_for_consumes_adapter():
     bare = PoolConfig.default_for("account")
     assert bare.max_slots is None
     assert bare.secret_fields == ()
+
+
+def test_update_coerces_typed_fields_and_rejects_unknown():
+    resource = ProxyResource(id="p", host="h", port=8080)
+
+    same = resource.update(port="8081")
+
+    assert same is resource
+    assert resource.port == 8081
+    assert resource.payload["port"] == 8081
+    with pytest.raises(TypeError, match="unknown typed payload fields"):
+        resource.update(nope=1)
+
+
+def test_replace_payload_conflict_is_explicit():
+    from dataclasses import replace
+
+    resource = ProxyResource(id="p", host="h", port=8080)
+
+    with pytest.raises(ValueError, match="conflicts with typed field"):
+        replace(resource, payload={"port": 9090})
+
+    clone = resource.copy_with(payload={"port": 9090, "host": "h2"})
+    assert clone.port == 9090
+    assert clone.host == "h2"
+
+
+def test_resource_meta_typed_namespaces_round_trip():
+    import json
+
+    resource = Resource(kind="demo", id="r1", meta={"priority": 5, "tenant": "a"})
+    resource.meta.preference = 1.5
+    resource.meta.batch_id = "b-1"
+    resource.meta.needs_validate = 12.0
+    resource.meta.quarantine_until = 30.0
+    resource.meta.top_ups = 2
+
+    assert resource.meta.priority == 5
+    assert resource.meta.preference == 1.5
+    assert resource.scheduling_meta == {"priority": 5, "preference": 1.5}
+    assert resource.lifecycle_meta == {
+        "batch_id": "b-1",
+        "needs_validate": 12.0,
+        "quarantine_until": 30.0,
+        "top_ups": 2,
+    }
+    assert resource.user_meta == {"tenant": "a"}
+    assert set(resource.system_meta) == set(resource.scheduling_meta) | set(
+        resource.lifecycle_meta
+    )
+
+    stored = json.loads(json.dumps(resource.to_dict()))
+    assert stored["meta"]["priority"] == 5
+    restored = Resource(kind="demo", id="r2", meta=stored["meta"])
+    assert restored.meta == resource.meta
+
+    resource.meta.priority = None
+    assert "priority" not in resource.meta

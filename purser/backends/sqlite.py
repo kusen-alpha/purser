@@ -652,8 +652,8 @@ class SqliteStorage(StorageBackend):
             )
             resource.slots.acquire(slots)
             now = _now()
-            resource.meta["last_used_at"] = now
-            resource.meta["updated_at"] = now
+            resource.meta.last_used_at = now
+            resource.meta.updated_at = now
             resource.state = target
             if not self._update_row(pool, rid, resource, expected=expected):
                 return TransitionResult(ok=False)
@@ -688,7 +688,7 @@ class SqliteStorage(StorageBackend):
                 expected = resource.version
                 return_slots = min(slots, resource.slots.used_slots)
                 resource.slots.release(return_slots)
-                resource.meta["updated_at"] = _now()
+                resource.meta.updated_at = _now()
                 if resource.state is ResourceState.DRAINING:
                     new_state = (
                         ResourceState.ARCHIVED
@@ -735,8 +735,10 @@ class SqliteStorage(StorageBackend):
             if resource.state is ResourceState.DRAINING:
                 if slots <= 0:
                     new_state = ResourceState.ARCHIVED
-                    resource.meta.setdefault("archived_at", _now())
-                    resource.meta.setdefault("archived_reason", "reconcile: lost leases")
+                    if resource.meta.archived_at is None:
+                        resource.meta.archived_at = _now()
+                    if resource.meta.archived_reason is None:
+                        resource.meta.archived_reason = "reconcile: lost leases"
                 else:
                     new_state = ResourceState.DRAINING
             elif (
@@ -759,7 +761,7 @@ class SqliteStorage(StorageBackend):
             expected = resource.version
             resource.slots.used_slots = slots
             resource.state = new_state
-            resource.meta["updated_at"] = _now()
+            resource.meta.updated_at = _now()
             return self._update_row(pool, rid, resource, expected=expected)
 
     async def set_state(

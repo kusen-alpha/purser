@@ -57,7 +57,7 @@ REST 业务错误返回 `detail` / `code` / `retryable`：`detail` 是错误消�
 | `scheduler_protocol` | `SchedulerProtocolError` | 否 | — | IPC 地址/消息格式非法或响应 id 不匹配 |
 <!-- catalog:errors:end -->
 
-`Scheduler*` 来自 `purser.local`，不出现在 REST 映射里；它们只发生在 `ProcessPurser` / `LocalScheduler` / `connect()` / `connect_sync()` 路径。
+`Scheduler*` 来自 `purser.local`，不出现在 REST 映射里；它们只发生在 `ProcessPurser` / `SyncProcessPurser` 路径（含 `connect()` / `connect_sync()` 快捷方式）。
 
 ## 重试策略
 

@@ -21,6 +21,7 @@ class LeaseView(Protocol):
     used: int
     trace_id: str | None
     target: str | None
+    tracked: bool
     payload: dict | None
     resource: Resource | None
     outcome: UsageOutcome
@@ -39,7 +40,7 @@ def summarize(lease: LeaseView) -> dict:
     }
 ```
 
-`Lease`（嵌入式）、`SyncLease`（同步门面）、`RemoteLease`（IPC）都满足它。`HttpLease` 也提供同一组只读字段，`SyncHttpLease` 通过委托暴露这些字段。注意 `resource` 在跨进程与 HTTP 租约上可能为 `None`。
+`Lease`（嵌入式）、`StatelessLease`（无占用取样）、`SyncLease`（同步门面）、`RemoteLease`（IPC）都满足它。`HttpLease` 也提供同一组只读字段，`SyncHttpLease` 通过委托暴露这些字段。注意 `resource` 在跨进程与 HTTP 租约上可能为 `None`。
 
 ## `PoolProtocol`
 
@@ -81,12 +82,12 @@ def summarize(lease: LeaseView) -> dict:
 | 能力 | `Purser` | `SyncPurser` | `ThreadPurser` | `ProcessPurser` | `HttpPurser` | `SyncHttpPurser` | `RemotePool` / `SyncRemotePool` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 数据面 | 异步 | 阻塞 | 异步 | 异步 | 异步 | 阻塞 | 异步 / 阻塞 |
-| 完整 `pool.admin`（18 项） | 是 | 是 | 否（仅 `ban`/`unban`） | 否（仅 `ban`/`unban`） | 是（REST） | 是（REST） | 否（仅 `ban`/`unban`） |
+| 完整 `pool.admin`（19 项） | 是 | 是 | 否（仅 `ban`/`unban`） | 否（仅 `ban`/`unban`） | 是（REST） | 是（REST） | 否（仅 `ban`/`unban`） |
 | 事件订阅 | 本进程 | 本进程 | 本进程 | 调度进程 | 服务端 SSE | 服务端 SSE | 否 |
 | 直接持有内核 | 是 | 是 | 是（专属线程） | 否 | 否 | 否 | 否 |
 | 可 pickle | 否 | 否 | 否 | attach 模式可 | 否 | 否 | 否 |
 
-跨进程的其余管理操作可以经 `client.pool_call` 路由；见 [LocalScheduler](local-scheduler.md)。`SyncProcessPurser` 是 `ProcessPurser` 的阻塞版：管理/生命周期同步，`ensure_pool` 返回实现 `SyncPoolProtocol` 的 `SyncRemotePool`。`RemotePool` / `SyncRemotePool` 是池对象的异步/阻塞形态，可直接用 `connect()` / `connect_sync()` 取得。完整门面选型见[门面族与运行时选择](../guides/facades.md)。
+跨进程的其余管理操作可以经 `client.pool_call` 路由。`SyncProcessPurser` 是 `ProcessPurser` 的阻塞版：管理/生命周期同步，`ensure_pool` 返回实现 `SyncPoolProtocol` 的 `SyncRemotePool`。`RemotePool` / `SyncRemotePool` 是池对象的异步/阻塞形态，可直接用 `connect()` / `connect_sync()` 取得。完整门面选型见[门面族与运行时选择](../guides/facades.md)。
 
 ## 运行时检查
 

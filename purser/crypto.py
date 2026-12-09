@@ -56,7 +56,7 @@ class SecretCodec:
                 self.key = os.urandom(32)
                 self.ephemeral = True
                 logger.warning(
-                    "PURSER_SECRET_KEY is not set; using an ephemeral key — "
+                    "PURSER_SECRET_KEY is not set; using an ephemeral key; "
                     "encrypted payloads will be unreadable after restart"
                 )
         if len(self.key) not in (16, 24, 32):

@@ -89,4 +89,4 @@ IPC 已有 authkey，`AdapterSpec` 被视为可信输入；它本质上是“按
 
 - 适配器插件契约：[Resource / ResourceAdapter](python-api/resources.md)
 - 自定义适配器指南：[自定义资源适配器](../guides/custom-resource-adapter.md)
-- 进程门面：[ProcessPurser](../guides/facades.md#processpurser)、[LocalScheduler](local-scheduler.md)、[门面族](../guides/facades.md)
+- 进程门面：[ProcessPurser](../guides/facades.md#processpurser)、[门面族](../guides/facades.md)

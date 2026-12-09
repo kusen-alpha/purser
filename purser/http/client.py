@@ -70,6 +70,11 @@ def _import_report(data: Mapping[str, Any]) -> ImportReport:
 class HttpLease(Lease):
     pool_name: str = ""
     _owner_pool: Any = None
+    _tracked: bool = True
+
+    @property
+    def tracked(self) -> bool:
+        return self._tracked
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], pool: str) -> HttpLease:
@@ -89,6 +94,7 @@ class HttpLease(Lease):
             outcome=UsageOutcome(data.get("outcome", "ok")),
             payload=data.get("payload"),
             pool_name=pool,
+            _tracked=bool(data.get("tracked", True)),
         )
         return lease
 
