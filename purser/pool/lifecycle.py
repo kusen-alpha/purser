@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from purser.backends.mysql import MySqlStorage
 from purser.backends.sqlite import SqliteStorage
+from purser.control.contracts import CONTROL_PROTOCOL_VERSION
 from purser.control.reporting import EventService, ReportingService
 from purser.control.retention import RetentionService
 from purser.control.validation_store import ValidationStore
@@ -57,7 +58,7 @@ class LifecycleService:
             if pool.purser.maintenance_enabled:
                 pool._task_registry.start(pool._validation.background_loop())
             await pool._reconcile_leases()
-            if pool.storage.control_plane_version >= 2:
+            if pool.storage.control_plane_version >= CONTROL_PROTOCOL_VERSION:
                 pool._task_registry.start(self._phase5_runtime_loop())
             pool._control_ready = True
         except BaseException:
@@ -82,7 +83,7 @@ class LifecycleService:
         while not self._phase5_started:
             try:
                 state = await pool.storage.control_pool_state(pool.name)
-                if int(state.get("protocol_version") or 1) >= 2:
+                if int(state.get("protocol_version") or 1) >= CONTROL_PROTOCOL_VERSION:
                     await self._start_phase5_runtime()
                     return
             except asyncio.CancelledError:

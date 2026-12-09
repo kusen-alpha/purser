@@ -46,6 +46,7 @@ from purser.control.config import (
     ConfigStore,
     validate_compatible_manifest,
 )
+from purser.control.contracts import CONTROL_PROTOCOL_VERSION
 from purser.core.allocator import Allocator, make_allocator
 from purser.core.events import EventBus
 from purser.core.health import ValidationGate
@@ -320,7 +321,7 @@ class ResourcePool:
         if self._config_poller is not None:
             return
         state = await self.storage.control_pool_state(self.name)
-        if int(state.get("protocol_version") or 1) < 2:
+        if int(state.get("protocol_version") or 1) < CONTROL_PROTOCOL_VERSION:
             return
         store = self.config_store
         poller = ConfigPoller(
@@ -469,7 +470,7 @@ class ResourcePool:
         """Fail closed when this instance's config/adapter identity lags the head."""
 
         state = await self.storage.control_pool_state(self.name)
-        if int(state.get("protocol_version") or 1) < 2:
+        if int(state.get("protocol_version") or 1) < CONTROL_PROTOCOL_VERSION:
             return
         version = int(state.get("config_version") or 0)
         manifest_id = state.get("adapter_manifest_id")
@@ -483,7 +484,7 @@ class ResourcePool:
         await poller.poll_and_apply(self._apply_config_snapshot)
         state = await self.storage.control_pool_state(self.name)
         if (
-            int(state.get("protocol_version") or 1) < 2
+            int(state.get("protocol_version") or 1) < CONTROL_PROTOCOL_VERSION
             or int(state.get("config_version") or 0) != self._config_version
             or state.get("adapter_manifest_id") != self._adapter_manifest_id
         ):
@@ -502,7 +503,7 @@ class ResourcePool:
         """Periodic, leader-elected counterpart of the start-time reconcile."""
 
         pool_state = await self.storage.control_pool_state(self.name)
-        if int(pool_state.get("protocol_version") or 1) >= 2:
+        if int(pool_state.get("protocol_version") or 1) >= CONTROL_PROTOCOL_VERSION:
             return await self._reconcile_leases(grace=min(self.cfg.lease_ttl, self._RECONCILE_GRACE))
         if not await self._coordination.try_leader(
             self.name, "reconcile", self._RECONCILE_LEADER_TTL
@@ -515,7 +516,7 @@ class ResourcePool:
         """Align durable holdings and rebuild the coordination projection."""
 
         pool_state = await self.storage.control_pool_state(self.name)
-        if int(pool_state.get("protocol_version") or 1) >= 2:
+        if int(pool_state.get("protocol_version") or 1) >= CONTROL_PROTOCOL_VERSION:
             if self.cfg.fail_open:
                 raise BadConfig("control-plane v2 does not support fail_open")
             from purser.control.reconciler import Reconciler
@@ -812,7 +813,7 @@ class ResourcePool:
             raise BadConfig("control-plane v2 does not support fail_open")
         if await self._lease.control_enabled():
             await self._start_config_runtime()
-            return 2
+            return CONTROL_PROTOCOL_VERSION
         legacy = await self._coordination.active(self.name)
         if not backfill and (legacy or self._leases.active()):
             raise BadConfig(

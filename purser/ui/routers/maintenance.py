@@ -10,6 +10,7 @@ from typing import Any, cast
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from purser.control.contracts import CONTROL_PROTOCOL_VERSION
 from purser.control.reporting import (
     EventService,
     control_plane_enabled,
@@ -179,7 +180,7 @@ def build(ctx: UiContext) -> APIRouter:
         for name, pool in ps.pools.items():
             cursor = cursors.get(name, {"v": 0, "seq": 0})
             durable = await control_plane_enabled(pool.storage, name)
-            version = 2 if durable else 1
+            version = CONTROL_PROTOCOL_VERSION if durable else 1
             if cursor["v"] not in (0, version):
                 raise HTTPException(
                     status_code=410,

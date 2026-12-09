@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, TypedDict
 
+from purser.control.migrations import SCHEMA_VERSION
+
 CONTROL_PROTOCOL_VERSION = 2
-SCHEMA_VERSION = 3
 
 OperationKind = Literal[
     "acquire",

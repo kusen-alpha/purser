@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from purser._sentinel import MISSING
 from purser.backends.base import ResourcePatch
+from purser.control.contracts import CONTROL_PROTOCOL_VERSION
 from purser.control.intent_service import IntentService
 from purser.core.health import HealthReport
 from purser.core.meta import ResourceMeta
@@ -76,7 +77,7 @@ class AdminService:
         operator: str = "system",
     ) -> str | None:
         pool_state = await self.ctx.storage.control_pool_state(self.ctx.name)
-        if int(pool_state.get("protocol_version") or 1) < 2:
+        if int(pool_state.get("protocol_version") or 1) < CONTROL_PROTOCOL_VERSION:
             await self.ban(rid, reason=reason, operator=operator)
             return None
         await require_resource(self.ctx, rid)
@@ -156,7 +157,7 @@ class AdminService:
         if resource.state in (ResourceState.BANNED, ResourceState.ARCHIVED):
             raise BadState(f"resource {rid} is already {resource.state.value}")
         pool_state = await self.ctx.storage.control_pool_state(self.ctx.name)
-        if int(pool_state.get("protocol_version") or 1) >= 2:
+        if int(pool_state.get("protocol_version") or 1) >= CONTROL_PROTOCOL_VERSION:
             banned = ResourceMeta(resource.meta)
             banned.banned_at = _now()
             banned.banned_reason = reason
@@ -491,7 +492,7 @@ class AdminService:
         """Administrative kick: returns and releases the lease."""
 
         pool_state = await self.ctx.storage.control_pool_state(self.ctx.name)
-        if int(pool_state.get("protocol_version") or 1) >= 2:
+        if int(pool_state.get("protocol_version") or 1) >= CONTROL_PROTOCOL_VERSION:
             return await self._force_revoke_control(
                 rid, operator=operator, reason=reason, token=token
             )

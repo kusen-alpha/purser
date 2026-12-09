@@ -6,6 +6,7 @@ from typing import Any, cast
 
 from fastapi import APIRouter, Body, Header, HTTPException, Request
 
+from purser.control.contracts import CONTROL_PROTOCOL_VERSION
 from purser.core.state import ResourceState
 from purser.errors import PurserError
 from purser.ui._helpers import (
@@ -36,7 +37,7 @@ def build(ctx: UiContext) -> APIRouter:
     async def get_operation(request: Request, intent_id: str) -> dict[str, Any]:
         ctx.require(request, write=False)
         for pool in ps.pools.values():
-            if pool.storage.control_plane_version < 2:
+            if pool.storage.control_plane_version < CONTROL_PROTOCOL_VERSION:
                 continue
             intent = await pool.storage.control_store.get_intent(intent_id)
             if intent is not None:

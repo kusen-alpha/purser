@@ -10,6 +10,7 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING, Any, cast
 
 from purser.control.admission import AdmissionService
+from purser.control.contracts import CONTROL_PROTOCOL_VERSION
 from purser.core.resource import AcquireRequest, Lease, Resource, UsageOutcome
 from purser.errors import (
     BackendUnavailable,
@@ -36,7 +37,7 @@ class IntentService:
 
     async def enabled(self) -> bool:
         state = await self.ctx.storage.control_pool_state(self.ctx.name)
-        if int(state.get("protocol_version") or 1) < 2:
+        if int(state.get("protocol_version") or 1) < CONTROL_PROTOCOL_VERSION:
             return False
         if self.ctx.cfg.fail_open:
             raise BadConfig("control-plane v2 does not support fail_open")

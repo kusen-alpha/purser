@@ -30,6 +30,7 @@ from purser.config import (
     serialize_pool_config,
 )
 from purser.control.contracts import (
+    CONTROL_PROTOCOL_VERSION,
     AdapterManifestView,
     ConfigHeadView,
     ConfigStatus,
@@ -167,9 +168,11 @@ def validate_manifest(
     _hash(manifest.artifact_hash, "manifest.artifact_hash")
     _hash(manifest.schema_hash, "manifest.schema_hash")
     if isinstance(manifest.protocol_version, bool) or (
-        manifest.protocol_version != 2
+        manifest.protocol_version != CONTROL_PROTOCOL_VERSION
     ):
-        raise BadConfig("manifest.protocol_version must be 2")
+        raise BadConfig(
+            f"manifest.protocol_version must be {CONTROL_PROTOCOL_VERSION}"
+        )
     if not isinstance(manifest.capabilities, tuple) or any(
         not isinstance(item, str) or not item for item in manifest.capabilities
     ):
@@ -430,7 +433,7 @@ class ConfigStore:
         ).fetchone()
         if row is None:
             raise BadConfig(f"pool {pool!r} is not bound")
-        if int(row["protocol_version"] or 1) < 2:
+        if int(row["protocol_version"] or 1) < CONTROL_PROTOCOL_VERSION:
             raise BadConfig(f"pool {pool!r} must enable control-plane v2 first")
 
     @staticmethod
@@ -443,7 +446,7 @@ class ConfigStore:
             row = await cur.fetchone()
         if row is None:
             raise BadConfig(f"pool {pool!r} is not bound")
-        if int(row["protocol_version"] or 1) < 2:
+        if int(row["protocol_version"] or 1) < CONTROL_PROTOCOL_VERSION:
             raise BadConfig(f"pool {pool!r} must enable control-plane v2 first")
 
     @staticmethod

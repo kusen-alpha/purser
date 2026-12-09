@@ -20,6 +20,7 @@ from purser.backends.mysql import MySqlStorage
 from purser.backends.serde import STORAGE_COLUMNS, serialize_row
 from purser.backends.sqlite import SqliteStorage
 from purser.control.contracts import (
+    CONTROL_PROTOCOL_VERSION,
     AffinityStatView,
     HoldingStatus,
     HoldingView,
@@ -471,7 +472,7 @@ class SqliteUnitOfWork:
         if row is None:
             raise BadConfig(f"pool {pool!r} is not bound")
         version = int(row["protocol_version"] or 1)
-        if version >= 2:
+        if version >= CONTROL_PROTOCOL_VERSION:
             return version
         resource_rows = conn.execute(
             "SELECT id, mutex_group, used_slots FROM resources WHERE pool = ?",
@@ -538,11 +539,11 @@ class SqliteUnitOfWork:
                     (pool, consumer, count, time.time()),
                 )
         conn.execute(
-            "UPDATE pool_bindings SET protocol_version = 2 WHERE pool = ? "
-            "AND protocol_version < 2",
-            (pool,),
+            "UPDATE pool_bindings SET protocol_version = ? WHERE pool = ? "
+            "AND protocol_version < ?",
+            (CONTROL_PROTOCOL_VERSION, pool, CONTROL_PROTOCOL_VERSION),
         )
-        return 2
+        return CONTROL_PROTOCOL_VERSION
 
     async def enable_control_plane(
         self,
@@ -1613,7 +1614,7 @@ class MySqlUnitOfWork:
             if row is None:
                 raise BadConfig(f"pool {pool!r} is not bound")
             version = int(row["protocol_version"] or 1)
-            if version >= 2:
+            if version >= CONTROL_PROTOCOL_VERSION:
                 return version
             async with self._storage._conn.cursor(
                 self._storage._dict_cursor()
@@ -1698,11 +1699,11 @@ class MySqlUnitOfWork:
                         )
             async with self._storage._conn.cursor() as cur:
                 await cur.execute(
-                    "UPDATE pool_bindings SET protocol_version = 2 "
-                    "WHERE pool = %s AND protocol_version < 2",
-                    (pool,),
+                    "UPDATE pool_bindings SET protocol_version = %s "
+                    "WHERE pool = %s AND protocol_version < %s",
+                    (CONTROL_PROTOCOL_VERSION, pool, CONTROL_PROTOCOL_VERSION),
                 )
-            return 2
+            return CONTROL_PROTOCOL_VERSION
 
         return await self._run(run)
 

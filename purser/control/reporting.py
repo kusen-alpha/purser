@@ -18,6 +18,7 @@ from typing import Any, Protocol, TypeVar, cast
 
 from purser.backends.mysql import MySqlStorage
 from purser.backends.sqlite import SqliteStorage
+from purser.control.contracts import CONTROL_PROTOCOL_VERSION
 from purser.core.events import EventCursorGap, EventWakeup
 from purser.core.usage import (
     ROLLUP_GRAIN,
@@ -150,7 +151,7 @@ async def control_plane_enabled(storage: Any, pool: str) -> bool:
     if not callable(probe):
         return False
     state = await probe(pool)
-    return bool(state) and int(state.get("protocol_version", 1)) >= 2
+    return bool(state) and int(state.get("protocol_version", 1)) >= CONTROL_PROTOCOL_VERSION
 
 
 class EventService:

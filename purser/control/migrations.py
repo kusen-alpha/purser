@@ -685,6 +685,9 @@ MIGRATIONS = (
 )
 
 
+SCHEMA_VERSION = MIGRATIONS[-1].version
+
+
 def migration_checksum(backend: str, version: int) -> str:
     for migration in MIGRATIONS:
         if migration.version == version:

@@ -35,7 +35,7 @@ from purser.backends.serde import (
     deserialize_row,
     serialize_row,
 )
-from purser.control.contracts import CONTROL_PROTOCOL_VERSION, SCHEMA_VERSION
+from purser.control.contracts import CONTROL_PROTOCOL_VERSION
 from purser.control.migrations import migrate_mysql
 from purser.core.resource import Resource
 from purser.core.state import (
@@ -239,7 +239,6 @@ class MySqlStorage(StorageBackend):
                 pending = int((await cur.fetchone())[0])
             return {
                 "schema_version": int(row[0]),
-                "expected_schema_version": SCHEMA_VERSION,
                 "clock_skew": abs(_now() - db_now),
                 "pending_intents": pending,
             }

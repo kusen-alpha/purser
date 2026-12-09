@@ -15,6 +15,7 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any, cast
 
+from purser.control.contracts import CONTROL_PROTOCOL_VERSION
 from purser.control.intent_service import IntentService
 from purser.core.allocator import AllocationContext, normalized_affinity_scores
 from purser.core.resource import (
@@ -104,7 +105,7 @@ class LeaseService:
 
     async def control_enabled(self) -> bool:
         state = await self.ctx.storage.control_pool_state(self.ctx.name)
-        if int(state.get("protocol_version") or 1) < 2:
+        if int(state.get("protocol_version") or 1) < CONTROL_PROTOCOL_VERSION:
             return False
         if self.ctx.cfg.fail_open:
             raise BadConfig("control-plane v2 does not support fail_open")
