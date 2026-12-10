@@ -41,6 +41,8 @@ ps = Purser(audit_path="/var/lib/purser/audit.db")
 | `top_up` | 配额充值 |
 | `force_revoke` | 强制撤销租约 |
 | `release_consumer` | 按消费者批量归还 |
+| `release_bundle` / `gc_bundles` | 组合租约归还与清理 |
+| `ensure_pool` | REST 幂等取或建池 |
 | `validate` / `validate_check` / `cancel_validate_job` | 验活与后台任务操作 |
 | `maintenance` | 手动触发维护任务 |
 | `archive_maintenance_delete` / `expire_gc_archive` | 归档清理 |

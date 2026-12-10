@@ -70,7 +70,7 @@ curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
 {"version":1,"pools":{"proxies":{"v":2,"seq":42},"accounts":{"v":1,"seq":7}}}
 ```
 
-每池 `v` 字段表示当前事件来源：`v=1` 为进程内事件，`v=2` 为 SQL 持久事件。历史响应包含 `events` 与上述形式的 `cursor`；SSE 的 `id:` 是同一 JSON 游标，重连时通过 `Last-Event-ID` 或 `cursor` 查询参数继续。服务端仍接受不含外层 `version` 的兼容 `{"pools": {...}}` 查询游标，但响应与客户端续传统一使用版本化信封。来源变化、版本变化或游标早于保留窗口返回 `410 event_cursor_gap`，此时必须从快照重建。
+每池 `v` 字段表示当前事件来源：`v=1` 为进程内事件，`v=2` 为 SQL 持久事件。历史响应包含 `events` 与上述形式的 `cursor`；SSE 的 `id:` 是同一 JSON 游标，重连时通过 `Last-Event-ID` 或 `cursor` 查询参数继续。除版本化信封外，也接受不含外层 `version` 的 `{"pools": {...}}` 查询游标，但响应与客户端续传统一使用版本化信封。来源变化、版本变化或游标早于保留窗口返回 `410 event_cursor_gap`，此时必须从快照重建。
 
 ## Cursor 断档与 410
 

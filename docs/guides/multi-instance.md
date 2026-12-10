@@ -31,6 +31,8 @@
 version = await pool.enable_control_plane()  # 成功返回 2
 ```
 
+前置条件：目标池 `acquire_mode="lease"`（默认 `stateless` 不能启用控制面，`enable_control_plane()` 本身不校验，见下文）。
+
 上线顺序：
 
 1. 摘掉目标池流量，停止**所有**现有写节点与后台写任务。
@@ -39,7 +41,7 @@ version = await pool.enable_control_plane()  # 成功返回 2
 4. 先做只读对账，验证 `used_slots = SUM(prepared/active/releasing holdings.slots)`。
 5. 调用 `enable_control_plane()`，确认 binding 已启用控制面后再恢复写入与流量。
 
-方法拒绝非 `sqlite/mysql + redis`、`fail_open=True` 或未排空池。默认不会从 Redis 快照和切换前 SQL 计数猜测 holding；无法确认的持有必须保留并人工对账。若已停写且能确认切换前 Redis 租约与 SQL `used_slots` 精确一致，可显式调用 `enable_control_plane(backfill=True)` 导入持有；任何资源、token、consumer mutex 或槽位不匹配都会拒绝整个切换事务。切换是单向的，没有运行时自动 down-migration；回滚必须停写并恢复启用控制面前的备份。
+方法拒绝非 `sqlite/mysql + redis`、`fail_open=True` 或未排空池。目标池还必须 `acquire_mode="lease"`：控制面 v2 不支持 `stateless` 抽样模式（默认值），但切换到控制面这一步不校验它，看起来会成功，直到首次 `acquire()` 才抛 `BadConfig`；迁移前先 `reconfigure(acquire_mode="lease")` 并完成排空。默认不会从 Redis 快照和切换前 SQL 计数猜测 holding；无法确认的持有必须保留并人工对账。若已停写且能确认切换前 Redis 租约与 SQL `used_slots` 精确一致，可显式调用 `enable_control_plane(backfill=True)` 导入持有；任何资源、token、consumer mutex 或槽位不匹配都会拒绝整个切换事务。切换是单向的，没有运行时自动 down-migration；回滚必须停写并恢复启用控制面前的备份。
 
 ## 原子准入与恢复
 

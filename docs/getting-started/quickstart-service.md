@@ -1,6 +1,6 @@
 # 服务快速开始
 
-服务模式同时提供 REST API 与 Web 控制台。`purser serve` 不需要再手写 `create_app(Purser(...))`。
+服务模式同时提供 REST API 与 Web 控制台。`purser serve` 依据环境变量与命令行参数直接构建实例。
 
 ## 1. 启动服务
 
@@ -21,41 +21,43 @@ export PURSER_READONLY_KEY=reader-secret  # 同一请求头，只读角色
 
 配置密钥后，读写都需带 `Authorization: Bearer <key>`；写操作要求 admin 角色。**两个密钥都不配置时，仅回环连接对端可以匿名 admin 访问**；非回环连接返回 `401`，无效 token 也不会回退匿名。生产部署请始终配置 admin key。
 
+> 浏览器直接打开 `/` 或 `/docs` 不会携带自定义请求头：配置密钥后这两个地址同样会被 `401` 拦截，需要用浏览器插件注入 `Authorization`，或先在本机不配置密钥进入控制台。
+
 ## 2. 建池
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools \
   -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"name": "proxies", "kind": "proxy"}'
+  -d '{"name": "accounts", "kind": "account"}'
 ```
 
-`kind` 使用已注册的类型，例如内置的 `proxy` / `account`。自定义适配器需要先通过 `ps.register_adapter(...)` 注册（可用 `create_app(ps)` 自行组装应用）；`PURSER_POOLS_FILE` 只用于恢复已有池的配置，不会注册新适配器。
+`kind` 使用已注册的类型，例如内置的 `proxy` / `account`。本页用 `account` 演示（默认不联网验活，离线可跑）；`proxy` 池导入后会对 `example.com` 真实探测，假地址会进入隔离。自定义适配器需要先通过 `ps.register_adapter(...)` 注册（可用 `create_app(ps)` 自行组装应用）；`PURSER_POOLS_FILE` 只用于恢复已有池的配置，不会注册新适配器。
 
 ## 3. 导入资源
 
 控制台的 **添加资源** 适合单条录入；批量导入走 REST：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/pools/proxies/resources \
+curl -X POST http://127.0.0.1:8000/pools/accounts/resources \
   -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"records": [{"host": "1.2.3.4", "port": 8080}]}'
+  -d '{"records": [{"username": "alice"}]}'
 ```
 
-`import_validate` 默认 `auto`：这种小批量会在导入时同步验活，导入返回即可获取；大批量（>10 条）自动转后台验活任务，任务 id 就是导入报告里的 `batch_id`，首次获取会等待验活完成。也可显式传 `none` / `on_import` / `batch` 固定行为。
+`import_validate` 默认 `auto`：`account` 默认人工标记为主，导入返回即可获取；大批量（>10 条）自动转后台任务，任务 id 就是导入报告里的 `batch_id`。`proxy` 等需要联网验活的适配器会同步探测，失败进入 `QUARANTINED`。也可显式传 `none` / `on_import` / `batch` 固定行为。
 
 ## 4. 获取与归还
 
 控制台右栏的 **获取租约** 面板可以直接操作；业务代码用 REST：
 
 ```bash
-curl -X POST http://127.0.0.1:8000/pools/proxies/leases \
+curl -X POST http://127.0.0.1:8000/pools/accounts/leases \
   -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"consumer": "demo", "timeout": 10}'
 
-curl -X DELETE http://127.0.0.1:8000/pools/proxies/leases/<token> \
+curl -X DELETE http://127.0.0.1:8000/pools/accounts/leases/<token> \
   -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"outcome": "ok", "used": 1}'
@@ -71,8 +73,8 @@ pip install httpx
 from purser import HttpPurser
 
 async with HttpPurser("http://127.0.0.1:8000", api_key="admin-secret") as ps:
-    pool = await ps.ensure_pool("proxies", "proxy")
-    await pool.upsert([{"host": "1.2.3.4", "port": 8080}])
+    pool = await ps.ensure_pool("accounts", "account")
+    await pool.upsert([{"username": "alice"}])
     async with pool.lease(consumer="demo") as lease:
         print(lease.payload)
 ```

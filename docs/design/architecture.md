@@ -18,7 +18,7 @@ flowchart TB
         M["状态机 StateMachine"]
         AL["分配器 Allocator"]
         L["租约 LeaseManager + 租约回收器"]
-        H["验活 HealthManager"]
+        H["验活编排 ValidationService（pool/）"]
         Q["隔离与退避 Quarantine"]
         S["周期任务 PeriodicScheduler"]
         AU["审计 AuditLog"]
@@ -49,7 +49,7 @@ flowchart TB
 
 ## 存储层 × 协调层
 
-两个平面独立取值：**存储层**（`memory` / `sqlite` / `mysql`）保存资源主数据、状态、槽位计数、`version` CAS 与审计，丢失即业务事故；**协调层**（`memory` / `redis`）保存在途租约、心跳与唤醒，单实例可对账重建、多实例丢失可能重复占用。职责边界、丢失等级与选型见[数据平面与丢失语义](data-planes.md)。
+两个平面独立取值：**存储层**（`memory` / `sqlite` / `mysql`）保存资源主数据、状态、槽位计数与 `version` CAS，丢失即业务事故；**协调层**（`memory` / `redis`）保存在途租约、心跳与唤醒，单实例可对账重建、多实例丢失可能重复占用。审计由独立的 `AuditLog` 承载（默认进程内存，配置 `audit_path` 时落 SQLite 哈希链）。职责边界、丢失等级与选型见[数据平面与丢失语义](data-planes.md)。
 
 关键约束：
 
@@ -85,8 +85,8 @@ flowchart TB
 
 ## 代码组织
 
-- `facade/`：`Purser` 组合根与共享 helper；`pool/`：`ResourcePool` 数据面与管理面。
-- `core/`：状态机、分配器、租约、验活、隔离、事件、审计、用量账本。
+- `facade/`：`Purser` 组合根与共享 helper；`pool/`：`ResourcePool` 数据面（含验活编排 `ValidationService`）与管理面。
+- `core/`：状态机、分配器、租约、健康与探针护栏、隔离、事件、审计、用量账本。
 - `backends/`：存储与协调实现；`adapters/`：资源插件；`local/`：同机 IPC 调度。
 - `config.py` 与 `config_schema.py`：`PoolConfig`、字段 schema 与场景预设。
 

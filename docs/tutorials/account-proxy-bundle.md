@@ -12,38 +12,47 @@
 - 代理的 `tags` 带 `region:us`。
 
 ```python title="setup.py"
+import asyncio
+
 from purser import Purser
 
-ps = Purser()
 
-accounts = ps.create_pool(name="accounts", kind="account", acquire_mode="lease", lease_ttl=300)
-proxies = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=300)
+async def main() -> None:
+    ps = Purser()
 
-await accounts.upsert(
-    records=[
-        {
-            "id": "acct-us-1",
-            "username": "user-us-1",
-            "password": "secret",
-            "region": "us",          # 自定义 payload，MatchRule 会读它
-            "tags": ["region:us"],
-        },
-        {
-            "id": "acct-jp-1",
-            "username": "user-jp-1",
-            "password": "secret",
-            "region": "jp",
-            "tags": ["region:jp"],
-        },
-    ]
-)
+    accounts = ps.create_pool(name="accounts", kind="account", acquire_mode="lease", lease_ttl=300)
+    proxies = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=300)
 
-await proxies.upsert(
-    records=[
-        {"host": "1.2.3.4", "port": 8080, "tags": ["region:us", "http"]},
-        {"host": "5.6.7.8", "port": 1080, "protocol": "socks5", "tags": ["region:jp", "socks"]},
-    ]
-)
+    await accounts.upsert(
+        records=[
+            {
+                "id": "acct-us-1",
+                "username": "user-us-1",
+                "password": "secret",
+                "region": "us",          # 自定义 payload，MatchRule 会读它
+                "tags": ["region:us"],
+            },
+            {
+                "id": "acct-jp-1",
+                "username": "user-jp-1",
+                "password": "secret",
+                "region": "jp",
+                "tags": ["region:jp"],
+            },
+        ]
+    )
+
+    await proxies.upsert(
+        records=[
+            {"host": "1.2.3.4", "port": 8080, "tags": ["region:us", "http"]},
+            {"host": "5.6.7.8", "port": 1080, "protocol": "socks5", "tags": ["region:jp", "socks"]},
+        ]
+    )
+
+    await ps.close()
+
+
+asyncio.run(main())
 ```
 
 `region` 不是 `AccountResource` 的声明字段，因此会进入自定义 payload，通过 `resource.extra` 读取；`MatchRule` 查找 `from_field` 时先看类型化属性，再看 payload 键，所以直接写 `region` 即可。
@@ -117,7 +126,7 @@ async def run_job(ps, region: str = "us"):
 | --- | --- | --- |
 | 第二个成员超时 | 释放第一个成员，抛 `BundleAcquireFailed` | 返回已获取的成员 |
 | 一个成员都未获取到 | 抛 `BundleAcquireFailed` | 同样抛错 |
-| 匹配字段缺失 | 抛 `BadConfig`（锚点资源没有该字段） | 同左 |
+| 匹配字段缺失 | 抛 `BundleAcquireFailed`（`__cause__` 是锚点资源缺字段的 `BadConfig`） | 同左 |
 | 同一 `bundle_id` 重复获取 | 返回已持有的 bundle（幂等） | 同左 |
 
 `order="scarce_first"` 会优先获取候选更少的池，降低“占用热门资源后被稀缺资源阻塞”的概率；`match` 槽始终排在锚点之后。

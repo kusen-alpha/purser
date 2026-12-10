@@ -23,7 +23,7 @@
 
 - release 终态与 `usage_facts` 同事务写入，`UNIQUE(pool, token)` 防止重复记账；`used` / `slots` / `outcome` / `released_at` 是报表事实。
 - 查询保持只读；启用控制面的池启动后，由后台 worker 将待处理 fact UPSERT 到小时 rollup，再标记 `rolled_up_at`，崩溃重跑不会重复累加。
-- SQL 报表的 `window.capacity` 为 `null`，`retained` 是当前过滤范围内保留的 fact 数；rollup 不会替代报表所需的精确 retained facts。
+- SQL 报表的 `window.capacity` 为 `null`，`retained` 是所选池内保留的 fact 总数（不受 `since` / `until` 过滤）；rollup 不会替代报表所需的精确 retained facts。
 - `active` 分组读取 SQL 中 `prepared/active/releasing` holdings，而不是本地租约缓存；`pools` 的 `waiting` 当前为 `0`、`avg_health` 为 `null`。
 - `watermark` 是**连续已聚合前缀的 `released_at`**。只要仍有更早的未聚合 fact，水位就不能越过它；它不是最后一条 fact 的时间。
 - `pending_facts` 表示尚未聚合的 fact 数；启用控制面的池由后台 worker 持续聚合，部署时应监控该值与 worker 日志。
@@ -54,10 +54,9 @@ SQL 报表响应在内存账本公共字段之外增加：
   "watermark": 1731000100.0,
   "pending_facts": 0
 }
-}
 ```
 
-两类数据源都支持 `consumer|target|pool|kind` 分组，空键使用 `(anonymous)` / `(no target)`；`active` 与 `pools` 是实时快照，不受 `since` / `until` 影响，也不计入 `totals`。`truncated=true` 表示分组行被 `limit` 截断。长期数据应落入外部数仓，清理策略见[数据保留](../../guides/data-retention.md)。
+两类数据源都支持 `consumer|target|pool|kind` 分组，空键使用 `(anonymous)` / `(no target)`；`active` 与 `pools` 是实时快照，不受 `since` / `until` 影响，也不计入 `totals`。`retained` 是所选池内保留的 fact 总数，同样不受 `since` / `until` 过滤。`truncated=true` 表示分组行被 `limit` 截断。长期数据应落入外部数仓，清理策略见[数据保留](../../guides/data-retention.md)。
 
 ## 批量验活任务
 

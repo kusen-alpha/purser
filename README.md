@@ -6,18 +6,18 @@
 
 - **通用内核 + 适配器插件**：内核只关心状态机、调度、租约与后端一致性，不同资源的类型差异全部收敛到 `ResourceAdapter` 插件。
 - **异步优先**：全链路 `asyncio`，单事件循环内零锁竞争。
-- **后端可插拔**：`memory` 后端无需额外配置即可使用，`redis` 后端提供多实例共享与跨进程原子性，切换后端不需要修改业务代码。
+- **后端可插拔**：存储面（`memory` / `sqlite` / `mysql`）与协调面（`memory` / `redis`）独立选择；`memory` 开箱即用，`redis` 提供多进程共享租约与唤醒，切换后端不需要修改业务代码。
 
 ## 快速开始（嵌入式）
 
 ```bash
 python -m venv .venv
-.venv\Scripts\pip install pypurser   # 分发名 pypurser，导入名仍为 purser
+.venv/Scripts/pip install pypurser   # 分发名 pypurser，导入名 purser
 ```
 
-安装会自动带上 `cryptography`（密文字段）与 Windows 下的 `tzdata`；嵌入式内核与 `memory` 后端开箱即用。
+安装会自动带上 `cryptography`（密文字段）、`typing_extensions`（Python < 3.13）与 Windows 下的 `tzdata`；嵌入式内核与 `memory` 后端开箱即用。
 其余能力所需库按需自行安装（Redis 协调 `pip install "redis>=5"`、MySQL 存储 `pip install aiomysql`、
-服务端 `pip install fastapi uvicorn`），未安装且未使用不受影响。
+HTTP 门面 `pip install httpx`、服务端 `pip install fastapi uvicorn`），未安装且未使用不受影响。
 
 ```python
 import asyncio
@@ -36,6 +36,10 @@ async def main():
 
 asyncio.run(main())
 ```
+
+> 示例会真实探测 `example.com`：`1.2.3.4:8080` 无法通过验活。想离线验证流程，
+> 参照 [examples/quickstart.py](examples/quickstart.py) 注册一个 `validate()`
+> 恒为 OK 的自定义 `ResourceAdapter`。
 
 至此完成：首次 `acquire` 会自动启动运行时，结束时用 `await ps.close()`（或
 `async with ps:`）做清理。池默认 `acquire_mode="stateless"`：`acquire()` 返回
@@ -63,10 +67,6 @@ await pool.admin.maintain(name="validating_gc")
 > 显式传 `import_validate="on_import" | "batch" | "none"`；`none` 只入库，
 > 资源停在 `NEW`，要用 `await pool.admin.validate(rid=<id>)` 手动验活。详见
 > [导入与验活](docs/guides/import-and-validate.md)。
-
-> 示例里的 IP 是占位符：会真实验活，请替换成可达代理；想完全离线验证流程，
-> 参照 [examples/quickstart.py](examples/quickstart.py) 注册一个 `validate()`
-> 恒为 OK 的自定义 `ResourceAdapter`。
 
 > `close()` 之后再 acquire 会抛 `NotStarted`（可从顶层导入）；同一进程内重启
 > 不受支持，新建一个 `Purser` 即可。
@@ -109,8 +109,9 @@ if __name__ == "__main__":
 ```
 
 `worker(address, resource_types={"proxy": ProxyResource})` 后，跨进程的 `lease.resource` 会恢复为
-类型化对象（未注册时是通用 `Resource`）。所有租约对象都满足 `LeaseView` 协议
-（`token` / `pool` / `rid` / `payload` / `resource` / `used` / `outcome` / `expired()`），
+类型化对象（未注册时是通用 `Resource`）。所有租约对象都满足 `LeaseView` 协议的核心成员
+（`token` / `pool` / `rid` / `payload` / `resource` / `used` / `outcome` / `expired()`，
+另有 `consumer` / `slots` / `started_at` / `expires_at` / `priority` / `trace_id` / `target` / `tracked` 等），
 异步、同步、远端三种视图可以共用同一段只读代码。
 
 `release(..., outcome=...)` 同时接受 `UsageOutcome` 与字符串值（如 `"banned"`）。异常对象带
@@ -131,7 +132,7 @@ python -m purser.launcher serve
 
 ## 部署与配置
 
-`purser serve` 支持环境变量和命令行参数，无需再写 `create_app(Purser(...))`：
+`purser serve` 由环境变量与命令行参数驱动，无需手写 FastAPI 装配：
 
 ```bash
 # 单机持久化：sqlite 存主数据 + 内存做调度

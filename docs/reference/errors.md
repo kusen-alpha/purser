@@ -1,6 +1,6 @@
 # 错误处理
 
-所有异常继承 `PurserError`。常用异常可从 `purser` 顶层导入；控制面异常当前从 `purser.errors` 导入：
+所有异常继承 `PurserError`，均可从 `purser` 顶层导入（控制面与 `Scheduler*` 异常也一样，后者的定义在 `purser.local`）：
 
 ```python
 from purser import NotStarted, PoolExhausted, PurserError
@@ -29,6 +29,7 @@ except PurserError as exc:
 | `NoSuitableResource` | 候选存在但全部被请求级校验拒绝 | 调整 `target` / 探测配置 |
 | `ResourceBusy` | 定向获取等待超时 | 重试或换资源 |
 | `BundleAcquireFailed` | 跨池组合获取未完成，已获取的成员已回滚释放 | 补充资源、调整约束或改用 `best_effort` |
+| `BundleQuotaExceeded` | 组合准入被公平性限制拒绝，尚未占用任何成员 | 等待配额窗口或调高 `bundle_fairness` 限制 |
 | `LeaseConflict` | token 不匹配或乐观锁冲突 | 用最新租约状态重试 |
 | `LeaseExpired` | 租约已过期 | 续约或重新获取 |
 | `LeaseRevoked` | 租约被管理员强制撤销 | 停止使用该资源 |
@@ -51,7 +52,7 @@ except PurserError as exc:
 | `SchedulerTimeout` | 本地调度 IPC 在期限内未响应 | 检查调度进程负载与请求超时 |
 | `SchedulerProtocolError` | IPC 地址/消息格式非法或响应 id 不匹配 | 检查 `PURSER_LOCAL_SCHEDULER` 与消息格式 |
 
-`Scheduler*` 异常从 `purser.local` 导入，同样继承 `PurserError`。
+`Scheduler*` 异常定义在 `purser.local`，同样继承 `PurserError`，也可从 `purser` 顶层导入。
 
 ## REST 映射
 

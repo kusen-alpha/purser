@@ -60,6 +60,7 @@ curl -X POST http://127.0.0.1:8000/pools/proxies/leases \
       "rid": "r2",
       "consumer": "crawler-a",
       "slots": 1,
+      "tracked": true,
       "started_at": 1731000000.0,
       "expires_at": 1731000060.0,
       "priority": 0,
@@ -99,7 +100,7 @@ curl -X POST http://127.0.0.1:8000/pools/proxies/leases/<token>/renew \
   -d '{"used": 3}'
 ```
 
-请求体可选：`used` 上报当前已用次数，服务端只按最大值更新租约计数，重复或回退的上报不会改小。成功返回新的 `expires_at` 与当前 `used`；`use_limit` / `max_lease_duration` 用尽或 token 已丢失返回 `409`。同一 `Idempotency-Key` 重放首次成功响应并附 `replayed: true`。常规场景由心跳自动按 TTL/3 续约，手动续约用于长任务显式保活。
+请求体可选：`used` 上报当前已用次数，服务端只按最大值更新租约计数，重复或回退的上报不会改小。成功返回新的 `expires_at` 与当前 `used`；`use_limit` / `max_lease_duration` 用尽返回 `409`，token 已丢失返回 `404`。同一 `Idempotency-Key` 重放首次成功响应并附 `replayed: true`。常规场景由心跳自动按 TTL/3 续约，手动续约用于长任务显式保活。
 
 ## 归还
 

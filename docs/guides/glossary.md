@@ -80,7 +80,7 @@
 
 **Top-K** — 分配器只对前 K 个候选做加权随机，避免惊群；`top_k` 默认 8。
 
-**亲和（affinity）** — 按历史使用给同一消费者/键的资源加权；需要 `affinity_weight > 0`。Python `AcquireRequest.affinity` 支持，REST 请求体不接收该字段。
+**亲和（affinity）** — 按历史使用给同一消费者/键的资源加权；需要 `affinity_weight > 0`。Python `AcquireRequest.affinity` 与 REST 请求体的 `affinity` 字段均支持。
 
 **优先级（priority）** — 等待队列排序依据；开启 `preemptible` 后高优先级还可抢占低优先级租约。
 

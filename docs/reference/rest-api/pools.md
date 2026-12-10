@@ -39,7 +39,7 @@ curl -X POST http://127.0.0.1:8000/pools \
 
 ## 幂等获取或创建
 
-`POST /pools/ensure` 接受与创建池相同的请求体。池不存在时创建并返回 `created: true`；已存在时返回当前池与 `created: false`，忽略新的 `kind`、`config` 与 `profile`，与嵌入式 `ensure_pool()` 一致。
+`POST /pools/ensure` 接受与创建池相同的请求体。池不存在时创建并返回 `created: true`；已存在时要求 `kind` 与现有池一致（不同抛 `BadConfig` → `422`），返回当前池与 `created: false`，新的 `config` 与 `profile` 被忽略，与嵌入式 `ensure_pool()` 一致。
 
 ## 统计
 
@@ -81,6 +81,7 @@ curl -X PATCH http://127.0.0.1:8000/pools/proxies \
 
 即时重建分配器、校验门、心跳与调度参数。以下键不可在运行时修改，尝试修改返回 `422`：
 
+- `kind`
 - `storage`
 - `coordination`
 - `secret_fields`

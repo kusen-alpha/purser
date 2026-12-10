@@ -79,7 +79,7 @@
 - [ ] 停机前停止上游流量，让 `drain_timeout` 有机会等待归还；超时租约会被强制回收。
 - [ ] 升级采用滚动重启；确认新实例 `/readyz` 与 `/service` 正常后再摘旧实例。
 - [ ] 回滚包版本与配置一起回滚；密钥与后端 schema 不随包回滚。启用控制面后没有自动 down-migration，必须停写并恢复切换前整库、SQLite `.key`（如使用）与审计备份。
-- [ ] 启用控制面前已摘流量、停止所有现有写节点，确认 SQL 槽位、holdings、Redis/本地租约和 pending intent 均为空，并显式调用 `enable_control_plane()`；只有切换前 Redis 租约与 SQL 槽位精确一致时才使用 `backfill=True`，不启用隐式回填。
+- [ ] 启用控制面前已摘流量、停止所有现有写节点，确认 SQL 槽位、holdings、Redis/本地租约和 pending intent 均为空，并显式调用 `enable_control_plane()`；目标池已设为 `acquire_mode="lease"`（`stateless` 默认值不支持控制面，切换时不会报错）；只有切换前 Redis 租约与 SQL 槽位精确一致时才使用 `backfill=True`，不启用隐式回填。
 - [ ] 配置/manifest 兼容节点先 ready，再发布并切换数据库 head；确认所有实例追平后才摘旧节点。已演练 Redis 提示失效时的 5 秒轮询兜底。
 
 ## 7. 可观测性

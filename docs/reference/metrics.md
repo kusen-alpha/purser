@@ -31,7 +31,7 @@ print(ps.metrics.render_prometheus())
 <!-- catalog:metrics:start -->
 | 指标（`pool.<name>.` 之后） | 递增时机 | 用途 |
 | --- | --- | --- |
-| `acquire_total` | 每次调用 `acquire()`（含参数校验失败） | 获取请求总量，与成功量对比得到失败率 |
+| `acquire_total` | 每次调用 `acquire()`（未知关键字或请求构造失败不计数） | 获取请求总量，与成功量对比得到失败率 |
 | `lease_total` | 签发一条占用槽位的租约 | 成功获取量 |
 | `lease_untracked_total` | `acquire_mode="stateless"` 签发取样租约 | 无占用取样量 |
 | `release_total` | 成功归还一条租约 | 归还量 |
@@ -40,7 +40,7 @@ print(ps.metrics.render_prometheus())
 | `preempt_total` | 高优先级抢占成功 | 抢占次数 |
 | `fail_open_total` | 默认运行时协调层不可用且 `fail_open=True` | 降级次数，非零应立即告警；启用控制面后禁止该配置 |
 | `feedback_dropped_total` | 用量反馈多次 CAS 失败被丢弃 | 数据一致性风险，非零应排查 |
-| `affinity_read_fallback` | affinity 索引读取失败后回退扫描候选 | 持续增长说明共享索引异常或数据库负载过高 |
+| `affinity_read_fallback` | affinity 索引读取失败后回退本地历史打分 | 持续增长说明共享索引异常或数据库负载过高 |
 <!-- catalog:metrics:end -->
 
 这些计数器覆盖内核自身写入的指标。`Metrics.observe()` / `histograms` 是公开能力，但当前版本没有内置直方图观测点；自定义代码可以写入并在 `/metrics/snapshot` 中看到 `count` / `sum` / `min` / `max` / `avg`。
@@ -76,19 +76,21 @@ scrape_configs:
       - targets: ["purser-1:8000", "purser-2:8000"]
 ```
 
-服务暴露的文本以 `purser_` 开头。直方图输出 `<name>_count` 与 `<name>_sum`，不输出 bucket。
+服务暴露的文本以 `purser_` 开头。直方图输出 `purser_<name>_count` 与 `purser_<name>_sum`，不输出 bucket。
 
 ## 建议的告警
 
 没有绝对阈值，下面按“变化率”而非绝对值设计：
 
+指标名不含通配，按名前缀筛选用 `{__name__=~"purser_pool_.*_acquire_total"}` 这类正则选择器：
+
 | 现象 | 表达式思路 | 处理 |
 | --- | --- | --- |
-| 获取失败率高 | `rate(purser_pool_*_acquire_total[5m]) - rate(purser_pool_*_lease_total[5m])` 持续为正 | 看 `PoolExhausted` 过滤原因、扩容或缩短占用 |
-| 租约大量丢失 | `rate(purser_pool_*_lease_lost_total[5m]) > 0` | 检查心跳、事件循环阻塞、Redis 稳定性 |
-| 降级运行 | `increase(purser_pool_*_fail_open_total[5m]) > 0` | 协调层故障，立即处理 |
-| 反馈被丢弃 | `increase(purser_pool_*_feedback_dropped_total[5m]) > 0` | 存储 CAS 冲突或热点资源竞争 |
-| 重放异常多 | `rate(purser_pool_*_acquire_replayed[5m])` 突增 | 客户端超时重试或网络抖动 |
+| 获取失败率高 | `rate({__name__=~"purser_pool_.*_acquire_total"}[5m]) - rate({__name__=~"purser_pool_.*_lease_total"}[5m])` 持续为正 | 看 `PoolExhausted` 过滤原因、扩容或缩短占用 |
+| 租约大量丢失 | `rate({__name__=~"purser_pool_.*_lease_lost_total"}[5m]) > 0` | 检查心跳、事件循环阻塞、Redis 稳定性 |
+| 降级运行 | `increase({__name__=~"purser_pool_.*_fail_open_total"}[5m]) > 0` | 协调层故障，立即处理 |
+| 反馈被丢弃 | `increase({__name__=~"purser_pool_.*_feedback_dropped_total"}[5m]) > 0` | 存储 CAS 冲突或热点资源竞争 |
+| 重放异常多 | `rate({__name__=~"purser_pool_.*_acquire_replayed"}[5m])` 突增 | 客户端超时重试或网络抖动 |
 
 指标只回答“发生了多少次”，不回答“哪条资源、为什么”。定位个例要结合[事件](events.md)、`/metrics/snapshot` 与[审计](audit.md)。
 

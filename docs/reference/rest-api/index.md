@@ -7,7 +7,7 @@
 - 所有路径以 `/` 为根，服务默认 `http://127.0.0.1:8000`。
 - 只有 `/healthz`、`/readyz` 始终公开。`/metrics`、`/metrics/snapshot`、`/docs`、OpenAPI 文档、控制台静态页与所有业务路由均受认证规则保护。
 - `PURSER_API_KEY` 对应 **admin**，可读写并显式请求明文；`PURSER_READONLY_KEY` 对应 **readonly**，只能读，写操作返回 `403`。
-- 配置任一密钥后不再有匿名访问：缺失或无效 token 返回 `401`。本机携带无效或格式错误的 Bearer token 也返回 `401`，不会回退到匿名 admin。
+- 配置任一密钥后，匿名访问关闭：缺失或无效 token 返回 `401`。本机携带无效或格式错误的 Bearer token 也返回 `401`，不会回退到匿名 admin。
 - 两个密钥都未配置时，只有 TCP 连接对端为回环地址（`127.0.0.1` / `::1`）的请求可按匿名 **admin** 处理；非回环请求返回 `401`。服务不信任 `X-Forwarded-For`，代理地址头不能改变这个判断。
 - 写操作从 `X-Operator` 头读取操作者（缺省 `api`），并写入审计；该头是自报身份，不是鉴权依据。
 
@@ -54,7 +54,7 @@ HTTP 结果缓存的默认 TTL 为 600 秒，只有成功结果会写入缓存�
 | 系统与管理 | [Admin](admin.md) | `/`、`/docs`、`/openapi.json`、`/service`、`/metrics`、`/metrics/snapshot`、`/audit`、`/audit/verify`、`/adapters`、`/config/schema`、`/backup`、`/restore` |
 | 异步操作 | [Admin](admin.md) | `/operations/{intent_id}` |
 | 池 | [Pools](pools.md) | `/pools`、`/pools/ensure`、`/pools/{pool}`、`/pools/{pool}/drain`、`/pools/{pool}/recall`、`/pools/{pool}/maintenance/{task}` |
-| 资源 | [Resources](resources.md) | `/pools/{pool}/resources`、`/pools/{pool}/generate`、`/pools/{pool}/batches`、`/pools/{pool}/resources/{rid}`、`/pools/{pool}/resources/{rid}/{action}`、`revoke`、`move` |
+| 资源 | [Resources](resources.md) | `/pools/{pool}/resources`、`/pools/{pool}/generate`、`/pools/{pool}/batches`、`/pools/{pool}/resources/{rid}`、`/pools/{pool}/resources/{rid}/{action}`、`revoke`、`move`、`switch`、`/pools/{pool}/apply-defaults` |
 | 租约 | [Leases](leases.md) | `/pools/{pool}/leases`、`/pools/{pool}/leases/{token}`、`/pools/{pool}/leases/{token}/renew`、`/pools/{pool}/bundles/{bundle_id}/release`、`/pools/{pool}/bundles/gc` |
 | 事件 | [Events](events.md) | `/events`、`/events/history`、`/pools/{pool}/events`、`/pools/{pool}/events/history` |
 | 报表与验活 | [Reports](reports.md) | `/reports/usage`、`/pools/{pool}/validate-jobs`、`/pools/{pool}/validate-jobs/{id}` |

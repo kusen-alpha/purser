@@ -58,7 +58,7 @@
         ps.close()
     ```
 
-`SyncPurser` 与 `SyncPool` 都支持上下文管理器；`SyncPool.lease()` 是 `@contextmanager`，退出时自动归还。`SyncLease` 本身是快照代理，不是上下文管理器；不用 `with` 时记得在 `finally` 中 `release()` 并 `ps.close()`。
+`SyncPurser` 支持上下文管理器；`SyncPool.lease()` 是 `@contextmanager`，退出时自动归还。`SyncPool` 本身不实现 `with`，`SyncLease` 是快照代理，也不是上下文管理器；不用 `with` 时记得在 `finally` 中 `release()` 并 `ps.close()`。
 
 ## 线程池示例 {#threadpool}
 

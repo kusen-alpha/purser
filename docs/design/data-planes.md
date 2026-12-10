@@ -6,8 +6,10 @@ Purser 把“资源是什么”和“资源现在被谁占着”拆成两个平�
 
 | 平面 | 实现 | 保存内容 | 谁是权威 |
 | --- | --- | --- | --- |
-| 存储层（storage） | `memory` / `sqlite` / `mysql` | 资源主数据、重要状态、槽位计数、`version` CAS、审计 | 长期权威；丢失即业务事故 |
-| 协调层（coordination） | `memory` / `redis` | 默认协调路径的在途租约、心跳、等待唤醒、校验缓存；控制面的可重建投影与唤醒 | 默认协调路径中是运行期租约权威；控制面中 SQL 是权威 |
+| 存储层（storage） | `memory` / `sqlite` / `mysql` | 资源主数据、重要状态、槽位计数、`version` CAS | 长期权威；丢失即业务事故 |
+| 协调层（coordination） | `memory` / `redis` | 默认协调路径的在途租约、心跳、等待唤醒；控制面的可重建投影与唤醒 | 默认协调路径中是运行期租约权威；控制面中 SQL 是权威 |
+
+请求级校验缓存（`check_cache_ttl`）是进程内 dict，不进入任何平面。
 
 两个平面独立取值，行为测试按 存储 × 协调 的笛卡尔积运行。参见[架构](architecture.md)与[多实例部署](../guides/multi-instance.md)。
 
@@ -17,7 +19,7 @@ Purser 把“资源是什么”和“资源现在被谁占着”拆成两个平�
 
 ### 1. 存储层丢失：业务事故
 
-资源 ID、类型化 payload、状态、配额、密文、审计都在存储里。丢失后无法从协调端重建，只能靠[备份与恢复](../guides/operations.md)。
+资源 ID、类型化 payload、状态、配额、密文都在存储里；审计在独立的 `AuditLog`（默认进程内存，`audit_path` 落 SQLite 哈希链）。存储丢失后无法从协调端重建，只能靠[备份与恢复](../guides/operations.md)。
 
 - `sqlite` 适合单机持久化，仍需备份文件。
 - `mysql` 适合已有数据库基建的多实例部署。

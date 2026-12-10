@@ -27,9 +27,9 @@ Purser(
 | `coordination` | `"memory"` / `"redis"` | `"memory"` | 池的默认协调层 |
 | `mysql_url` / `mysql_connection` | <code>str &#124; None</code> / 连接或连接池 | `None` | MySQL 连接串，或直接注入 `aiomysql` 连接/连接池 |
 | `redis_url` / `redis_client` | <code>str &#124; None</code> / `Redis` | `None` | Redis 连接串，或注入 `redis.asyncio.Redis` 实例 |
-| `sqlite_path` | <code>str &#124; Path &#124; None</code> | `None` | SQLite 文件路径；`storage="sqlite"` 时必填，不会静默退回内存 |
-| `audit_path` | <code>str &#124; Path &#124; None</code> | `None` | 非空时审计哈希链同时写入该 SQLite 文件，重启后恢复并继续校验 |
-| `secret_key` | <code>str &#124; bytes &#124; None</code> | `None` | payload 加密主密钥；缺省读取 `PURSER_SECRET_KEY`，sqlite 下可从 key 文件加载 |
+| `sqlite_path` | <code>str &#124; None</code> | `None` | SQLite 文件路径；`storage="sqlite"` 时必填，不会静默退回内存 |
+| `audit_path` | <code>str &#124; None</code> | `None` | 非空时审计哈希链同时写入该 SQLite 文件，重启后恢复并继续校验 |
+| `secret_key` | <code>bytes &#124; None</code> | `None` | payload 加密主密钥（16/24/32 字节）；缺省读取 `PURSER_SECRET_KEY`（原始字节或 base64 字符串），sqlite 下可从 key 文件加载 |
 | `secret_key_id` | `str` | `"1"` | 当前密文标识 |
 | `previous_secret_keys` | 映射或 `None` | `None` | 轮换期旧密钥表 |
 | `default_adapters` | `"global"` / `"builtin"` / `"none"` | `"global"` | `global` = 内置 `proxy` / `account` + 全局注册适配器；`builtin` = 只装内置；`none` = 空注册表 |
@@ -243,12 +243,26 @@ def register_adapter(self, adapter: ResourceAdapter) -> None: ...
 
 **参数**：`adapter` 为实现了 `ResourceAdapter` 契约的实例。
 
-**返回与异常**：返回 `None`。`kind` 必须非空；同一 `kind` 再次注册会覆盖先前实例；进程隔离冲突抛 `IsolationConflict`。
+**返回与异常**：返回 `None`。`kind` 必须非空；同 `kind` 已有池时抛 `BadConfig`（先删除这些池再注册）；无池时替换注册表条目；进程隔离冲突抛 `IsolationConflict`。
 
 **示例**
 
 ```python
-ps.register_adapter(adapter=MyAdapter())
+from dataclasses import dataclass
+
+from purser import Resource, ResourceAdapter
+
+
+@dataclass
+class MyResource(Resource):
+    kind: str = "my-kind"
+
+
+class MyAdapter(ResourceAdapter[MyResource]):
+    resource_class = MyResource
+
+
+ps.register_adapter(MyAdapter())
 ```
 
 **注意**：内置 `proxy` / `account` 已在构造时注册。已存在的池继续持有创建时的适配器实例，不会被后续同 `kind` 注册替换。插件契约见[Resource / ResourceAdapter](resources.md)。
@@ -344,7 +358,7 @@ async def release_bundle(
 
 **返回**：`None`。成员按获取的逆序归还。
 
-`gc_bundles()` 由 `bundle_gc_interval` 周期执行，手动调用仅用于崩溃恢复；返回各回收任务的计数。
+`bundle_mode="two_phase"` 或配置了 `bundle_fairness` 时，`gc_bundles()` 由 `bundle_gc_interval` 周期执行；`rollback` 且无公平配额时仅手动调用（用于崩溃恢复）。返回各回收任务的计数。
 
 ## 用量报表
 
@@ -396,7 +410,7 @@ report = await ps.report_usage(
 )
 ```
 
-**注意**：默认运行时历史来自有界内存账本，每次归还或强制撤销记一行，进程重启后清空；启用控制面后历史来自 SQL usage facts/rollups。两类数据源下 `active` 与 `pools` 都是实时快照，不受历史账本容量影响。所选池为混合池时不静默混合数据源。
+**注意**：本方法的历史始终来自有界内存账本（`usage_ledger_size`），每次归还或强制撤销记一行，进程重启后清空；`active` 与 `pools` 是实时快照，不受账本容量影响。REST `GET /reports/usage` 在所选池全部启用控制面时改从 SQL usage facts/rollups 汇总，混合部署回退到内存账本。
 
 ## 备份与恢复
 

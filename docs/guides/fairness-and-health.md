@@ -15,7 +15,7 @@
 默认分配器 `health`：
 
 ```text
-score = health*w_health + age*w_age - load*w_load + preference + affinity + jitter
+score = health*w_health + age*w_age - load*w_load + preference*w_preference + affinity*w_affinity + jitter*w_jitter
 ```
 
 | 权重 | 默认 | 含义 |
@@ -87,7 +87,7 @@ class CheapestFirst(Allocator):
 - 默认 `base=30s`、`cap=1800s`、`jitter=10s` 指数退避。
 - `max_failures=3`；24 小时试用期内阈值减半，首次失败不直接封禁。
 - `unban_mode=mixed`：`unban_after=86400s` 后自动转 `VALIDATING`，也支持人工 `unban`。
-- 适配器上报的风险类结果按策略处理，不等同于“直接封禁”：以代理适配器为例，`CAPTCHA` 计入站点失败并触发冷却，`BANNED` 结果才走失败计数/阈值升级。
+- 适配器上报的风险类结果按策略处理，不等同于“直接封禁”：以代理适配器为例，`CAPTCHA` 只按 `target` 记入站点失败索引（在 `site_failure_ttl` 内影响候选过滤），不改变状态、不写健康分；`RATE_LIMITED` 才写冷却时间；`BANNED` 结果才走失败计数/阈值升级。
 
 ## 站点失败索引
 

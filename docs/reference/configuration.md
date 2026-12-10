@@ -17,13 +17,15 @@
 | `PURSER_READONLY_KEY` | REST 只读密钥 | — |
 | `PURSER_POOLS_FILE` | 启动时恢复池配置的 JSON 文件 | — |
 | `PURSER_ALLOW_SHARED_BACKENDS` | 仅测试脚手架：放宽同进程后端身份校验 | 未设置 |
+| `PURSER_LOCAL_SCHEDULER` | 本地调度进程的 IPC 地址（含 `authkey` 的 JSON），由 `ProcessPurser.env()` 发布、worker 缺省读取 | — |
 
 `purser serve` 的参数优先于环境变量。多实例必须同时设置 `PURSER_COORDINATION=redis`。
 
-`PURSER_SECRET_KEY` 未设置且使用 SQLite 时，密钥从 `<db 路径>.key` 读取；仅当该文件
-不存在时才创建。文件存在但不可读、损坏或写不进去会直接抛 `BadConfig`，不会静默
-换钥。两者都没有时生成临时密钥；敏感字段首次实际加密时记录一次 warning，该密钥
-不跨重启。
+密钥优先级：构造参数 `secret_key` → `<sqlite_path>.key` 侧车文件 → `PURSER_SECRET_KEY`
+→ 临时密钥。只要给了 `sqlite_path`，侧车文件就优先于环境变量，`PURSER_SECRET_KEY`
+不会被读取。侧车文件不存在时才创建；文件存在但不可读、损坏或写不进去会直接抛
+`BadConfig`，不会静默换钥。全部缺省时生成临时密钥；敏感字段首次实际加密时记录一次
+warning，该密钥不跨重启。
 
 ## PoolConfig
 
@@ -59,8 +61,8 @@ cfg = PoolConfig.from_dict({"kind": "proxy", "profile": "basic", "lease_ttl": 12
 
 REST 与浏览器控制台使用同一份契约：`GET /config/schema` 返回字段、分组、可空性、可修改性和预设；
 `POST /pools` 接受 `profile` 与 `config`，`PATCH /pools/{pool}` 中字段缺省表示不变、`null` 表示清空
-（仅限可空字段）。创建后不可修改的字段为 `storage`、`coordination`、`secret_fields` 与
-`event_queue_size`。池级 `event_queue_size` 控制该池独立的事件队列与历史容量；池事件还会同步镜像到
+（仅限可空字段）。创建后不可修改的字段为 `kind`、`storage`、`coordination`、`secret_fields`
+与 `event_queue_size`。池级 `event_queue_size` 控制该池独立的事件队列与历史容量；池事件还会同步镜像到
 进程级 `Purser.bus`，供跨池订阅使用。
 
 ### 调度与分配
@@ -131,7 +133,7 @@ REST 与浏览器控制台使用同一份契约：`GET /config/schema` 返回字
 | `expired_retention` | `None` | 过期资源保留时长（秒）；`None` 关闭 `expire_gc`，设置后过期超过该时长的资源由 `expire_gc` 自动归档 |
 | `cooldown_after_release` | `0.0` | 归还后冷却 |
 | `cooldown_consumer_only` | `False` | 只冷却原消费者 |
-| `quota_cooldown` | `0.0` | `usage_quota` 用尽后的冷却秒数；到期由 `quota_reset` 维护任务自动复位为 `IDLE`（`used_count` 清零）。`0` 保持原“扫批即复位”行为 |
+| `quota_cooldown` | `0.0` | `usage_quota` 用尽后的冷却秒数；到期由 `quota_reset` 维护任务自动复位为 `IDLE`（`used_count` 清零）。`0` 表示每轮 `quota_reset` 扫描即复位（不等待冷却） |
 
 ### 生命周期
 
@@ -165,7 +167,7 @@ REST 与浏览器控制台使用同一份契约：`GET /config/schema` 返回字
 
 !!! warning "storage / coordination 只能在建池时确定"
 
-    `PATCH /pools/{pool}` 不能修改：`secret_fields`、`event_queue_size`。`storage` / `coordination` 属于部署层，修改会返回 `422`；原样回传当前值则被忽略。需要换后端时重建资源池，见[多实例部署](../guides/multi-instance.md)。
+    `PATCH /pools/{pool}` 不能修改：`kind`、`secret_fields`、`event_queue_size`。`storage` / `coordination` 属于部署层，修改会返回 `422`；上述字段原样回传当前值则被忽略。需要换后端时重建资源池，见[多实例部署](../guides/multi-instance.md)。
 
     `PoolConfig` 不包含 `schema_version`；传入该字段会被视为未知配置。备份文档的顶层 `schema_version` 表示备份格式版本，与池配置无关。
 

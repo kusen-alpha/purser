@@ -37,8 +37,8 @@ for event in ps.bus.history(after_seq=100, limit=50):
     ...
 ```
 
-- 监听器必须是异步函数或返回 awaitable；同步回调会抛异常。
-- 单个监听器超时（默认 5 秒）或连续失败会被暂停 10 秒；`bus.dropped` 记录丢弃数。
+- 监听器必须是异步函数；同步回调的返回值被静默忽略。
+- 单个异步监听器超时（默认 5 秒），连续两次超时会被暂停 10 秒；监听器抛异常只计入 `bus.dropped`，不会触发暂停。
 - 默认运行时中，每个池有独立的 `pool.bus`，其事件队列与历史容量来自该池的 `event_queue_size`（默认 10000）。队列满时最旧的事件被淘汰。
 - 默认运行时的池事件会同步镜像到进程级 `ps.bus`，因此 `ps.bus.subscribe()` 仍可订阅全部池，`pool.bus` 则只包含该池事件。两条总线的 `seq` 独立计数；默认运行时 REST/SSE 的池级游标使用 `pool.bus.seq`。
 
@@ -54,13 +54,13 @@ for event in ps.bus.history(after_seq=100, limit=50):
 | `expired` | 资源 | — | 资源到期（`expires_in` / `expires_at`） |
 | `health_reported` | 资源 | `alive` / `latency_ms` / `error` | 每次验活产生健康样本 |
 | `import_finished` | 资源 | `report` | 导入结束，`report` 是 `ImportReport.to_dict()` |
-| `lease_acquired` | 租约 | `consumer` / `slots` / `target` / `token` / `rid` / `trace_id`；stateless 额外带 `tracked: false` | 租约签发成功 |
+| `lease_acquired` | 租约 | `consumer` / `slots` / `target`；stateless 额外带 `tracked: false`；`rid` / `trace_id` 在事件信封 | 租约签发成功 |
 | `lease_expired` | 租约 | `consumer` | reaper 回收过期租约 |
 | `lease_lost` | 租约 | `reason`（可选） | 协调端 token 消失或心跳被拒 |
 | `lease_preempted` | 租约 | `by` / `priority` / `victim_priority` | 高优先级请求抢占低优先级租约 |
 | `lease_prepared` | 租约 | `token` / `rid` / `consumer` / `slots` / `fence` / `status` / `resource_fence` / `trace_id` | SQL 已提交 prepared holding；不是客户端已可见的 acquired 事件 |
 | `lease_reconciled` | 租约 | `reason` / `used_slots` | 启动对账重置孤儿租约 |
-| `lease_released` | 租约 | `outcome` / `consumer` / `used`；SQL 持久事件另带 `fence` / `resource_fence` / `resource_returned`；stateless 额外带 `tracked: false` | 租约归还成功 |
+| `lease_released` | 租约 | `outcome` / `consumer`；stateless 额外带 `tracked: false`；`used` 只进用量记录；SQL 持久事件另带 `used` / `fence`（即 resource_fence）/ `resource_returned` | 租约归还成功 |
 | `lease_revoked` | 租约 | `reason` | 管理员强制撤销租约 |
 | `pool_created` | 池 | — | 池创建成功 |
 | `pool_deleted` | 池 | `removed` / `forced` | 池删除完成 |

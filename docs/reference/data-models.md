@@ -69,11 +69,12 @@
 | `priority` | `int` | 获取优先级 |
 | `use_limit` / `used` | `int \| None` / `int` | 次数上限与已用 |
 | `trace_id` | `str \| None` | 追踪 id |
+| `tracked` | `bool` | 是否有持久化跟踪记录（stateless 租约为 `false`） |
 | `outcome` | `UsageOutcome` | 归还结果 |
 | `payload` | `dict \| None` | 获取时 payload 副本 |
 | `resource` | `Resource \| None` | 本进程类型化快照；跨进程可能为 `None` |
 
-REST 的租约视图只包含上表除 `pool`、`heartbeat_at`、`resource` 之外的字段；`replayed` 只出现在幂等重放的响应信封上，不在租约对象里。以 OpenAPI 为准。
+REST 的租约视图包含上表除 `pool`、`heartbeat_at`、`resource` 之外的字段；其中 `payload` 对非 admin 调用方默认掩码。`replayed` 只出现在幂等重放的响应信封上，不在租约对象里。以 OpenAPI 为准。
 
 ## `PoolStats`
 

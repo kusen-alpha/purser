@@ -1,6 +1,6 @@
 # 协议与门面契约
 
-Purser 用三个结构化 `Protocol` 描述“不同运行时应该长什么样”。它们不是基类，不要求继承；只用于类型检查与契约测试。源码在 [`purser/protocols.py`](https://github.com/kusen-alpha/purser/blob/master/purser/protocols.py)。
+Purser 用三个结构化 `Protocol` 描述“不同运行时应该长什么样”。它们不是基类，不要求继承；只用于类型检查与契约测试。`LeaseView` 定义在 `purser/core/resource.py`，`purser/protocols.py` 只做 import 复用与汇总导出。
 
 ## `LeaseView`
 

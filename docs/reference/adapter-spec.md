@@ -33,7 +33,7 @@ from purser import load_adapter
 adapter = load_adapter(spec)   # 等价于 import 后 MyAdapter(**kwargs)
 ```
 
-`load_adapter()` 也接受映射 `{"path": ..., "kwargs": {...}}`。导入失败、路径格式错误、构造参数不匹配都会抛 `BadConfig`。
+`load_adapter()` 也接受映射 `{"path": ..., "kwargs": {...}}`。spec 形状、路径格式错误与缺 `kind` 抛 `BadConfig`；导入失败、属性缺失、构造参数不匹配按 Python 原生异常抛出（`ModuleNotFoundError` / `AttributeError` / `TypeError`）。
 
 ## 远程注册
 
@@ -43,7 +43,7 @@ from purser import AdapterSpec
 ps.register_adapter(adapter=AdapterSpec.of(MyAdapter, region="cn"))
 ```
 
-`register_adapter()` 在远程/进程门面上接受四类目标：
+`ProcessPurser` / `SyncProcessPurser` 的 `register_adapter()` 接受四类目标；`RemotePool` / `HttpPurser` 不暴露该方法：
 
 | 目标 | 行为 |
 | --- | --- |
@@ -59,11 +59,19 @@ ps.register_adapter(adapter=AdapterSpec.of(MyAdapter, region="cn"))
 `@register_default_adapter` 注册的是**进程级默认目录**，之后创建的每个 `Purser` 会各自实例化一份：
 
 ```python
-from purser import register_default_adapter
+from dataclasses import dataclass
+
+from purser import ProxyAdapter, ProxyResource, register_default_adapter
+
+
+@dataclass
+class MyProxyResource(ProxyResource):
+    kind: str = "my_proxy"
+
 
 @register_default_adapter(probe_targets=["https://example.com"])
 class MyProxyAdapter(ProxyAdapter):
-    """kind 继承自 ProxyResource，无需（也不能）在适配器里声明。"""
+    resource_class = MyProxyResource  # kind 由该资源类的 dataclass 默认值派生
 ```
 
 - `kind` 必须全局唯一，不能与内置 `proxy` / `account` 或已注册条目重复。

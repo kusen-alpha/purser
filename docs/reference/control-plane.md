@@ -23,10 +23,8 @@ SQLite/MySQL 是唯一权威：资源主数据、`used_slots`、`consumer_holdin
 
 Redis 使用 `purser:cp:v2:{pool}:...` 命名空间，保存：
 
-- `lease:{token}`：租约状态、intent、resource fence、owner generation 与到期时间；
-- 可重建索引与 `intent:{intent_id}` 执行缓存；
-- `config:{pool}` 的版本提示；
-- `wake:{pool}`、`config:{pool}`、`jobs:{pool}` 的 Pub/Sub 唤醒。
+- `lease:{token}`：租约投影（状态、intent、resource fence、owner generation 与到期时间）；
+- 只发布的 Pub/Sub 通道 `config` / `wake` / `events`，消息只携带 pool/version/cursor 等提示。
 
 Redis 消息只携带 pool/version/id 等提示，消费者必须回数据库读取。`Reconciler` 不选主：每个实例都可修复数据库不变量、接管过期 intent，并只按数据库中 `prepared/active/releasing` 的 holding 重建投影。重建校验 token/intent/fence，不用旧 Redis 记录复活已终态的租约。
 
@@ -52,7 +50,7 @@ version = await pool.enable_control_plane()  # 成功返回 2
 
 !!! danger "默认不猜测回填，也没有自动 down-migration"
 
-    `enable_control_plane()` 默认要求切换前租约完全排空，不会从 Redis 快照或切换前 SQL `used_slots` 猜测 holding。停写后若 Redis 租约与 SQL 槽位精确一致，可显式使用 `await pool.enable_control_plane(backfill=True)`；切换事务会校验资源、token、consumer mutex 和每个资源的槽位总和，任一不匹配都拒绝整个回填。控制面切换是单向的；回滚必须停写并恢复切换前备份，运行时不会自动删除控制面表或切回默认协调路径。未启用控制面的默认运行时行为不变。
+    `enable_control_plane()` 默认要求切换前租约完全排空，不会从 Redis 快照或切换前 SQL `used_slots` 猜测 holding。停写后若 Redis 租约与 SQL 槽位精确一致，可显式使用 `await pool.enable_control_plane(backfill=True)`；切换事务会校验资源、token、consumer mutex 和每个资源的槽位总和，任一不匹配都拒绝整个回填。控制面切换是单向的；回滚必须停写并恢复切换前备份，运行时不会自动删除控制面表或切回默认协调路径。默认协调路径不读取控制面表。
 
 ## Intent 与 Holding
 
@@ -95,11 +93,12 @@ SQL 提交后、Redis confirm 前后或适配器钩子前后崩溃，都由数�
   "status": "ready",
   "checks": [{"name": "pool.proxies", "status": "ok", "detail": {"reconciled": true}}],
   "pools": ["proxies"],
-  "checked_at": 1764000000.0
+  "checked_at": 1764000000.0,
+  "watermark": 1764000000.0
 }
 ```
 
-当前 `ReadinessChecker` 的预算为：单次数据库探针/池状态/心跳写 `500ms`，Redis PING `300ms`，总预算 `1s`，报告缓存 `1s`。检查项包括 schema 版本、数据库时钟偏差与 pending intent、Redis 可达性、池启动/对账、pool binding、本地配置版本、adapter manifest 与实例心跳。时钟偏差大于 `1s` 为 warning、大于 `5s` 为 error；pending intent 大于 `1000` 为 warning；任一 error 返回 503。
+当前 `ReadinessChecker` 的预算为：单次数据库探针/池状态/心跳写 `500ms`，Redis PING `300ms`，总预算 `1s`，报告缓存 `1s`。检查项包括 schema 版本、数据库时钟偏差与 pending intent、Redis 可达性、池启动/对账、pool binding、本地配置版本、adapter manifest 与实例心跳。协议版本分支：`< 1` 报 error（跳过后续检查）、`> 2` 报 error、`== 1` 仅 warning；config/adapter 比对只在 `protocol == 2` 时执行。时钟偏差大于 `1s` 为 warning、大于 `5s` 为 error；pending intent 大于 `1000` 为 warning；任一 error 返回 503。
 
 Pub/Sub 中断不等于事件丢失：消费者可用数据库轮询降级。报表聚合延迟应告警，但不能伪造“报表已追平”。当前 readiness 探针执行 Redis PING，不把 Lua 调用或报表 worker 延迟单独列为强制检查项。
 
@@ -108,15 +107,15 @@ Pub/Sub 中断不等于事件丢失：消费者可用数据库轮询降级。报
 `ConfigStore` 的数据库契约已实现：
 
 - `pool_config_versions` 保存不可变 `config_json`、`config_hash`、`base_version` 与 adapter manifest；
-- 同池同 hash 复用已有版本；`draft -> published -> superseded`；
+- 版本身份为 `(pool, config_hash, adapter_manifest_id)` 三元组：同池同 hash 且同 manifest 复用已有版本，hash 相同但 manifest 不同则新建版本；`draft -> published -> superseded`；
 - `pool_config_heads.current_version` 是唯一发布权威，`publish(..., expected_current_version=...)` 使用 CAS，冲突抛 `VersionConflict`；
 - `AdapterManifest.protocol_version` 固定 artifact/schema hash、协议版本、能力、内核版本范围与 active/retired 状态；
-- `ConfigPoller` 串行应用更新版本，立即轮询并以 `5s +/- 0.5s` 抖动兜底；Redis 只发版本提示，迟到/重复/伪造提示都不能回滚本地版本；
+- `ConfigPoller` 串行应用更新版本，立即轮询并以 `4.5–5s` 抖动（上界钳制 5s）兜底；Redis 只发版本提示，迟到/重复/伪造提示都不能回滚本地版本；
 - `control_instances` 单调记录各实例已应用版本，用于滚动升级确认。
 
 !!! info "运行时已接线"
 
-    `ResourcePool.publish_config()` 写入数据库 head；池启动时先加载 head，再进入 ready。运行中由 Redis Pub/Sub 提示唤醒，并以 `5s +/- 0.5s` 数据库轮询兜底；`acquire()` 和 waiter 服务前都会校验本地配置与数据库 head，不兼容时失败关闭。pools JSON 只作为 bootstrap，不能覆盖数据库 head。
+    `ResourcePool.publish_config()` 写入数据库 head；池启动时先加载 head，再进入 ready。运行中由 Redis Pub/Sub 提示唤醒，并以 `4.5–5s` 数据库轮询兜底；`acquire()` 和 waiter 服务前都会校验本地配置与数据库 head，不兼容时失败关闭。pools JSON 只作为 bootstrap，不能覆盖数据库 head。
 
 滚动升级要求：
 

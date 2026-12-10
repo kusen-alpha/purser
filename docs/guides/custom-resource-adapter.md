@@ -63,7 +63,10 @@ class SmsAdapter(ResourceAdapter[SmsResource]):
 ```
 
 ```python
-await pool.upsert(records=[{"id": "sms-001", "phone": "+8613800138000", "retries": 2}])
+async def load_sms(pool):
+    await pool.upsert(
+        records=[{"id": "sms-001", "phone": "+8613800138000", "retries": 2}]
+    )
 ```
 
 `phone`、`retries` 会落在类型化字段上；若 spec 里出现未声明字段（如 `note`），会进入 `resource.extra`。需要自定义 id（如 `proxy://host:port`）或非一对一映射时，覆盖 `generate`。

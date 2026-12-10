@@ -17,7 +17,7 @@
 
 默认权重见 `Weights`：`health=1.0`、`age=0.15`、`load=0.30`、`preference=0.0`、`affinity=0.0`、`jitter=0.05`。
 
-失败路径：空池立即 `PoolEmpty`；定向资源配额耗尽，或池内可分配资源全部为 `QUOTA_EXHAUSTED` 时立即 `QuotaExceeded`；其余有资源但暂时不可满足的情况进入公平队列，超时 `PoolExhausted`（消息携带各状态数量）。
+失败路径：空池立即 `PoolEmpty`；定向资源配额耗尽，或池内全部资源均为 `QUOTA_EXHAUSTED` 时立即 `QuotaExceeded`（混有其他状态则进入等待）；其余有资源但暂时不可满足的情况进入公平队列，超时 `PoolExhausted`（消息携带各状态数量）。
 
 ## 2. 租约：token + 心跳 + 回收器
 
@@ -37,14 +37,14 @@
 - 等待者被取消、池关闭或资源状态变化时必须被清扫，不能留下“残留等待者”。
 - `PoolEmpty`（完全没有资源）与 `PoolExhausted`（暂时不可满足）语义分开：前者立即失败，后者才等待。
 
-不变量：**等待者不会因并发取消而泄漏槽位**；`_commit` 在任意点被取消都会回滚已占槽位并注销协调租约。
+不变量：**等待者不会因并发取消而泄漏槽位**；协调租约注册之后的取消点都会回滚已占槽位并注销协调租约。
 
 ## 4. 隔离与封禁：先隔离，最后才封
 
 - 退避时长：`min(cap, base*2^(n-1)) + jitter`；默认 `base=30s`、`cap=1800s`、`jitter=10s`。
 - 默认 `max_failures=3`；24 小时试用期内阈值减半，且**首次失败绝不直接封禁**。
 - `unban_mode=mixed`：`unban_after=86400s` 后自动转 `VALIDATING`，也可人工 `unban`。
-- 使用中被风控（如 CAPTCHA）可直达 `BANNED`，与“验活失败”区分。
+- 使用中被风控（如 CAPTCHA）先记站点失败；`UsageOutcome=BANNED` 走隔离升级路径，连续失败达阈值才 `BANNED`，与“验活失败”共享同一阈值判定。
 
 不变量：**处罚性状态（BANNED）必须有显式原因与审计**；隔离是默认路径，封禁是升级路径。
 
@@ -81,7 +81,7 @@
 
 | 参数 | 默认 | 影响 |
 | --- | --- | --- |
-| `allocator` | `health` | `rotate` / `least` / `priority` |
+| `allocator` | `health` | `rotate` / `least` / `priority` / `random` |
 | `top_k` | `8` | 随机候选数 |
 | `weights` | 见上 | 健康/空闲/负载/偏好/亲和/抖动 |
 | `lease_ttl` | `60s` | 租约寿命 |

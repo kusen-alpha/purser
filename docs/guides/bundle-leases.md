@@ -98,7 +98,7 @@ async with ps.bundle(
     proxy = bundle.member(pool="proxies")
 ```
 
-同步代码用 `SyncPurser`，方法同名：
+同步代码用 `SyncPurser`，提供 `acquire_bundle` / `release_bundle` / `gc_bundles`（没有异步侧的 `bundle()` 上下文管理器）：
 
 ```python
 with SyncPurser() as ps:
@@ -196,6 +196,7 @@ ps = Purser(
 ```bash
 curl -X POST http://127.0.0.1:8000/pools/accounts/leases \
   -H "Authorization: Bearer $PURSER_API_KEY" \
+  -H "Content-Type: application/json" \
   -H 'X-Operator: ops' \
   -d '{
     "consumer": "worker-1",
@@ -209,12 +210,12 @@ curl -X POST http://127.0.0.1:8000/pools/accounts/leases \
   }'
 ```
 
-响应返回 `bundle_id` 和各成员的租约视图；归还走各成员的 `DELETE /pools/{pool}/leases/{token}`。
+响应返回 `bundle_id` 和各成员的租约视图；整组归还走 `POST /pools/{pool}/bundles/{bundle_id}/release`，也可逐个 `DELETE /pools/{pool}/leases/{token}`；批量回收用 `POST /pools/{pool}/bundles/gc`。
 
 ## 运维要点
 
 - 归还：成员是普通租约，`release_bundle` 按逆序释放并清理公平计数；忘记归还会导致资源被占满（和普通 lease 一样）。
-- 崩溃回收：`gc_bundles()`（同步侧 `SyncPurser.gc_bundles()`）可手动触发，或由 `bundle_gc_interval` 周期扫描；两阶段 + 公平开启时它会自动托管。
+- 崩溃回收：`gc_bundles()`（同步侧 `SyncPurser.gc_bundles()`）可手动触发；`bundle_mode="two_phase"` 或配置了 `bundle_fairness` 时，由 `bundle_gc_interval` 周期自动执行。
 - 替换自研调度器：如果你现在手写“先账号后代理、没代理还账号”，组合租约就是这一步的库内替代——`acquire_bundle` 自带回滚，`gc_bundles` 替代手写的心跳失联回收。
 - 性能：单实例高频小组合有 IPC/线程提交开销，容量建议见[性能与容量](performance.md)。
 

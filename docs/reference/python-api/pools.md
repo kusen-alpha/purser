@@ -49,7 +49,7 @@ async def upsert(
     self,
     records: Sequence[dict[str, Any] | Resource],
     *,
-    dedup_key: str | None = "id",
+    dedup_key: str = "id",
     source: str = "manual",
     operator: str = "system",
     fail_fast: bool = False,
@@ -63,7 +63,7 @@ async def upsert(
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `records` | `Sequence[dict 或 Resource]` | 必填 | 资源规格或已构造资源序列 |
-| `dedup_key` | <code>str &#124; None</code> | `"id"` | 用记录中的哪个键作为资源 id；`None` 表示不覆盖生成结果。`Resource` 记录先查 `payload`，再查 `meta` |
+| `dedup_key` | `str` | `"id"` | 用记录中的哪个键作为资源 id；传空字符串表示不覆盖生成结果。`Resource` 记录按 `id`、`payload`、`meta` 顺序查找 |
 | `source` | `str` | `"manual"` | 写入 `meta["source"]`，用于批次与报表 |
 | `operator` | `str` | `"system"` | 审计操作者 |
 | `fail_fast` | `bool` | `False` | 第一条生成错误后停止；默认收集到 `errors` 后继续 |
@@ -267,6 +267,7 @@ async def lease_by_token(self, token: str) -> Lease | None: ...
 | 方法 | 签名 | 关键语义 |
 | --- | --- | --- |
 | `ban` | `async def ban(rid, *, reason, operator="system") -> None` | 先回收该资源全部活跃租约，再置 `BANNED`；非 `BANNED` / `ARCHIVED` 可用 |
+| `start_ban` | `async def start_ban(rid, *, reason, operator="system") -> str \| None` | 有控制面时发起异步封禁并返回裁决 id（经 `/operations/{intent_id}` 查询）；无控制面退化为立即封禁并返回 `None` |
 | `unban` | `async def unban(rid, *, operator="system", reason="manual unban", revalidate=True) -> None` | 必须 `BANNED`；置 `VALIDATING`，`revalidate=True` 立即验活 |
 | `suspend` | `async def suspend(rid, *, operator="system", reason) -> None` | 必须 `IDLE`；置 `SUSPENDED` |
 | `resume` | `async def resume(rid, *, operator="system", reason="manual resume", revalidate=False) -> None` | 必须 `SUSPENDED`；默认回 `IDLE`，`revalidate=True` 先验活 |

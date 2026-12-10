@@ -28,5 +28,6 @@
 | [分配器](allocators.md) | 内建策略、评分公式、自定义分配器 |
 | [AdapterSpec](adapter-spec.md) | 适配器目标的序列化、远程注册与加载 |
 | [协议与门面契约](protocols.md) | `PoolProtocol` / `PurserProtocol` 与各门面能力矩阵 |
+| [控制面](control-plane.md) | 控制面 schema、迁移、readiness 与保留策略 |
 | [API 速查](api-cheatsheet.md) | 按任务查 Python / REST 入口 |
 

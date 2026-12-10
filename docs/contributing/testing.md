@@ -17,16 +17,16 @@ Linux / macOS 使用 `.venv/bin/pip`。真实 Redis / MySQL 用例由环境变�
 
 ```bash
 # 全量
-.venv\Scripts\python -m pytest tests -q
+.venv/Scripts/python -m pytest tests -q
 
 # 单个文件 / 单个用例
-.venv\Scripts\python -m pytest tests/test_fault_tolerance.py -q
-.venv\Scripts\python -m pytest tests/test_boundary_data_edges.py -q -k "quota"
+.venv/Scripts/python -m pytest tests/test_fault_tolerance.py -q
+.venv/Scripts/python -m pytest tests/test_boundary_data_edges.py -q -k "quota"
 ```
 
 ## 覆盖率
 
-CI 的 `coverage` job（Python 3.12 + Redis/MySQL）是唯一卡门禁的任务：
+CI 的 `coverage` job（Python 3.12 + Redis/MySQL）是唯一执行覆盖率门禁的任务：
 Line+Branch 合计 ≥ 90%，报告以 artifact 上传。本地复现同一口径：
 
 ```bash
@@ -53,6 +53,7 @@ coverage report --show-missing
 | 真多进程 | `test_multiprocess_stress.py` | 多 OS 进程共享 SQLite，采样断言不超卖 |
 | REST 模糊 | `test_api_fuzz.py` | 非法请求永不 500，运行后不变量成立 |
 | 真实后端 | `test_redis_real.py`、`test_redis_more_edges.py`、`test_mysql.py` | TTL、跨实例可见、崩溃后对账、连接恢复 |
+
 ## 合入门禁
 
 合并前必须全部通过，缺一不可：
@@ -72,7 +73,7 @@ coverage report --show-missing
 
 ```bash
 export PURSER_TEST_MYSQL_URL="mysql://root:pass@127.0.0.1:3306/purser_test"
-pytest tests/test_mysql.py -q
+.venv/Scripts/python.exe -m pytest tests/test_mysql.py -q
 ```
 
 未设置时跳过。测试会使用独立库表，但仍建议指向专用测试实例。
@@ -81,7 +82,7 @@ pytest tests/test_mysql.py -q
 
 ```bash
 export PURSER_TEST_REDIS_URL="redis://127.0.0.1:7001/15"
-pytest tests/test_redis_real.py -q
+.venv/Scripts/python.exe -m pytest tests/test_redis_real.py -q
 ```
 
 - 建议指向独立 DB（示例用 `15`）；测试前后会 flush 该 DB。

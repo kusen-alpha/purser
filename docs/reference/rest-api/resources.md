@@ -70,7 +70,7 @@ curl -X POST http://127.0.0.1:8000/pools/proxies/resources \
 
 ## 生成资源
 
-`POST /pools/{pool}/generate` 使用 `records`（也接受别名 `specs`），可选 `source` 与 `operator`。每条记录交给服务端已注册的适配器 `generate()`，HTTP 不上传适配器代码。生成固定按 `import_validate="on_import"` 同步验活，不接受导入端点的 `import_validate`、`dedup_key` 或 `fail_fast` 参数；响应结构与导入一致。
+`POST /pools/{pool}/generate` 使用 `records`（也接受别名 `specs`），可选 `source`；操作者取自 `X-Operator` 头，不从 body 读取。每条记录交给服务端已注册的适配器 `generate()`，HTTP 不上传适配器代码。生成固定按 `import_validate="on_import"` 同步验活，不接受导入端点的 `import_validate`、`dedup_key` 或 `fail_fast` 参数；响应结构与导入一致。
 
 ## 更新
 
@@ -117,7 +117,7 @@ curl -X PUT http://127.0.0.1:8000/pools/proxies/resources/r1 \
 | `admin-state` | 人工改状态 | `target`、`reason` |
 | `switch` | 调用适配器切换端点；无变化时 `resource` 为 `null` | `reason` |
 
-响应统一为 `{"ok": true, "rid": "...", "state": "..."}`。
+多数动作返回 `{"ok": true, "rid": "...", "state": "..."}`；`validate` 另带 `validation`，`switch` 另带 `resource`（无变化时为 `null`），控制面下 `ban` 返回 `202` 与 `{"ok": true, "intent_id": "...", "state": "..."}`。
 
 ## 强制撤销租约
 
@@ -139,4 +139,4 @@ curl -X POST http://127.0.0.1:8000/pools/proxies/resources/r1/move \
   -d '{"target_pool": "proxies-backup", "reason": "rebalance"}'
 ```
 
-目标池必须存在且 `target_pool != pool`；占用中的资源不可迁移。
+目标池必须存在、`target_pool != pool`、`kind` 与源池相同且尚未含同 `rid` 的资源（违者 `409`）；占用中的资源不可迁移。

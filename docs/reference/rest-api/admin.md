@@ -1,6 +1,6 @@
 # Admin
 
-管理端点：健康探针（`/healthz`、`/readyz`、`/service`）、指标、审计校验与备份恢复，以及事件历史。认证、错误信封与幂等键语义统一见 [REST API 基础约定](index.md#基础约定)。
+管理端点：健康探针（`/healthz`、`/readyz`、`/service`）、指标、审计校验与备份恢复。认证、错误信封与幂等键语义统一见 [REST API 基础约定](index.md#基础约定)。
 
 ## 端点
 
@@ -25,8 +25,8 @@ curl http://127.0.0.1:8000/healthz
 # {"status":"ok"}
 
 curl http://127.0.0.1:8000/readyz
-# 200: {"status":"ready","pools":["proxies"],"checks":[...],"checked_at":...}
-# 503: {"status":"not_ready","pools":[...],"checks":[...],"checked_at":...}
+# 200: {"status":"ready","pools":["proxies"],"checks":[...],"checked_at":...,"watermark":...}
+# 503: {"status":"not_ready","pools":[...],"checks":[...],"checked_at":...,"watermark":...}
 
 curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
   http://127.0.0.1:8000/metrics
@@ -113,7 +113,10 @@ curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
       "kind": "proxy",
       "config": {"...": "PoolConfig.to_dict()"},
       "resources": [{"...": "Resource.to_dict()，leases 已剔除"}],
-      "leases": [{"token": "...", "rid": "r2", "consumer": "c1", "slots": 1}]
+      "leases": [{"token": "...", "rid": "r2", "consumer": "c1", "slots": 1,
+                  "started_at": "...", "expires_at": "...", "priority": 0,
+                  "use_limit": null, "used": 0, "target": null,
+                  "trace_id": "...", "outcome": "ok", "...": "其余字段省略"}]
     }
   ]
 }
@@ -131,7 +134,7 @@ curl -X POST "http://127.0.0.1:8000/restore?conflict=skip" \
 | `conflict` | 行为 |
 | --- | --- |
 | `skip`（默认） | 已存在的资源原样保留，计入 `skipped` |
-| `overwrite` | 用备份字段覆盖（保留原 `created_at`），计入 `updated` |
+| `overwrite` | 按备份字段覆盖，计入 `updated`；备份未带 `created_at` 时保留原值 |
 
 其他约定：
 

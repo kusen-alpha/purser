@@ -54,7 +54,7 @@
 | 资源适配器可扩展（代理/账号/自定义） | 高 | Python ABC + 注册表即可，插件式声明式模型 |
 | 生命周期与多状态 | 高 | 经典有限状态机，状态转移表驱动，天然可测 |
 | 独占/并发/封禁/解封 | 高 | 租约 + 容量计数 + 隔离退避，算法成熟 |
-| 内存/Redis 双后端 | 高 | redis-py + Lua 脚本保证跨进程原子性 |
+| 存储与协调双平面 | 高 | 存储 memory/sqlite/mysql；协调 memory/redis，Lua 维护租约投影 |
 | Web UI | 高 | FastAPI + 单页静态页，无构建链 |
 | Python 实现、代码优雅 | 高 | asyncio + dataclass + Protocol + 事件驱动 |
 
@@ -63,7 +63,7 @@
 | 难点 | 风险 | 对策 |
 | --- | --- | --- |
 | 验活成本高（代理/账号探测耗时） | 获取延迟、后台扫描风暴 | 自适应验活调度 + 按需验活 + EWMA 健康分 |
-| 分布式状态漂移 | 两个实例同时获得同一资源 | Redis Lua 原子 CAS + 版本号乐观锁 |
+| 分布式状态漂移 | 两个实例同时获得同一资源 | 存储层版本号 CAS + 协调层 Lua 租约投影 |
 | 租约泄漏（进程崩溃、忘记归还） | 资源永久丢失 | 租约 TTL + 心跳续约 + 看门狗 reaper |
 | 封禁误伤 | 账号被风控永久废掉 | 先隔离后封禁 + 处罚梯度 + 试用期保护 |
 | 资源饥饿/抢同质资源 | 单点热点、抖动 | 分批候选 + 加权随机 + 公平等待队列 |
@@ -87,12 +87,12 @@
 | 概念 | 说明 |
 | --- | --- |
 | `Resource` | 一条资源：代理、账号或自定义对象，携带状态与元数据 |
-| `ResourceAdapter` | 资源适配器插件：定义如何生成、验活、序列化、默认并发度 |
+| `ResourceAdapter` | 资源适配器插件：定义如何生成、验活、默认槽位与字段映射 |
 | `Pool` | 一个类型 + 一组选参（tags/region 等）对应的资源集合 |
 | `Lease` | 一次租约：获取到了才能用，带 token、TTL、槽位数 |
-| `LeaseMode` | `EXCLUSIVE`（独占 1 槽）/ `SHARED(n)`（并发 n 槽） |
+| 槽位 | 资源级容量 `Slots`（`max_slots` / `used_slots`），池级 `max_slots` 为默认上限 |
 | `HealthReport` | 一次验活结果：存活、延迟、错误码、建议动作 |
-| `Backend` | 存储适配层：内存 / Redis，向上暴露统一接口 |
+| Storage / Coordination | 两个独立平面：存储面（memory / sqlite / mysql）与协调面（memory / redis） |
 | `Allocator` | 分配策略：从候选里选出本次应分配的资源 |
 | `EventBus` | 状态变更通知：驱动 UI 刷新、指标、告警 |
 
@@ -105,13 +105,12 @@ class Resource:
     kind: str                     # resource adapter 名："proxy" / "account" / 自定义
     payload: dict                 # 具体内容（host/port、账号密码/cookie 等）
     state: ResourceState
-    version: int                  # 乐观锁版本号（Redis CAS 用）
+    version: int                  # 存储面乐观 CAS 版本号
 
     tags: frozenset[str]          # region / protocol / ISP 等选择标签
-    concurrency: Concurrency      # max_slots / used_slots
-    lease: LeaseInfo | None       # 当前租约
+    slots: Slots                  # max_slots / used_slots
     health: HealthStats           # EWMA 健康分、延迟、失败计数
-    failures: dict[str, SiteFailure]  # 按站点失败索引（请求级校验用，LRU 上限）
+    site_failures: dict[str, SiteFailure]  # 按站点失败索引（请求级校验用，LRU 上限）
     quota: Quota | None           # 配额用量与重置计划（QUOTA_EXHAUSTED 用）
     usage_quota: int | None       # 按次配额上限（S19），配合 metering 累计
     expires_at: float | None      # 绝对过期时间（S18），到期自动停用
@@ -119,7 +118,7 @@ class Resource:
     next_available_at: float | None  # 冷却/到期后可再分配时间（S20）
     mutex_group: str | None       # 互斥组（E2）：同消费者持有组内一条时其余互斥
     schedule_window: tuple[str, str] | None  # 可用时段（S21）："09:00"-"21:00"
-    meta: dict                    # source、batch_id（B1）、created_at、updated_at、banned_reason...
+    meta: ResourceMeta            # source、batch_id（B1）、created_at、updated_at、banned_reason...
 ```
 
 > **类型化 payload 字段**：子类用 `Annotated[type, PayloadField(...)]` 在字段注解上声明 schema（`coerce` / `required` / `secret` / `default` / `doc`），类创建时推导出 `typed_payload_fields`，驱动读写边界的规范化、落库加密、序列化回折与默认 `generate` 映射；未声明的键以 `extra` 原样往返。示例：`phone: Annotated[str | None, PayloadField(required=True)] = None`。
@@ -275,76 +274,93 @@ flowchart TB
         P3["自定义 CustomType"]
     end
 
-    subgraph Backend["后端适配层"]
-        B1["MemoryBackend"]
-        B2["RedisBackend (Lua)"]
+    subgraph Backend["存储与协调平面"]
+        B1["StorageBackend：memory / sqlite / mysql"]
+        B2["Coordination：memory / redis（Lua）"]
     end
 
     Client --> Core
     Core --> Plugin
-    Core <--> Backend
-    B1 --> MEM["进程内存"]
-    B2 --> REDIS[("Redis")]
+    Core <--> B1
+    Core <--> B2
 ```
 
 ### 4.2 目录结构
 
 ```text
 purser/
-  __init__.py
-  facade.py              # 对外统一入口：Purser / ResourcePool
-  core/
+  __init__.py            # 公共 API 导出
+  facade/
+    purser.py            # Purser 门面：create_pool / upsert / acquire / 备份恢复
+    bundle.py            # 组合租约门面（rollback / two_phase）
+  core/                  # 异步内核
     state.py             # ResourceState + 转移表（声明式）
-    resource.py          # Resource / Concurrency / HealthStats 域模型
+    resource.py          # Resource / Slots / HealthStats 域模型
     allocator.py         # Allocator 协议 + 内置策略
-    lease.py             # Lease / LeaseManager / 看门狗
+    lease.py             # Lease + 心跳续约
+    bundle_store.py      # 两阶段 bundle 持久化
     health.py            # 健康统计、探针保护 + 自适应验活调度
     quarantine.py        # 退避策略（指数退避 + 抖动）
-    scheduler.py         # PeriodicScheduler：quota_reset / periodic_unban / lost_gc
-    bundle.py            # 组合租约 BundleLease（原子回滚）
+    scheduler.py         # PeriodicScheduler：quota_reset / periodic_unban / lost_gc 等
     audit.py             # 审计日志（operator + reason）
     events.py            # EventBus + 内置监听器
-    errors.py            # PoolExhausted / LeaseConflict / BadState...
+  pool/                  # 池运行时
+    leases.py            # 获取路径（过滤 / 分配 / 公平等待）
+    release.py           # 归还路径
+    validation.py        # 验活编排
+    usage.py             # 请求级用量与 outcome 落账
+    admin.py             # set_state / drain / move / ban 等运维动作
+    maintenance.py       # 周期任务注册表
   backends/
-    base.py              # ResourceBackend 协议
-    memory.py
-    redis.py             # Redis + Lua 脚本
-  types/
-    base.py              # ResourceAdapter 基类/协议 + 注册表
-    proxy.py             # 代理适配器（TCP/HTTP CONNECT 验活）
-    account.py           # 账号适配器（登录态探测/刷新）
-  ui/
-    server.py            # FastAPI 应用
-    static/              # 单页 UI（无构建链）
-  launcher.py            # purser serve 启动入口
+    base.py              # StorageBackend / Coordination 协议
+    memory.py            # 存储面：进程内存
+    sqlite.py            # 存储面：SQLite
+    mysql.py             # 存储面：MySQL
+    coordination.py      # 协调面：memory / redis + Lua
+  control/               # 控制面：迁移、准入、对账、保留、就绪
+  adapters/              # 资源适配器（proxy / account / base）
+  local/                 # 进程内 IPC 调度（client / server / scheduler / protocol）
+  http/                  # HTTP 客户端（异步 / 同步）
+  sync.py, sync_pool.py  # 同步门面
+  remote.py              # 远程门面
+  ui/                    # FastAPI 应用 + 单页静态页（无构建链）
   metrics.py             # 计数器/直方图（可接 Prometheus）
+  launcher.py            # purser serve 启动入口
 pyproject.toml
 tests/
   test_state_machine.py  # 转移表穷举
   test_allocator.py      # 属性测试（hypothesis）
-  test_redis_backend.py  # fakeredis / testcontainers
+  test_coordination.py   # fakeredis / real redis 门控
   test_integration.py    # 端到端
 ```
 
 ### 4.3 运行形态
 
-| 形态 | 后端 | 适用 |
+| 形态 | 存储 / 协调 | 适用 |
 | --- | --- | --- |
-| 嵌入式单进程 | Memory | 单采集任务、本地开发 |
-| 独立服务多实例 | Redis | 团队共享资源池、横向扩容 |
-| 嵌入式 + 共享状态 | Redis（进程内客户端直连） | 每个采集节点自带调度，但共享同一资源池 |
+| 嵌入式单进程 | memory / memory | 单采集任务、本地开发 |
+| 嵌入式持久化 | sqlite 或 mysql / memory | 单机进程内调度，重启不丢资源 |
+| 多实例共享 | sqlite 或 mysql + redis 协调 | 多个进程共享同一资源池（v1 每分片单活写者） |
 
 ### 4.4 关键接口（Protocol 化，保持 pythonic）
 
 ```python
-class ResourceBackend(Protocol):
-    async def try_acquire(self, pool: str, hint: str | None,
-                          slots: int) -> AcquireResult: ...
-    async def release(self, pool: str, rid: str, token: str, slots: int) -> None: ...
-    async def transition(self, pool: str, rid: str, event: str,
-                         guard: dict) -> bool: ...
+class StorageBackend(ABC):
+    # 权威存储：资源主数据、重要状态、槽位账本、版本 CAS；不存放租约
+    async def get(self, pool: str, rid: str) -> Resource | None: ...
+    async def put(self, pool: str, resource: Resource, *,
+                  expected_version: int | None = None) -> Resource: ...
+    async def delete(self, pool: str, rid: str) -> bool: ...
     async def query(self, pool: str, *, states=None, tags=None,
                     limit=100) -> AsyncIterator[Resource]: ...
+
+class Coordination(ABC):
+    # 瞬态协调：在途租约、心跳、唤醒；异常重启丢数据只损失调度精度
+    async def register_lease(self, pool: str, lease: Lease) -> None: ...
+    async def unregister_lease(self, pool: str, token: str) -> Lease | None: ...
+    async def renew_lease(self, pool: str, rid: str, token: str,
+                          expires_at: float) -> bool: ...
+    async def leases_for(self, pool: str, rid: str) -> list[Lease]: ...
 ```
 
 ```python
@@ -445,8 +461,7 @@ class ResourceAdapter(ABC):
 ### 4.6 客户端库（purser-client，O20）
 
 - 嵌入式与**服务模式共用同一套业务 API**，只换 transport：嵌入式直接调内核，客户端经 HTTP/SSE 调 REST 服务；
-- 客户端内置：连接池与重试、租约续约守护任务、`LeaseRevoked` / `LeaseExpired` / `LeaseLimitReached` / `LeaseLost` 处理模板、`X-Operator` + 鉴权凭据注入、`Idempotency-Key` 自动生成（D1）、`X-Trace-Id` 透传（X5）、事件订阅（SSE + 池级 `after_seq` 游标续传/重放，E3）；
-- 传输层可替换（`Transport` 协议），未来可加 gRPC/本地 IPC。
+- 客户端内置：Bearer 鉴权、读请求重试（写默认不重试）、`Idempotency-Key` 自动生成（D1）、SSE 事件订阅与 `after_seq` / `Last-Event-ID` 游标续传重放（E3）；租约续约是显式的 `lease.renew()` 调用，无常驻续约守护任务。
 
 ---
 
@@ -459,24 +474,26 @@ class ResourceAdapter(ABC):
 流程：
 
 1. **过滤（硬约束，F6）**：状态（`IDLE`/`ACTIVE` 剩槽）、冷却未到期、互斥组冲突、窗口外、配额耗尽、站点失败期——任一不满足**直接排除**，不进打分；可分配时间取 `max(冷却, 隔离到期, 过期)` 合并生效；
-2. **打分**：`score(r) = w1 * health.score - w2 * recency(r) - w3 * used_slots(r) + w4 * preference(r) + jitter`
+2. **打分**：`score(r) = w.health*health.score + w.age*age - w.load*load_ratio + w.preference*pref + w.affinity*aff + w.jitter*random`
    - `health.score`：EWMA 健康分（0~1）；
-   - `recency`：多久没被用（LRU 倾向），`-w2*recency` 让老资源优先轮换；
-   - `used_slots`：标记正在被占用的并发槽，避免并发集中占用同一资源；
-   - `jitter`：带种子的随机抖动，防止多个消费者同时选中同一个热点；
-3. **选择**：取 Top-K（默认 8），按 softmax/加权随机挑 1 个 —— 既偏向优者，又保留随机性，天然抗惊群。
+   - `age`：距上次使用的时长（按 1h 归一），权重为正，老资源优先轮换；
+   - `load_ratio`：`used_slots / max_slots` 占比，权重为负，避免并发集中占用同一资源；
+   - `preference` / `affinity`：静态偏好与消费者亲和（默认权重 0）；
+   - `jitter`：带种子的随机项，防止多个消费者同时选中同一个热点；
+3. **选择**：取 Top-K（默认 8），按 softmax 加权随机挑 1 个 —— 既偏向优者，又保留随机性，天然抗惊群。
 
-复杂度：过滤 `O(n)`，Top-K 用小顶堆 `O(n log K)`，K 固定为常数，可近似 `O(n)`。
+复杂度：过滤 `O(n)`，排序 + Top-K 用小顶堆 `O(n log K)`，K 固定为常数。
 
-可选内置策略（Allocator 协议可替换）：
+可选内置策略（`allocator=` 选名，也可注册自定义实现）：
 
-| 策略 | 行为 | 适用 |
+| 策略名 | 行为 | 适用 |
 | --- | --- | --- |
-| `HealthWeighted`（默认） | 健康分 + LRU + 抖动加权随机 | 混合质量资源池 |
-| `RoundRobin` | 游标轮询 | 质量均匀、追求平均使用 |
-| `LeastLoaded` | 最少当前租约优先 | 并发账号池 |
-| `StaticPriority` | 按分组优先级 | 有 VIP 资源分层 |
-| `Custom` | 用户实现协议 | 任意偏好 |
+| `health`（默认） | 健康分 + 空闲时长 + 负载 + 偏好 + 亲和 + 抖动，softmax 加权随机 | 混合质量资源池 |
+| `rotate` | 游标轮询 | 质量均匀、追求平均使用 |
+| `least` | 最少当前占用优先 | 并发账号池 |
+| `priority` | 按 `meta.priority`（或组优先级）分层，同层内加权随机 | 有 VIP 资源分层 |
+| `random` | 均匀随机 | 简单/测试 |
+| 自定义 | `register_allocator_name` + 实现 `Allocator` 协议 | 任意偏好 |
 
 ### 5.2 租约与续约（防泄漏的根基）
 
@@ -495,7 +512,7 @@ Lease {
 
 机制：
 
-- **自动续约**：租约内启动一个 `asyncio` 心跳任务（默认间隔 = TTL/3）；本地撤销抛 `LeaseRevoked`，限额抛 `LeaseLimitReached`，普通过期抛 `LeaseExpired`，协调端记录消失抛 `LeaseLost`；
+- **自动续约**：每个池一个心跳 ticker 统一续约全部租约（默认间隔 = TTL/3）；本地撤销抛 `LeaseRevoked`，限额抛 `LeaseLimitReached`，普通过期抛 `LeaseExpired`，协调端记录消失抛 `LeaseLost`；
 - **看门狗 reaper**：周期性扫描 `expires_at < now` 的租约，强制归还 —— 进程崩溃、忘记 finally、心跳丢失都由 reaper 保底；
 - **硬上限**：单租约最长持有时间（`max_lease_duration`）可配置，防“借了不还”；
 - **租约级限额（X4）**：`use_limit`（次数）+ `max_duration`（时长）双上限，达上限正常到期轮换并通知 `LeaseLimitReached`；
@@ -513,7 +530,7 @@ class HealthReport:
     alive: bool
     latency_ms: float | None = None
     error: str | None = None
-    action: Action = Action.REVALIDATE   # OK / REVALIDATE / BAN / DROP
+    action: Action = Action.OK   # OK / REVALIDATE / BAN / DROP
 ```
 
 健康分用 **EWMA（指数加权移动平均）**：
@@ -554,48 +571,36 @@ quarantine_duration(n) = min(cap, base * 2^(n-1)) + random(0, jitter)
 
 ### 5.5 并发容量控制（账号多会话等）
 
-- `EXCLUSIVE`（`max_slots = 1`）：`IDLE ⇄ FULL`，谁租到谁独占；
-- `SHARED(n)`（`max_slots = n`）：`IDLE / ACTIVE / FULL` 三态，`acquire` 扣 `used_slots += slots`，`release` 归还，按剩余槽回退；
-- 槽位不足时**阻塞等待**而非轮询空转：内存后端用 `asyncio.Condition` 唤醒；Redis 后端用“CAS 失败后带退避重试 + 全局可用信号通道”；
-- 防止超卖：内存后端单线程天然安全；Redis 后端用 Lua 在“检查 state + slots + 写 lease”之间做原子校验；
+- 每条资源有 `slots`（`max_slots` / `used_slots`）；`max_slots = 1` 即独占，`> 1` 即多会话并发；
+- `acquire` 扣 `used_slots += slots`，`release` 归还；`used + slots >= max_slots` 时置 `FULL`，归还后按剩余槽回退 `ACTIVE` 或 `IDLE`；
+- 槽位不足时**阻塞等待**而非轮询空转：进程内等待堆按优先级 + 等待时长老化出队，跨实例通过协调面唤醒通道触发重查；
+- 防超卖：单实例事件循环内天然串行；跨实例依赖存储面版本 CAS 与协调面 Lua 租约投影；
 - 强制撤销/超时回收（`force_revoke` / `lease_expired`）只归还对应槽，资源按剩余租约回退到 `ACTIVE` 或 `IDLE`。
 
 ### 5.6 饥饿与公平性
 
-- 等待队列按 **FIFO + 优先级** 组织（`heapq`），高优先级消费者插队但有 `max_wait` 保护，防止饿死低优先级；
-- 每消费者**令牌桶配额**（可选）：`rate = QPS / minute`，超配额排队而非拒绝，慢开始；
-- 资源彻底耗尽时：`acquire(timeout)` 超时抛 `PoolExhausted`。
+- 等待队列为进程内 `heapq`：`fifo` 调度器严格按到达顺序；其余调度器按消费者 `priority` 排队，并叠加等待时长老化（每秒 +1 点、封顶 5 点），防止低优先级饿死；
+- 可选令牌桶限速（`scheduler="token_bucket"` + `rate_limit`）：按令牌放行，超额进入等待而非直接拒绝；
+- 资源彻底耗尽时：`acquire(timeout)` 超时抛 `PoolExhausted`，消息附带耗尽原因片段（`states` / `new` / `validating` / `tags` / `slots` 等）。
 
-### 5.7 Redis 原子性（多实例一致性的核心）
+### 5.7 Redis 协调面原子性（跨实例租约投影）
 
-所有“读-判-写”复合操作用 Lua 脚本在服务端原子完成，避免 `GET→判断→SET` 竞态：
+存储面的读-判-写由版本 CAS（`expected_version`）保证；协调面只承载瞬态租约投影，所有复合操作用 Lua 在服务端原子完成：
 
 ```lua
--- acquire: 检查状态与槽位，原子占用
-local rk = KEYS[1]                    -- resource hash
-local state = redis.call('HGET', rk, 'state')
-local used  = tonumber(redis.call('HGET', rk, 'used') or '0')
-local max   = tonumber(redis.call('HGET', rk, 'max'))
-local nxt   = used + ARGV[2]
-if nxt > max then
-  return nil
+-- 续约：token 匹配才延长过期标记
+if redis.call('get', KEYS[1]) == ARGV[1] then
+  return redis.call('pexpire', KEYS[1], ARGV[2])
 end
--- 可分配态：idle / active；suspended/banned/quota_exhausted/draining/lost/validating 不可分配
-if state == 'suspended' or state == 'banned' or state == 'quota_exhausted'
-   or state == 'draining' or state == 'lost' or state == 'validating' then
-  return nil
-end
-redis.call('HSET', rk, 'state', nxt < max and 'active' or 'full',
-           'used', nxt,
-           'token', ARGV[1], 'expires_at', ARGV[3])
-return redis.call('HGET', rk, 'version')
+return 0
 ```
 
 配套手段：
 
-- **版本号 CAS**：每次状态迁移校验 `version`，失败重试或报 `LeaseConflict`；
-- **key 设计**：`purser:<pool>:res:<id>`（hash）+ `purser:<pool>:by_state:<state>`（有序集，供按状态查询与 reaper 扫描）+ `purser:<pool>:lease:<id>`（TTL 键）；
-- **看门狗**：各实例都运行 reaper，但用 `SET NX PX` 竞争“回收令牌”，避免重复回收（幂等释放，重复执行天然无害则无需抢锁）。
+- **版本号 CAS**：存储面每次状态迁移校验 `version`，失败重试或报 `VersionConflict`；
+- **key 设计**：`purser:{<pool>}:lease:<rid>`（hash：token → 租约 JSON）+ `purser:{<pool>}:leaseids`（有租约的资源集）+ `purser:{<pool>}:leasetoken`（token → rid）+ `purser:{<pool>}:leaseexpiry:<token>`（PX 过期标记）；控制面 v2 使用独立命名空间 `purser:cp:v2:{<pool>}:lease:<token>`，两者互不影响，均保留池 hash tag 以兼容 Redis Cluster；
+- **过期判定**：租约存活以 `expires_at` 对时钟判断，Redis TTL 只是清理宽限；共享协调面的实例需 NTP 对齐时钟；
+- **控制面投影**：prepared → active → released 的持有投影由 Lua 原子 prepare/rebuild，`config` / `wake` / `events` 通道只发布唤醒提示，不作为权威来源。
 
 ### 5.8 请求级校验与站点失败索引（申请时“按目标站验真”）
 
@@ -611,25 +616,26 @@ return redis.call('HGET', rk, 'version')
 
 ### 5.9 周期任务（PeriodicScheduler）
 
-内核内置统一周期调度，六类任务按池配置开关与表达式：
+内核内置统一周期调度，八类任务按池配置开关与间隔执行：
 
 | 任务 | 作用 | 默认 |
 | --- | --- | --- |
 | `quota_reset` | `QUOTA_EXHAUSTED` 到期自动回 `IDLE`（配合 S16/O6） | `daily` 可配 |
 | `periodic_unban` | `unban_mode=auto_after_ttl` 的到期执行：`BANNED → VALIDATING` | `unban_after` 时长可配 |
-| `lost_gc` | `LOST` 超时未恢复自动判废 → `ARCHIVED` | 保留期可配 |
+| `lost_gc` | `LOST` 超时未恢复直接写 `ARCHIVED` | 保留期可配 |
 | `validating_gc` | `VALIDATING` 超过 `validate_timeout` 无结果 → 判定失败回 `QUARANTINED`/按失败策略（O19） | `validate_timeout` 可配 |
 | `quarantine_gc` | `QUARANTINED` 冷静期到期自动放行 → `IDLE` 或转 `VALIDATING` 重验（O19） | 退避时长可配 |
 | `archive_gc` | `ARCHIVED` 超过保留期（默认 30 天可配）硬删除，敏感 payload 安全擦除（X3/Y3） | 保留期可配 |
+| `expire_gc` | `expires_at` 到期的资源自动停用并归档 | 巡检间隔可配 |
+| `reconcile` | 对账槽位用量与租约投影，修复重启后的漂移 | 巡检间隔可配 |
 
-- 单实例：asyncio 定时任务；多实例：Redis 分布式锁（`SET NX PX`）防止多实例重复执行，每轮先抢锁再执行；
-- 每类任务幂等（重复执行无副作用），锁 TTL 大于任务最长执行时长。
+- 单实例：asyncio 周期任务；多实例：`reconcile` 通过协调面 `try_leader` 选主执行，其余任务幂等，各实例重复执行无副作用。
 
 ### 5.10 组合租约（Bundle）
 
 - `Purser.acquire_bundle(BundleRequest(...))`：一次获取多个池的成员；`BundleSlot` 支持 `rid`、池内过滤和 `MatchRule` 锚点约束；
 - 默认 `bundle_mode="rollback"`：按 `scarce_first` 或 `declared` 逐槽获取，失败逆序归还；`atomic` 整体失败，`best_effort` 可返回部分组合；
-- `bundle_mode="two_phase"` 或 `strict=True`：成员按确定性全序获取，每个成员写入 reservation marker，全部到位后原子确认；失败或取消清理本次成员与 marker；
+- `bundle_mode="two_phase"` 或 `strict=True`：成员按确定性全序获取，每个成员写入 reservation marker，全部到位后原子确认；可重试失败时逆序归还本次已获取成员并复用同一 marker 重试，重试耗尽或异常取消后才释放 marker；
 - `bundle_fairness`：获取成员前原子检查全局、按 consumer 和每池空位配额，支持等待、超时与 `priority`；
 - 两阶段与公平准入共用 `BundleStore`、marker 代际 owner、保活与 `bundle_gc`；Redis 键空间为 `purser:bundle:v2:*`；默认回滚且无公平准入时不创建 store；
 - 成员都是普通池租约，`release_bundle()` 逆序归还并释放准入计数；REST `POST /pools/{pool}/leases` 支持 `bundle` 字段。
@@ -651,14 +657,14 @@ return redis.call('HGET', rk, 'version')
 ### 5.13 配额计量与绝对过期（S18 / S19）
 
 - **按次配额**：`usage_quota` + metering——`on_release`/`UsageOutcome` 上报本次用量，累计达上限自动触发 `quota_exhausted` 事件 → `QUOTA_EXHAUSTED`（与时间型配额并存，任一耗尽即停）；
-- **绝对过期**：`expires_at` 到期由 `PeriodicScheduler` 扫描（并入 `quota_reset` 通道）自动转 `SUSPENDED` 或 `QUOTA_EXHAUSTED`（按池配置），到期前 1 天发 `ExpiringSoon` 事件；
+- **绝对过期**：`expires_at` 到期后资源被自动停用并标记 `meta.expired_at`；`expire_gc` 按 `expired_retention` 归档（默认关闭）；
 - 配额重置同时作用于时间型与次数型。
 
 ### 5.14 配置门控的自动抢占（O18）
 
 - 池配置 `preemptible=false`（默认）时资源**绝不被自动抢占**，仅人工 `force_revoke`；
 - 开启后：租约带 `priority`，抢占条件为“请求方优先级 − 持有者优先级 ≥ `preempt_threshold`”且持有租约可被抢占；
-- 每消费者/周期被抢占次数上限（防雪崩重试）；被抢占方收到 `LeasePreempted` 事件；
+- 被抢占方收到 `lease_preempted` 事件，指标 `preempt_total` 计数；
 - 无可抢占候选时回落到普通等待队列，不直接失败；
 - **被撤销后冷却（F5）**：被抢占或被 `force_revoke` 的消费者对该资源写入同消费者冷却（`next_available_at`，默认 10s 可配）并指数退避（默认 3 次后放弃本次申请），杜绝“撤销后又被获取”抖动；`UsageOutcome=PREEMPTED` 计入审计。
 
@@ -694,48 +700,45 @@ class UsageOutcome(Enum):
 
 ## 6. 后端适配
 
-### 6.1 内存后端
+### 6.1 存储面（memory / sqlite / mysql）
 
-- `dict[id -> Resource]` + 按 `(pool, state, tags)` 的倒排索引；
-- 状态迁移全程在单事件循环内，无锁，`asyncio.Condition` 做等待唤醒；
-- 进程退出即丢失，适合单机/开发；
-- API 与 Redis 后端**完全一致**，切换只改配置。
+- 统一 `StorageBackend` 接口：资源主数据、重要状态、槽位账本与版本 CAS 都在这里；租约不放这里；
+- **memory**：`dict[id -> Resource]` + 索引，事件循环内串行，进程退出即丢；
+- **sqlite**：WAL 文件库，单连接串行 + `expected_version` 乐观 CAS，单机持久化；
+- **mysql**：多连接 + 版本 CAS，适合服务化部署。
 
-### 6.2 Redis 后端
+### 6.2 协调面（memory / redis）
 
-- 结构：hash 存资源本体 + version；zset 按状态索引；TTL 键管租约；
-- 迁移/查询全走 Lua，返回统一结果对象；
-- 支持 Redis 6+ 可直接使用；高可用用哨兵/集群 + AOF；
-- 可选**本地缓存 + 写穿透**（`local_cache=True`）降低热点查询延迟，缓存失效用状态事件通知。
-- **集群兼容（R2）**：key 统一用 hash tag `purser:{pool}:...`，保证多 key Lua 脚本在集群模式下落在同一 slot（单机同样合法）；
-- **敏感字段加密（C1）**：`secret_fields` 声明的字段 AES-GCM 加密后落库，密钥由 env/KMS 注入，内存中才解密；
-- **故障语义（F4）**：Redis 不可用时默认 fail-closed（acquire 直接失败，不超卖）；普通协调模式可配置 `fail_open=True` 按本地降级状态继续并记录事件与指标，启用控制面时禁止该配置。
+- 统一 `Coordination` 接口：在途租约、心跳、唤醒等瞬态数据；异常重启丢数据只损失调度精度；
+- **memory**：进程内租约表 + 本地唤醒；
+- **redis**：每个资源一个 hash（token → 租约 JSON）、token 索引与逐 token 过期标记，注册/删除/续约由 Lua 原子完成；Pub/Sub 通道（`config` / `wake` / `events`）只做唤醒提示；
+- **集群兼容（R2）**：所有 key 带池 hash tag（`purser:{<pool>}:...` / `purser:cp:v2:{<pool>}:...`），多 key Lua 在集群模式下落在同一 slot；
+- **故障语义（F4）**：协调面不可用时默认 fail-closed（acquire 直接失败，不超卖）；普通模式可配 `fail_open=True` 按本地降级继续并记录事件与指标，启用控制面 v2 时该配置被拒绝。
 
 ### 6.3 后端能力对照
 
-| 能力 | Memory | Redis | SQLite |
-| --- | --- | --- | --- |
-| 状态与租约原子性 | 事件循环内天然原子 | Lua CAS | 版本号乐观 CAS（单连接串行） |
-| 跨进程/多实例 | 不支持 | 支持 | 单实例（多进程共享受限） |
-| 持久化 | 无 | AOF/RDB | 文件库（WAL） |
-| 等待唤醒 | `Condition` | CAS 重试 / 发布订阅 | CAS 重试 |
-| 适用 | 单机、测试、嵌入式 | 团队共享、生产 | 单机持久化、重启不丢 |
+| 能力 | 存储面 memory | 存储面 sqlite | 存储面 mysql | 协调面 redis |
+| --- | --- | --- | --- | --- |
+| 状态与槽位权威 | 进程内天然原子 | 单连接串行 + 版本 CAS | 版本 CAS | 不承载（仅租约投影） |
+| 租约注册/续约原子性 | 本地表 | 不适用 | 不适用 | Lua 原子 |
+| 跨进程/多实例 | 不支持 | 单活写者 | 单活写者 | 支持共享投影 |
+| 持久化 | 无 | 文件库（WAL） | 服务端持久化 | 可选 AOF/RDB（仅瞬态） |
+| 适用 | 单机、测试、嵌入式 | 单机持久化、重启不丢 | 服务化部署 | 团队共享、多进程唤醒 |
 
 ### 6.4 安全与平台（C1 / C2 / D1 / X5 / A1 / D2 / K1）
 
 - **payload 加密（C1）**：敏感字段 AES-GCM 加密落库，密钥外部注入；`describe()`、日志、审计、导出全部脱敏；
 - **payload 访问分级（A1）**：读接口默认仅返回脱敏视图，仅 `admin` + `include_secrets=true` 返回明文，明文读取记审计；
-- **API 鉴权（C2）**：API Key/JWT + `admin` / `readonly` 角色，REST 层统一拦截，鉴权主体写入审计；
+- **API 鉴权（C2）**：API Key（`admin` / `readonly` 两把密钥，对应两个角色），REST 层统一拦截，鉴权主体写入审计；
 - **幂等（D1）**：写操作支持 `Idempotency-Key`（TTL 10min 可配），重复请求返回首次结果，SDK 自动生成透传；
 - **trace_id（X5）**：贯穿租约、归还、`UsageOutcome`、审计条目、事件流与指标 label；
 - **审计链防篡改（D2）**：审计 append-only + 哈希链，定期完整性校验，篡改即告警；
-- **密钥轮换（K1）**：加密密钥版本化（记录带 `key_id`），后台重加密轮换，旧版本兼容回退；
+- **密钥轮换（K1）**：加密密钥版本化（记录带 `key_id`），轮换通过更换密钥并支持旧版本回退，不做后台重加密；
 - **安全擦除（Y3）**：归档硬删除时覆写敏感 payload 或弃用对应 `key_id` 密钥，删除操作记审计。
 
 ### 6.5 边界与防御（X8）
 
 - `max_slots <= 0` 建池即拒绝；空池 `acquire` 立即抛 `PoolEmpty`（不占等待队列）；
-- payload 超过阈值（默认 1MB）自动压缩（`payload_compress`）；
 - 配额/槽位扣减结果 < 0 直接拒绝并告警；
 - 冷却/隔离/过期“可分配时间”取 `max()` 合并生效（F6）；
 - 以上边界全部纳入测试矩阵（见第 11 章）。
@@ -796,40 +799,45 @@ class SmsPoolAdapter(ResourceAdapter):
 ```text
 GET    /pools                                   # 池概览
 POST   /pools                                   # 创建池
+POST   /pools/ensure                            # 确保池存在（kind 必须匹配）
+GET    /pools/{pool}                            # 单池详情
 PATCH  /pools/{pool}                            # 池配置热更新（O16，带版本号+审计）
-GET    /pools/{pool}/resources                  # 资源列表(筛选/分页)
-POST   /pools/{pool}/resources                  # 生成/导入（去重 O4，返回 ImportReport 含 batch_id O15/B1）
-POST   /pools/{pool}/recall                     # 批召回（B1：requalify/quarantine/retire）
+DELETE /pools/{pool}                            # 删除池
+GET    /pools/{pool}/resources                  # 资源列表(筛选/排序/分页)
+POST   /pools/{pool}/resources                  # 导入（去重 O4，返回 ImportReport 含 batch_id O15/B1）
+POST   /pools/{pool}/generate                   # 生成
+GET    /pools/{pool}/resources/{rid}            # 资源详情（include_secrets + admin 角色控制脱敏）
 PUT    /pools/{pool}/resources/{rid}            # 更新 payload/tags/max_slots（O2）
-POST   /pools/{pool}/resources/{rid}/move       # 跨池迁移（O3）
-POST   /pools/{pool}/resources/{rid}/suspend    # 暂停（S15）
-POST   /pools/{pool}/resources/{rid}/resume     # 恢复
-POST   /pools/{pool}/resources/{rid}/top-up     # 配额充值（O6）
-POST   /pools/{pool}/resources/{rid}/validate   # 手动验活
-POST   /pools/{pool}/resources/{rid}/ban        # 封禁(+原因)
-POST   /pools/{pool}/resources/{rid}/unban      # 解封
-POST   /pools/{pool}/resources/{rid}/admin-state  # 人工纠正（O11，需 reason）
-POST   /pools/{pool}/resources/{rid}/cancel-drain # 撤销排空（回到 idle/active/full）
 DELETE /pools/{pool}/resources/{rid}            # 回收/删除
-GET    /pools/{pool}/validate-jobs             # 批量验活任务列表
+POST   /pools/{pool}/resources/{rid}/revoke     # 强制撤销租约（O1）
+POST   /pools/{pool}/resources/{rid}/{action}   # ban/unban/suspend/resume/top-up/validate/move/switch/admin-state 等
+POST   /pools/{pool}/apply-defaults             # 批量应用适配器默认值
+POST   /pools/{pool}/recall                     # 批召回（B1：requalify/quarantine/retire）
+GET    /pools/{pool}/validate-jobs              # 批量验活任务列表
 GET    /pools/{pool}/validate-jobs/{id}         # 批量验活进度
 POST   /pools/{pool}/validate-jobs/{id}/cancel  # 取消批量验活
 POST   /pools/{pool}/leases                     # 获取资源：条件/bundle（O8）/rid（O12）/count（O13）
 GET    /pools/{pool}/leases                     # 活跃租约列表
 GET    /pools/{pool}/leases/{token}             # 单租约详情
+POST   /pools/{pool}/leases/{token}/renew       # 续约
 DELETE /pools/{pool}/leases/{token}             # 归还
 DELETE /pools/{pool}/leases?consumer=           # 按 consumer 批量归还
-POST   /pools/{pool}/leases/{token}/revoke      # 强制撤销租约（O1）
+POST   /pools/{pool}/bundles/{bundle_id}/release # 组合租约归还
+POST   /pools/{pool}/bundles/gc                 # 组合租约垃圾回收
 POST   /pools/{pool}/drain                      # 整池排空（O10）
+POST   /pools/{pool}/maintenance/{task}         # 手动触发维护任务
 GET    /backup  /  POST /restore                # 备份与恢复（O5/F2：租约不迁移，占用态归一 IDLE）
 GET    /pools/{pool}/events?after_seq=N         # SSE 实时事件流（游标续传/重放，E3）
+GET    /events  /  GET /events/history          # 进程级事件流 / 事件历史
 GET    /reports/usage                           # 用量/瓶颈/成本报表（R1）
 GET    /healthz  /  GET /readyz                 # 存活/就绪探活（O17）
 GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快照（控制台指标卡）
+GET    /audit  /  GET /audit/verify             # 审计查询 / 哈希链校验
+GET    /operations/{intent_id}                  # 控制面 intent 状态查询
 ```
 
-> 所有写操作要求 `X-Operator` 头并写入审计日志（O9）；`force_revoke` / `admin-state` 额外要求 `reason` 字段。
-> 服务模式启用 API Key/JWT 鉴权与 `admin`/`readonly` 角色（C2）；写操作支持 `Idempotency-Key`（D1），请求透传 `X-Trace-Id`（X5）。
+> 写操作可选 `X-Operator` 头（缺省记为 `api`）并写入审计日志（O9）；`force_revoke` / `admin-state` 额外要求 `reason` 字段。
+> 服务模式以 API Key 鉴权（`admin` / `readonly` 两把密钥，C2）；写操作支持 `Idempotency-Key`（D1），请求可透传 `X-Trace-Id`（X5）。
 > 服务停机走优雅流程：停新分配 → 等待在途租约归还（可配 `drain_timeout`）→ 超时由 `force_revoke` 保底（O17）。
 
 ---
@@ -847,9 +855,9 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 | S5 | 获取方式 | 手写 acquire/release | 上下文管理器 lease() + 心跳 | 订阅式持续分配（推流） | **A+B**：原语与 lease() 并存；REST API 提供获取/归还（token 校验） |
 | S6 | 封禁/解封 | 仅人工解封 | TTL 自动隔离 + 阈值自动封 | 隔离+封禁+策略自动重验 | **C（解封模式可配置）**：人工/策略自动解封按资源 unban_mode 设置 |
 | S7 | 验活调度 | 后台全量循环 | 获取时按需验活 | 后台+按需混合（自适应） | **C** |
-| S8 | 持久化 | 纯内存 | Redis（AOF 开启） | 内存 + Redis 双写/迁移 | **B（后端可配置）**：memory / redis 按配置切换，默认 redis+AOF |
+| S8 | 持久化 | 纯内存 | Redis（AOF 开启） | 内存 + Redis 双写/迁移 | **B（后端可配置）**：存储 memory/sqlite/mysql、协调 memory/redis 独立选择，默认 memory + memory |
 | S9 | UI 形态 | Web（FastAPI+静态页） | TUI（Textual） | Web + 专用桌面客户端 | **A**：Web 操作台；嵌入式模式通过 Python API 查询本地池 |
-| S10 | 多实例一致性 | 单实例就够 | 全局互斥 + Lua CAS | 分区自管理 | **B + 内存版**：Redis Lua CAS + 版本乐观锁；内存后端实现同语义 |
+| S10 | 多实例一致性 | 单实例就够 | 全局互斥 + Lua CAS | 分区自管理 | **B + 内存版**：存储层版本 CAS + 协调层 Lua 租约投影；内存后端同语义 |
 | S11 | 资源生成 | 人工导入（文件/粘贴） | 上游 API 拉取 | 库内内置生成器 | **A+B+C**：全部支持，统一 generate(spec)，source 字段区分 |
 | S12 | 配额公平 | 简单 FIFO | 优先级队列 + 每消费者配额 | 令牌桶限流 | **A+B+C（策略可配置）**：scheduler 按池选择，默认优先级+配额 |
 | S13 | 自定义资源 | 代码插件（写类） | — | — | **A**：使用 Python 代码插件，通过 `ResourceAdapter` 接入内核 |
@@ -883,14 +891,14 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 | O12 | 定向获取 `acquire(rid)` | A：锁定指定资源，被占用按 timeout 等待，超时抛 `ResourceBusy` |
 | O13 | 批量获取 `acquire_many` | A：`atomic` / `best_effort` 两种模式 + `n_min` 保底 |
 | O14 | 亲和性分配 affinity | A：按 consumer 历史使用打分，`affinity_weight` 可配（默认 0） |
-| S18 | 绝对过期 `expires_at` | A：到期自动转 `SUSPENDED`/`QUOTA_EXHAUSTED`，到期前发 `ExpiringSoon` |
+| S18 | 绝对过期 `expires_at` | A：到期自动停用并标记 `meta.expired_at`，`expire_gc` 按保留期归档 |
 | S19 | 按次配额 `usage_quota` | A：metering 计量，`on_release` 上报用量，与时间型配额并存，周期重置 |
 | DEGRADED | 亚健康分级 | A：不新增状态，`health.score` 分级 + 分配降权 + 验活频率自适应 |
-| O19 | 周期任务补强 | A：PeriodicScheduler 扩至 5 类（+`validating_gc` / +`quarantine_gc`） |
+| O19 | 周期任务补强 | A：PeriodicScheduler 共 8 类（含 `validating_gc` / `quarantine_gc` / `expire_gc` / `reconcile`） |
 | O15 | 导入报告 | A：`ImportReport{imported,updated,skipped,errors}`，脏行跳过，`fail_fast` 可配 |
-| O16 | 池配置热更新 | A：`update_pool_config`，版本号 + 审计，缩容类变更先等存量释放 |
+| O16 | 池配置热更新 | A：`PATCH /pools/{pool}` + `pool.reconfigure`，版本号 + 审计，缩容类变更先等存量释放 |
 | O17 | 健康端点 + 优雅停机 | A：`/healthz` `/readyz` + 停机 drain 流程（超时 `force_revoke`） |
-| O18 | 自动抢占 | B：配置门控（`preemptible` 默认关、优先级差阈值、被抢占次数上限） |
+| O18 | 自动抢占 | B：配置门控（`preemptible` 默认关、优先级差阈值 `preempt_threshold`） |
 | 补充 | 探针缓存 + UI 二次确认 | A：请求级校验短期缓存（TTL 2s 可配）；UI 批量操作二次确认 |
 
 ### 9.3 获取、配额与运行维护
@@ -900,13 +908,13 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 | F3 | 时钟偏差与续约-回收竞态 | A：续约/回收按 token 原子 CAS；过期判定基于运行时钟，跨实例通过 NTP 同步 |
 | F4 | Redis 故障时 acquire 语义 | A：默认 fail-closed；普通协调模式可配置 `fail_open` 本地降级并记录 `coordination_degraded` / `fail_open_total`，启用控制面时禁止 |
 | C1 | payload 加密存储 | A：敏感字段 AES-GCM 加密，`secret_fields` 声明，密钥外部注入，全程脱敏 |
-| C2 | API 鉴权与操作级权限 | A：API Key/JWT，admin / readonly 两角色，REST 层统一拦截 |
+| C2 | API 鉴权与操作级权限 | A：API Key（admin / readonly 两把密钥），REST 层统一拦截 |
 | S20 | 使用后自动冷却 | A：`cooldown_after_release` + `next_available_at`，可与亲和性叠加（见 5.15） |
 | O20 | 服务模式客户端库 purser-client | A：与嵌入式同款 API，只换 transport（见 4.6） |
 | U1 | `UsageOutcome` 结构化分类 | A：OK/CAPTCHA/RATE_LIMITED/BANNED/TIMEOUT 等，自动映射处理路径（见 5.16） |
 | D1 | 写操作幂等键 | A：`Idempotency-Key`（TTL 10min 可配），SDK 自动生成透传 |
 | X1 | 探针自检 | A：成功率监测 + 自动摘除 + 全挂时暂停批量判死并告警 |
-| X3 | `archive_gc` | A：清理超期归档，PeriodicScheduler 合计 6 类（见 5.9） |
+| X3 | `archive_gc` | A：清理超期归档，PeriodicScheduler 合计 8 类（见 5.9） |
 | X4 | 租约级使用限额 | A：租约 `use_limit` + `max_duration` 双上限（见 5.15） |
 | X5 | `trace_id` 全链路关联 | A：贯穿租约/审计/事件/指标，REST 透传 `X-Trace-Id` |
 
@@ -922,7 +930,7 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 | E3 | 事件订阅游标/重放 | A：事件带单调 `seq`，`after_seq` 续传，超上限走快照对账 |
 | I1 | 导入验活策略 | A：`import_validate = none | on_import | batch`，batch 带并发上限与节奏 |
 | D2 | 审计链防篡改 | A：append-only + 哈希链，定期完整性校验，篡改即告警 |
-| K1 | 密钥轮换 | A：密钥版本化 + 后台重加密，旧版本兼容回退 |
+| K1 | 密钥轮换 | A：密钥版本化 + 换钥轮换，旧版本兼容回退（无后台重加密） |
 | R1 | 使用统计报表 | A：`/reports/usage` 按消费者/类型/目标站聚合，复用 metering 与审计 |
 
 ### 9.5 事件、约束与数据管理
@@ -934,7 +942,7 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 | B1 | 批召回 `recall` | A：按 `batch_id` 批量 重验/隔离/弃用，返回批报告，与导入/导出打通 |
 | R2 | Redis 集群 hash tag | A：key 统一 `purser:{pool}:...` 保证同 slot，集群兼容 |
 | T1 | 池时区配置 | A：`PoolConfig.timezone`（默认 `Asia/Shanghai`），周期/时段/报表窗口统一 |
-| X8 | 边界防御 | A：`max_slots<=0` 拒绝、空池 `PoolEmpty`、大 payload 压缩、非法扣减拒绝 |
+| X8 | 边界防御 | A：`max_slots<=0` 拒绝、空池 `PoolEmpty`、非法扣减拒绝 |
 | 批量验活 | 批量验活任务进度/取消 | A：`validate_job_id` + 进度接口 + cancel + SSE 进度 |
 | A2 | 完整 API 契约 | A：第 4.4/4.5 节定义核心接口、钩子与并发语义，完整签名以 Python API 参考为准 |
 
@@ -955,7 +963,7 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 
 **S3**：账号等适配器默认 `validate` 不自动联网，人工在 UI 标记；需要自动化时覆写 `validate` / `on_request_check` 钩子。
 
-**S4**：`ResourceAdapter.default_concurrency` 提供默认（代理 1、账号 n），`PoolConfig.max_slots` 按池覆盖。
+**S4**：`ResourceAdapter.default_slots` 提供默认（代理 1、账号 4），`PoolConfig.max_slots` 按池覆盖。
 
 **S5**：`acquire/release` 为底层原语，`lease()` 上下文管理器为主推路径，REST `POST /leases`、`DELETE /leases/{token}` 提供远程获取/归还。
 
@@ -967,7 +975,7 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 
 **S9**：Web（FastAPI + 无构建链单页 + SSE）单页形态。
 
-**S10**：跨实例原子性在 Redis 后端用 Lua CAS；内存后端单进程内天然原子，语义对齐，同一套行为测试在两端执行。
+**S10**：跨实例原子性在存储面用版本 CAS、协调面用 Lua 维护租约投影；内存后端单进程内天然原子，语义对齐，同一套行为测试在两端执行。
 
 **S11**：`source = manual | upstream | builtin`，均由 `generate(spec)` 统一收敛。
 
@@ -993,7 +1001,7 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 
 - **状态机穷举**：从转移表自动生成用例，验证非法迁移全部拒绝；
 - **分配器属性测试**：hypothesis 随机生成资源/请求，断言“永不重复分配、永不超卖、等待不饿死”；
-- **后端一致性**：同一套行为测试同时运行 Memory 与 Redis（fakeredis 快速、testcontainers 真实），保证无感切换；
+- **后端一致性**：同一套行为测试同时运行 Memory 与 Redis（fakeredis 快速、`PURSER_TEST_REDIS_URL` 真实实例），保证无感切换；
 - **故障注入**：模拟验活超时、进程崩溃（泄漏租约）、Redis 抖动，验证 保证 reaper 回收；
 - **基准**：万级资源池下 acquire 吞吐/时延基准，指导索引与 Lua 优化。
 
@@ -1010,7 +1018,7 @@ GET    /metrics  /  GET /metrics/snapshot       # Prometheus 文本 / JSON 快�
 ## 13. 当前契约摘要
 
 - **状态全集（12 个）**：`NEW / VALIDATING / IDLE / ACTIVE / FULL / QUARANTINED / SUSPENDED / QUOTA_EXHAUSTED / BANNED / LOST / DRAINING / ARCHIVED`；
-- **操作全集**：生命周期（generate / import / validate / release）+ 人工管理（ban / unban / suspend / resume / top_up / drain / update / move / force_revoke / set_state / restore / recall）+ 调度（acquire / acquire_id / acquire_many / lease / bundle / preempt / revoke / export / import / backup / reconcile）+ 周期（quota_reset / periodic_unban / lost_gc / validating_gc / quarantine_gc / archive_gc）+ 平台（update_pool_config / healthz / readyz / graceful shutdown / purser-client / idempotency / trace_id / 报表 / validate-job 进度）；
+- **操作全集**：池级（create_pool / ensure_pool / reconfigure / delete_pool / acquire / acquire_many / lease / release / release_consumer / renew / upsert / generate / validate_job / query / cancel_validate_job / enable_control_plane / publish_config）+ 组合租约（acquire_bundle / release_bundle / gc_bundles）+ 人工管理（ban / unban / suspend / resume / top_up / drain / cancel_drain / update / move / force_revoke / set_state / restore / recall）+ 周期（quota_reset / periodic_unban / lost_gc / validating_gc / quarantine_gc / archive_gc / expire_gc / reconcile）+ 平台（backup / restore / healthz / readyz / graceful shutdown / HTTP 客户端 / 同步门面 / 本地 IPC 调度 / 幂等 / trace_id / 报表 / validate-job 进度）；
 - **属性维度**：`expires_at`（S18）、`usage_quota`/`used_count`（S19）、`next_available_at`（S20）、`use_limit`（X4）、`mutex_group`（E2）、`schedule_window`（S21）、`affinity_weight`（O14）、`preemptible`（O18）、`secret_fields`（C1）、`fail_open`（F4）、`import_validate`（I1）、`background_validate_sample`（Y2），均按资源/池配置；配置来源为环境变量、CLI、pools JSON 与数据库配置 head；
 - **分配与约束规则**：硬约束（状态/冷却/互斥/窗口/配额/站点失败）直接排除、软偏好只在候选内打分（F6）；被撤销后同消费者冷却防抖动（F5）；可分配时间取 `max()` 合并生效；
 - **安全与一致性**：payload 加密/访问分级/密钥轮换（C1/A1/K1）、API 鉴权 + 角色（C2）、审计哈希链（D2）、续约/回收 token CAS + NTP 同步运行时钟（F3）、fail-closed/fail-open（F4）、写操作幂等（D1）、`trace_id` 全链路（X5）、探针自检（X1）、事件背压/游标（E1/E3）、防重复持有（S22）、集群 hash tag（R2）、池时区（T1）、边界防御（X8）；
@@ -1051,7 +1059,7 @@ Redis 部署需关注持久化、集群 hash tag、单点故障和时钟同步�
 
 ## 15. 当前运行时实现与不变量
 
-- **Redis 协调**：使用 `redis.asyncio.Redis`，资源查询走集合索引；连接故障统一抛 `BackendUnavailable`，Lua 不可用时使用 `WATCH/MULTI` 兼容路径。
+- **Redis 协调**：使用 `redis.asyncio.Redis`，资源查询走集合索引；连接故障统一抛 `BackendUnavailable`，租约注册/删除/续约全部走 Lua。
 - **分配与约束**：Top-K 加权随机用于抗惊群；`mutex_group` 在候选过滤与提交阶段都生效；硬约束直接排除，软偏好只在候选内打分。
 - **配置热更新**：`PATCH /pools/{pool}` 重建 allocator、校验门、并发信号量、心跳节奏与调度器间隔；`storage` / `coordination` 不可通过运行时重配切换。
 - **补丁与导入**：`meta_patch` 在各后端保持合并语义；`import_validate="batch"` 使用后台共享队列，由 `close()` 排空；导入覆盖保留配额和用量状态。
@@ -1078,7 +1086,7 @@ Redis 部署需关注持久化、集群 hash tag、单点故障和时钟同步�
 ## 17. 用量报表与批量验活任务
 
 - `core/usage.py::UsageLedger` 由 `Purser(usage_ledger_size=50000)` 控制容量，使用有界 `deque`；`release` 与 `force_revoke` 记录消费者、目标站、结果、用量和槽位。
-- `GET /reports/usage` 支持 `consumer/target/pool/kind` 分组、`since/until` 闭区间和行数上限；响应同时包含实时活跃租约与池负载快照。账本为进程内状态，重启清空。
+- `GET /reports/usage` 支持 `consumer/target/pool/kind` 分组、`since/until` 闭区间和行数上限；响应同时包含实时活跃租约与池负载快照。默认账本为进程内状态，重启清空；启用控制面 v2 时用量事实落 SQL `usage_facts` 表并按 `usage_rollups` 汇总。
 - `import_validate="batch"` 把资源放入共享 `asyncio.Queue`，由有限 worker 消费；任务 id 复用 `batch_id`，同一任务再次导入会合并并累加计数。
 - 任务视图包含 `total/done/pending/alive/failed/skipped/errors/operator/created_at/updated_at`；取消为协作式，未开始条目计 `skipped`，在途探测完成后收尾。
 - 任务状态为 `running → cancelling → cancelled` 或 `running → completed`；终态取消幂等，终态任务与错误列表均有界。
@@ -1200,7 +1208,7 @@ host:port/裸 host 解析；ARCHIVED 资源重复导入被跳过且原行 payloa
 `_role` 在未配置任何 key 时由 `public` 改为视同 `admin`，`include_secrets`
 在开放模式下真实返回明文，与“未配置密钥则开放访问”的文档语义一致。
 
-## 16. 备份 / 恢复落地（2026-11-07）
+## 20. 备份 / 恢复落地（2026-11-07）
 
 O5/F2 从“仅有协议”补齐为实现：
 
@@ -1223,7 +1231,7 @@ O5/F2 从“仅有协议”补齐为实现：
   状态归一、密钥/标签/配额/互斥组保真、池配置权重、租约忽略、skip/overwrite、
   幂等重放、坏格式 422、审计。
 
-## 17. 用量报表与批量验活任务落地（2026-11-07）
+## 21. 用量报表与批量验活任务落地（2026-11-07）
 
 R1 / V2 从“路由草案”补齐为实现与测试：
 
@@ -1254,7 +1262,7 @@ R1 / V2 从“路由草案”补齐为实现与测试：
   终态幂等取消、审计与鉴权；`tests/test_ui_contract.py` 覆盖新 DOM 标记、
   路由注册与弹窗消费的响应字段。
 
-## 18. 资源列表排序落地（2026-11-07）
+## 22. 资源列表排序落地（2026-11-07）
 
 补上审计中唯一还缺的“资源列表排序”能力：
 

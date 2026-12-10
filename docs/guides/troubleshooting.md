@@ -26,12 +26,16 @@ curl "http://127.0.0.1:8000/pools/proxies/resources"
 
 | 消息片段 | 含义 | 动作 |
 | --- | --- | --- |
-| `state=new` | 资源停在 `NEW`，没有验活任务 | `admin.validate()`，或改用 `import_validate="auto"` |
-| `state=validating` | 验活尚未完成 | 等待；检查验活任务是否卡住 |
-| `tags=N` | 没有任何资源包含全部请求标签 | 检查标签拼写与导入时的 `tags` |
+| `new=N, validating=N` | 资源未完成验活 | `admin.validate()`，或改用 `import_validate="auto"` |
+| `tags=[...]` / `required_tag=...` | 没有任何资源匹配请求标签 | 检查标签拼写与导入时的 `tags` |
 | `cooldown=N` | 资源或消费者仍在冷却 | 等冷却结束，或确认是否误用了 `RATE_LIMITED` |
+| `slots=N` | 槽位不足 | 归还部分租约或调大 `max_slots` |
+| `site_failure=N` | 请求目标的站点失败记忆仍生效 | 等 `site_failure_ttl` 过期，或确认是否把目标站错误误记到了资源 |
+| `usage_quota=N` / `quota=N` | 用量或周期配额耗尽 | `admin.top_up()`，或等待 `quota_reset` |
+| `schedule_window=N` / `expired=N` | 调度窗口关闭 / 资源已过期 | 等待窗口开启；清理或恢复过期资源 |
+| `mutex_group=N` / `consumer_hold=N` | 同 consumer 已持有互斥组或该资源 | 归还后重试或换 consumer |
+| `contention=N` | 通过全部过滤但竞争失败或被请求级校验拒绝 | 重试；对照 `NoSuitableResource` 与站点失败记忆 |
 | `consumer_limit` | 达到 `max_leases_per_consumer` | 归还部分租约或调高上限 |
-| `target=...` | 请求级校验全部拒绝 | 看 `NoSuitableResource` 与站点失败记忆 |
 
 **立即失败**（`timeout <= 0` 或当前无法立即满足）：
 
@@ -65,7 +69,7 @@ print(await pool.leases(rid=rid))
 
 **`IsolationConflict`**
 
-同一个 `Purser` 实例被跨线程/进程共享，或 sync 对象被 pickle。每个进程/拥有者单独创建实例；同机多进程用 `ProcessPurser` / `SyncProcessPurser`（worker 侧用 `worker(address)` 取得进程级缓存门面后取池），见[多进程使用](multiprocessing.md)。
+同一进程内**第二个** `Purser` 实例与已存在实例共享同一次存储/协调/适配器身份，sync 对象被 pickle，实例经 `fork` 继承到子进程，或 shared 后端未加 `PURSER_ALLOW_SHARED_BACKENDS=1` 的测试场景。跨线程共享同一实例是受支持的；每个进程/拥有者单独创建实例，同机多进程用 `ProcessPurser` / `SyncProcessPurser`（worker 侧用 `worker(address)` 取得进程级缓存门面后取池），见[多进程使用](multiprocessing.md)。
 
 ### `BackendUnavailable`
 

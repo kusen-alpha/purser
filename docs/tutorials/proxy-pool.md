@@ -111,14 +111,15 @@ async def fetch(pool, url: str, consumer: str = "crawler-a") -> str:
 | `ok` | 计数、最近使用时间、健康样本 |
 | `rate_limited` | 记录 `target` 失败；没有单独配置冷却时至少冷却 5 秒 |
 | `captcha` | 记录站点失败，资源本身仍可用 |
-| `timeout` / `network_error` / `banned` | 降低健康度并标记 `needs_validate`，下次使用前可能重新验活 |
+| `timeout` / `network_error` | 降低健康度并标记 `needs_validate`，下次使用前可能重新验活 |
+| `banned` | 降低健康度并标记 `needs_validate`，同时直接进入隔离/封禁流程 |
 | `quota_exhausted` | 正常计量，是否进入 `QUOTA_EXHAUSTED` 由配额判定 |
 
 完整副作用见[AcquireRequest / Lease / BatchLease](../reference/python-api/acquisition.md#usageoutcome)。
 
 ## 3. 并发执行
 
-每个并发任务都应该用自己的 `consumer`，否则同消费者重复获取同一资源时默认返回已有租约：
+每个并发任务都应该用自己的 `consumer`：同一 consumer 已持有的资源会被排除在候选之外（`allow_duplicate=True` 可解除），重复获取会换资源或等待到耗尽。
 
 ```python title="main.py"
 import asyncio
@@ -168,8 +169,8 @@ await pool.release(lease, outcome=UsageOutcome.NETWORK_ERROR, used=1)
 连续失败会依次触发：
 
 1. **健康度下降**：分配器降低该资源的排序权重，但不会立刻停止分配。
-2. **隔离**：失败次数达到 `quarantine.max_failures`（默认 3）后进入 `QUARANTINED`，按 `quarantine.base` 到 `quarantine.cap` 指数退避。
-3. **封禁**：在试用期外达到阈值会进入 `BANNED`，是否自动解封由 `unban_mode` 决定。
+2. **重新验活**：`timeout` / `network_error` 会标记 `needs_validate`，下次使用前可能重新验活。
+3. **隔离/封禁**：验活失败即进入 `QUARANTINED`，按 `quarantine.base` 到 `quarantine.cap` 指数退避；累计失败达到阈值（试用期内 `max(2, ⌈max_failures/2⌉)`，之后 `max_failures`，默认 3）直接进入 `BANNED`。上报 `banned` 的结果会跳过等待、立即走同一条隔离/封禁路径。是否自动解封由 `unban_mode` 决定。
 
 不想让目标站点的 5xx 把代理“误杀”时，只在确定是代理侧问题时上报 `network_error` / `banned`；目标站点错误可以用 `ok` 正常归还，或单独用 `target` 做站点失败统计。
 

@@ -89,7 +89,7 @@ async with pool.lease(req=AcquireRequest(consumer="w1")) as lease:
 要点：
 
 - `worker(address)` 按“进程 + 地址 + `resource_types`”缓存：首个任务建连并缓存池句柄，后续任务复用同一门面；`SchedulerAddress` 可 pickle，直接放进任务参数即可；
-- 地址缺省时 `worker()` 从 `PURSER_LOCAL_SCHEDULER` 读取（由 `ps.env()` 发布）；显式传 address 时不需要 `ps.env()`。地址含 authkey，按密钥保管；
+- 地址缺省时 `worker()` 从 `PURSER_LOCAL_SCHEDULER` 读取（用 `with ps.env():` 块发布，或 `ps.install_env()` 长期发布）；显式传 address 时不需要发布环境变量。地址含 authkey，按密钥保管；
 - 不要在 task 内 `close()` worker 门面；进程结束或切换调度进程时调用 `SyncProcessPurser.close_worker()`（异步为 `await ProcessPurser.close_worker()`）；
 - 需要每个任务独立连接时，直接构造 attach 门面：`SyncProcessPurser(address=address)` / `attach()`；
 - owned 的 `close()` 会关闭调度进程，必须放在所有 worker 退出之后；attach 的 `close()` 只关闭自己的连接，worker 不得关闭调度进程；

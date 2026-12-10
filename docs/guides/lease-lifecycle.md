@@ -2,7 +2,7 @@
 
 `lease` 模式下，租约是资源使用的唯一凭据：`token` 标识一次获取，TTL 与心跳保证异常退出后资源能回到池里。默认的 `stateless` 模式只取样、不登记租约；本页除特别说明外均指 `lease` 模式。
 
-HTTP 门面获取的租约由服务端 `LeaseManager` 保活，客户端不会再启动第二条心跳。服务端 TTL 到期前应按业务时长调用 `HttpLease.renew()` / `SyncHttpLease.renew()`；退出上下文或显式 `release()` 会立即归还。不要因为存在服务端心跳就无限期持有租约。
+HTTP 门面获取的租约由服务端 `LeaseManager` 保活，客户端不启动额外心跳，只依赖服务端续约。服务端 TTL 到期前应按业务时长调用 `HttpLease.renew()` / `SyncHttpLease.renew()`；退出上下文或显式 `release()` 会立即归还。不要因为存在服务端心跳就无限期持有租约。
 
 ```mermaid
 flowchart LR
@@ -96,14 +96,14 @@ await ps.close()
 
 ### 手动路径的约定
 
-- 归还必须 token 匹配，否则 `LeaseConflict`。
+- token 已被归还/回收时幂等返回 `True`；只有槽位归还的并发状态冲突才抛 `LeaseConflict`。
 - 迟到归还（token 已不在协调端）幂等返回 `True`，不会误扣新持有者的槽位。
 - `used` 是本次实际使用次数，进入用量报表；不传时按租约累计值或 1 计。
-- 手动路径必须用 `try/finally` 保证归还；漏掉归还只能等 `lease_ttl`（默认 60 秒）后被 reaper 回收，期间槽位一直被占用。
+- 手动路径必须用 `try/finally` 保证归还；漏归还的租约会被心跳持续续约，不会按 `lease_ttl` 自然过期——只有进程退出（心跳停止，TTL 到期由 reaper 回收）或设置 `max_lease_duration` 才会结束，期间槽位一直被占用。
 
 ## 无占用取样（默认 `stateless`）
 
-只需要“获取一份资源、不归还、不占并发”的脚本用默认模式即可，调用面保持不变：
+只需要“获取一份资源、不归还、不占并发”的脚本用默认模式即可，`acquire()` 的签名与返回值不变：
 `acquire()` 返回 `StatelessLease`（`tracked=False`），与 `Lease` 字段和方法一致；
 `renew()` 只刷新本地 `expires_at` / `heartbeat_at` 并触发 `on_renew`，`release()`
 只上报用量与健康反馈且可重复调用，两者都不写协调层。
@@ -145,7 +145,7 @@ finally:
 lease = await pool.acquire(req=AcquireRequest(rid="r42", timeout=5))
 ```
 
-资源被占用时按 `timeout` 等待，超时抛 `ResourceBusy`；目标资源已用尽用量或周期配额时立即抛 `QuotaExceeded`。非定向获取在池内可分配资源全部为 `QUOTA_EXHAUSTED` 时也抛 `QuotaExceeded`，不会等待一个已确定无法完成的分配周期。
+资源被占用时按 `timeout` 等待，超时抛 `ResourceBusy`；目标资源已用尽用量或周期配额时立即抛 `QuotaExceeded`。非定向获取在池内**全部**资源（含不可分配状态）均为 `QUOTA_EXHAUSTED` 时也抛 `QuotaExceeded`，不会等待一个已确定无法完成的分配周期；混有其他状态时按普通等待处理。
 
 ## 续约与寿命
 

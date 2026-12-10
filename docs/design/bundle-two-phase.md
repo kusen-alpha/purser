@@ -5,7 +5,7 @@
 ## 1. 开关与默认行为
 
 ```python
-Purser(..., bundle_mode: Literal["rollback", "two_phase"] = "rollback")
+Purser(..., bundle_mode: BundleMode | str = BundleMode.ROLLBACK)
 BundleRequest(..., strict: bool | None = None)  # None = 跟随 Purser 默认
 Purser(..., bundle_fairness: BundleFairness | None = None)
 ```
@@ -36,7 +36,7 @@ Purser(..., bundle_fairness: BundleFairness | None = None)
 2. **确定性排序**：槽位按 `(pool, rid)` 全序获取，随后调整锚点依赖顺序。所有实例使用相同排序，避免反向持锁形成 ABBA 循环。
 3. **成员书签**：每获取一个成员，就把 `(pool, rid, token)` 写入 marker，状态为 `assembling`。成员仍是正式池租约。
 4. **确认**：全部成员到位后，原子把 marker 置为 `committed`，再注册并返回 `BundleLease`。
-5. **失败清理**：任何成员获取或确认失败，都逆序归还本次已获取成员并释放 marker；重试前先完成清理。
+5. **失败清理**：任何成员获取或确认在重试预算内失败，都逆序归还本次已获取成员并复用同一 marker 重试；重试耗尽或异常取消后才释放 marker。
 6. **取消清理**：远程 admission 已提交后若获取被取消，等待 admission 落定并清理本次 owner 拥有的 marker。
 
 Memory 与 Redis 都提供 `BundleStore`。Memory 使用进程内锁和对象；Redis 使用 Lua 完成准入、成员写入、确认、保活、释放与代际校验。协调层为 Redis 时，多个 Purser 实例共享同一 reservation 状态。
@@ -93,7 +93,7 @@ class BundleFairness:
 
 ## 6. 保活、GC 与所有权
 
-`bundle_gc_interval` 默认 `30.0` 秒。启用两阶段或公平准入后，Purser 自动运行 `bundle_gc`，也可显式调用：
+`bundle_gc_interval` 默认 `30.0` 秒。启用两阶段或公平准入后，Purser 自动运行 `gc_bundles()`（REST `POST /pools/{pool}/bundles/gc`），也可显式调用：
 
 - 刷新本进程仍持有的组合 marker，避免长期持有的组合被误判为过期。
 - 对已提交且成员租约仍存活的组合刷新 marker，保留跨实例公平计数。

@@ -255,7 +255,7 @@ async def renew(lease: Lease, *, used: int | None = None) -> float: ...
 | `lease` | `Lease` | 必填 | 要续约的租约 |
 | `used` | <code>int &#124; None</code> | `None` | 上报当前使用次数；租约保留两次上报中的较大值，重试或乱序上报不会降低计数 |
 
-**返回与异常**：返回新的 `expires_at`。`use_limit` 或 `max_lease_duration` 用尽时抛 `LeaseLimitReached`；协调层已回收或撤销 token 时抛 `LeaseLost`；默认 fail-closed 下协调层不可用抛 `BackendUnavailable`。
+**返回与异常**：返回新的 `expires_at`。已被撤销抛 `LeaseRevoked`；`use_limit` 或 `max_lease_duration` 用尽抛 `LeaseLimitReached`；已过期抛 `LeaseExpired`；控制面续约失败或协调层已回收 token 抛 `LeaseLost`；默认 fail-closed 下协调层不可用抛 `BackendUnavailable`。
 
 **示例**
 

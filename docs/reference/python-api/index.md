@@ -57,13 +57,23 @@ from purser.errors import PoolExhausted, NoSuitableResource
 
 ```python
 import asyncio
+from dataclasses import dataclass
 
-from purser import AcquireRequest, Purser, UsageOutcome
+from purser import AcquireRequest, Purser, Resource, ResourceAdapter, UsageOutcome
+
+
+@dataclass
+class MyResource(Resource):
+    kind: str = "my-kind"
+
+
+class MyAdapter(ResourceAdapter[MyResource]):
+    resource_class = MyResource
 
 
 async def main() -> None:
     async with Purser() as ps:
-        ps.register_adapter(adapter=MyAdapter())
+        ps.register_adapter(MyAdapter())
         pool = ps.create_pool(name="demo", kind="my-kind")
 
         await pool.upsert(

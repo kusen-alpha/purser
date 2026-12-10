@@ -24,10 +24,10 @@ purser 只有一个内核，但内核可运行在三种本地运行时中：当�
 - `create_pool()` / `ensure_pool()` 的 `kind` 可传 kind 字符串或 `ResourceAdapter` 子类：传类时池对象绑定该资源类型（如 `SyncPool[Account]`），`lease.resource` 与 `get` / `require` / `query` 都保持该类型；进程门面传类时向调度进程隐式注册适配器；
 - `delete_pool()` 是异步的（要关闭池任务与后端连接）：`Purser` / `ThreadPurser` / `ProcessPurser` 用 `await`，`SyncPurser` / `SyncProcessPurser` 为同步调用；
 - 池对象都提供同一套数据方法（`acquire` / `release` / `renew` / `stats` / `upsert` / `generate`、以及 `lease()` 上下文）；运维操作统一放在 `pool.admin` 命名空间（`ResourcePool` 19 项，同步门面 18 项）；
-- 所有租约对象都自带 `release()` / `renew()`：`Lease` 与 `HttpLease` 为 `async`，`SyncLease` 与 `RemoteLease` 阻塞；归还、续约写法不再依赖具体门面；
+- 所有租约对象都自带 `release()` / `renew()`：`Lease` 与 `HttpLease` 为 `async`，`SyncLease` 与 `RemoteLease` 阻塞；归还、续约写法在各门面上一致；
 - `RemotePool` 经 IPC 在调度进程中执行数据面与只读目录方法（`query` / `counts` / `get` / `require` / `count_matching` / `batches` / `leases` / `describe`），并在 `connect()` 时做一次 `stats` 往返以填充 `kind` / `profile`；
 - 同步 worker 用 `SyncProcessPurser.worker(address)` 取得 `SyncRemotePool`（进程级缓存，可跨任务复用），阻塞数据面与 `SyncPool` 同名同语义，同样提供只读目录与 `admin.ban` / `admin.unban`；
-- 内嵌与线程门面的池提供 `start()` / `close()`（`async`，也可 `async with`）；`RemotePool` / `SyncRemotePool` 的池生命周期归调度进程，客户端只负责关闭连接（`await pool.aclose()` / `pool.close()`，或 `async with` / `with`）。
+- `ResourcePool` 提供 `async start()` / `async close()`；门面对象（`Purser` / `ThreadPurser` / `ProcessPurser`）用 `async with`，池对象不经由 `async with`，`ThreadPool` 的生命周期由所属门面托管；`RemotePool` / `SyncRemotePool` 的池生命周期归调度进程，客户端只负责关闭连接（`await pool.aclose()` / `pool.close()`，或 `async with` / `with`）。
 
 ### 能力矩阵
 
@@ -37,8 +37,10 @@ purser 只有一个内核，但内核可运行在三种本地运行时中：当�
 | 导入（`upsert` / `generate`） | 支持 | 支持 | 支持（IPC） |
 | 只读目录（`query` / `counts` / `get` / `require` / `count_matching` / `batches` / `leases` / `describe`） | 支持 | 支持 | 支持（IPC） |
 | 运维（`pool.admin`） | `ResourcePool` 19 项；`ThreadPool` 仅 `ban` / `unban` | 18 项 | 仅 `ban` / `unban`（其余经 `pool_call` 路由） |
-| 组合租约（`acquire_many` / bundles） | 支持 | 支持 | 未暴露 |
+| 批量获取（`acquire_many`） | `ResourcePool` 支持；`ThreadPool` 未暴露 | 支持 | 未暴露 |
 | 报告 / 备份 / 事件（`report_usage` / `backup` / `restore` / `events`） | 属 `Purser` 管理层 | 属 `SyncPurser` 管理层 | 未提供 |
+
+组合租约只在门面层提供：`Purser.bundle()` / `acquire_bundle()`，同步侧 `SyncPurser.acquire_bundle()`；池对象不暴露组合入口。
 
 `Report/backup/event` 能力不随池对象暴露：`ThreadPurser` / `ProcessPurser` 目前只对齐池管理（`register_adapter` / `create_pool` / `ensure_pool` / `get_pool` / `pool_names` / `delete_pool`）。需要这些能力时直接使用 `Purser` 或 `SyncPurser`。
 
@@ -165,7 +167,7 @@ with pool.lease(consumer="worker-1") as lease:
 - attach 模式只持有地址与资源类型，因此可以 pickle 后传给子进程或线程池；owned 模式与 `Purser` 一样拒绝 pickle（`IsolationConflict`）；
 - 管理调用会按需启动 owned 调度进程，因此可以在 `start()` 之前先 `create_pool()`；`start()` 本身是一次健康检查；
 - `register_adapter` 只能传可跨 IPC 的描述：`AdapterSpec`、`{"path": ..., "kwargs": ...}` 映射、零参类，或零参可构造的实例。带 live 状态的 adapters 请在构造时用 `adapters=` 传入；
-- `env()` 把地址写入 `PURSER_LOCAL_SCHEDULER`，供子进程零参 `ProcessPurser.worker()` / `SyncProcessPurser.worker()` 自动读取；退出或 `close()` 时恢复原值。也可以跳过 `env()`，直接把 `ps.address` 作为任务参数传给 `worker(address)`；
+- `with ps.env():` 在块内把地址写入 `PURSER_LOCAL_SCHEDULER`，供子进程零参 `ProcessPurser.worker()` / `SyncProcessPurser.worker()` 自动读取，退出块或 `close()` 时恢复原值；需要长期发布用 `ps.install_env()`。也可以跳过 env，直接把 `ps.address` 作为任务参数传给 `worker(address)`；
 - worker 进程用 `worker(address)` 共享一条连接与一组池句柄；`close_worker()`（异步 `await ProcessPurser.close_worker()`）在进程结束时统一关闭。需要独立连接句柄时，用 `attach()` / `address=` 直接构造 attach 门面。
 
 ### AdapterSpec 与远程注册

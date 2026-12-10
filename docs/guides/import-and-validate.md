@@ -65,7 +65,7 @@ print(report.validation)   # 同步验活的逐条结果（on_import / auto 小�
 | 字段 | 说明 |
 | --- | --- |
 | `imported` / `updated` / `skipped` | 新增 / 覆盖更新 / 去重跳过 |
-| `errors` | 逐条失败：`{line, error}`，部分路径额外带 `id`；`line` 是记录在本次输入中的下标 |
+| `errors` | 逐条失败：`{line, error}`；`line` 是记录在本次输入中的下标 |
 | `validation` | 同步验活（`on_import` / `auto` ≤10 条）的 `id / alive / latency_ms / error / action` |
 | `batch_id` | `batch` 模式的后台任务 id |
 | `total` | `imported + updated + skipped + len(errors)`，包含失败行 |

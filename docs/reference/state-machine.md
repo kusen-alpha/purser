@@ -16,7 +16,7 @@ stateDiagram-v2
     IDLE --> FULL : acquire(独占/占满)
     ACTIVE --> ACTIVE : acquire(仍剩槽)
     ACTIVE --> FULL : acquire(本次占满)
-    IDLE --> VALIDATING : 按需验活/保鲜
+    IDLE --> VALIDATING : 重新验活（直写状态）
     IDLE --> SUSPENDED : suspend(计划内暂停)
     IDLE --> QUOTA_EXHAUSTED : 配额耗尽
     IDLE --> DRAINING : 退役
@@ -40,7 +40,7 @@ stateDiagram-v2
     BANNED --> VALIDATING : unban(人工/策略)
     LOST --> IDLE : probe_ok(保留事件，无自动触发)
     LOST --> ARCHIVED : 超时失效 / 人工丢弃
-    DRAINING --> IDLE : cancel_drain(部分占用时回 ACTIVE/FULL)
+    DRAINING --> IDLE : undrain(部分占用时回 ACTIVE/FULL)
     DRAINING --> ARCHIVED : 租约归还/回收
     ARCHIVED --> VALIDATING : restore(恢复重验)
 ```
@@ -71,7 +71,7 @@ stateDiagram-v2
 | VALIDATING | `validate_ok` | IDLE | — |
 | VALIDATING | `validate_fail` | QUARANTINED | `fail_count < max` |
 | VALIDATING | `validate_fail` | BANNED | `fail_count >= max` |
-| IDLE | `acquire` | ACTIVE / FULL | `used+slots < max` → ACTIVE；`== max` → FULL |
+| IDLE | `acquire` | ACTIVE / FULL | `used+slots < max` → ACTIVE；`>= max` → FULL |
 | ACTIVE | `acquire` | ACTIVE / FULL | 并发资源可叠加租约 |
 | IDLE / ACTIVE | `validate_ok` | 原状态 | 保鲜刷新健康分 |
 | IDLE / ACTIVE | `validate_fail` | QUARANTINED | — |
@@ -86,15 +86,15 @@ stateDiagram-v2
 | QUARANTINED | `validate_ok` | IDLE | 直接重验通过 |
 | QUARANTINED | `validate_fail` | BANNED | 累计失败达上限 |
 | SUSPENDED | `resume` | IDLE / VALIDATING | 可选先重验 |
-| QUOTA_EXHAUSTED | `top_up` / `quota_reset` | IDLE / VALIDATING | 手动或周期重置 |
+| QUOTA_EXHAUSTED | `top_up` / `quota_reset` | IDLE | 手动或周期重置 |
 | BANNED | `unban` | VALIDATING | 解封后先验活再放行 |
 | LOST | `probe_ok` | IDLE | 保留事件；当前代码没有自动触发点 |
-| LOST | `discard` / `lost_gc` | ARCHIVED | 超时失效 |
-| IDLE / ACTIVE / FULL | `drain` | DRAINING | 停止新分配；实现为直接写状态，不经状态机 |
+| LOST | `discard` | ARCHIVED | 人工丢弃；`lost_gc` 维护任务也会直接归档（直写，不经状态机） |
+| 任意非 DRAINING 状态 | `drain` | DRAINING | 停止新分配；实现为直接写状态，不经状态机 |
 | DRAINING | `undrain` | IDLE / ACTIVE / FULL | 按剩余占用决定 |
 | DRAINING | `release` / `reaped` | ARCHIVED | 归档终态 |
 | ARCHIVED | `restore` | VALIDATING | 恢复后重验 |
-| 任意状态 | `admin_set_state` | IDLE / SUSPENDED / QUOTA_EXHAUSTED / VALIDATING / ARCHIVED | 仅人工，需 `reason` + `operator` + 审计；不能直接设为 NEW / LOST / DRAINING / BANNED |
+| 除 NEW / VALIDATING 外的状态 | `admin_set_state` | IDLE / SUSPENDED / QUOTA_EXHAUSTED / VALIDATING / ARCHIVED | 仅人工，需 `reason`（`operator` 默认 `"system"`）+ 审计；目标是其余任何状态都会抛 `BadState` |
 
 `requalify_on_release=true` 时，维护任务 `quarantine_gc` 会把隔离到期的资源直接写成 `VALIDATING`；这是维护任务直写，不是状态机转移边。
 

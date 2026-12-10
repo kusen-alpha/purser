@@ -28,7 +28,7 @@ class LocalAdapter(ResourceAdapter[LocalResource]):
         return HealthReport.ok(latency_ms=1.0)
 ```
 
-`host` / `port` 是自定义的类型化字段：默认 `generate` 按字段名从 spec 取值，缺省时用声明的默认值，未声明的键仍进入 `payload`。spec 未带 `id` 时自动生成 uuid4 字符串。
+`host` / `port` 是自定义的类型化字段：默认 `generate` 按字段名从 spec 取值，缺省时用声明的默认值，未声明的键仍进入 `payload`。spec 未带 `id` 时自动生成 `uuid4().hex`（32 位、无连字符）。
 
 ## 2. 建池并导入资源
 
@@ -48,7 +48,7 @@ await pool.upsert(
 
 传入适配器类同时完成注册与类型绑定：`create_pool()` 返回 `ResourcePool[LocalResource]`，
 `lease.resource.host` 能被 IDE/类型检查器直接识别，无需额外断言或转换。该 kind 尚未注册时，
-池会按传入的类实例化并注册；需要完全动态的配置（kind 由运行时决定）时仍可传字符串
+池会按传入的类实例化并注册；需要完全动态的配置（kind 由运行时决定）时可传字符串
 `ps.create_pool(name="demo", kind="local")`，此时池类型退化为 `ResourcePool[Any]`。
 
 导入默认 `import_validate="auto"`：这种小批量会在导入时同步验活，`upsert`
@@ -89,7 +89,7 @@ await pool.upsert(
 `outcome` 与用量反馈给调度器；手动路径的 `release()` 同样可省略。需要容量上限、
 互斥或消费者并发限制时，建池时显式传 `acquire_mode="lease"`，此时漏归还只能等
 `lease_ttl`（默认 60 秒）后被回收。`lease.resource` 是类型化快照，可直接读
-`host` / `port`；`lease.payload` 仍提供合并后的 dict 视图。
+`host` / `port`；`lease.payload` 提供合并后的 dict 视图。
 `outcome` 默认是 `OK`，块内抛异常也不会自动改分类；只有判定资源本身不可用时才在
 `except` 中显式设置（如 `TIMEOUT` / `NETWORK_ERROR` / `BANNED`），完整分类示例见
 [租约生命周期](../guides/lease-lifecycle.md)。
@@ -106,9 +106,11 @@ print(report["totals"])
 
 ## 完整示例
 
-仓库中的 `examples/quickstart.py` 同时演示嵌入式、服务态与 Redis 协调；运行：
+仓库中的 `examples/quickstart.py` 同时演示嵌入式、服务态与 Redis 协调；它依赖开发依赖中的
+`httpx` / `uvicorn` / `fakeredis`，先在仓库根安装后运行：
 
 ```bash
+pip install -r requirements-dev.txt
 python examples/quickstart.py
 ```
 
@@ -117,7 +119,7 @@ python examples/quickstart.py
 - `acquire()` / `lease()` / `acquire_many()` 首次调用会自动启动运行时（含 `Purser`）；
   `ps.start()` 是可选的提前启动。`close()` 之后再获取会抛 `NotStarted`，同进程不支持重启。
 - 导入默认 `import_validate="auto"`：≤10 条同步验活，更多走后台任务，`acquire()` 会等待到请求超时；
-  若显式用 `import_validate="none"`，资源停在 `NEW`，`acquire()` 立即抛带修复提示的 `PoolExhausted`。
+  若显式用 `import_validate="none"`，资源停在 `NEW`；当池内全部资源均为 `NEW` / `VALIDATING` 时 `acquire()` 立即抛带修复提示的 `PoolExhausted`，部分为 `NEW` 时按超时等待。
 - 租约默认 TTL 60 秒，心跳按 TTL/3 续约；建池时直接传 `lease_ttl=...`，或事后 `pool.reconfigure(lease_ttl=...)`。需要常见默认值时再加 `profile="validated"` 等可选预设，见[配置](../reference/configuration.md)。
 
 继续阅读：[租约生命周期](../guides/lease-lifecycle.md)、[导入与验活](../guides/import-and-validate.md)。

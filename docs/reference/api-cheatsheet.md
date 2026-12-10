@@ -36,7 +36,7 @@
 | 恢复归档资源 | `pool.admin.restore` | `POST .../{rid}/restore` |
 | 强制状态 | `pool.admin.set_state` | `POST .../{rid}/admin-state` |
 | 迁移到其他池 | `pool.admin.move` | `POST .../{rid}/move` |
-| 切换/替换 | `pool.admin.switch` | — |
+| 切换/替换 | `pool.admin.switch` | `POST .../{rid}/switch` |
 | 批次召回 | `pool.admin.recall` | `POST /pools/{pool}/recall` |
 | 批次列表 | `await pool.batches()` | `GET /pools/{pool}/batches` |
 | 批量验活任务 | `pool.validate_jobs()` / `validate_job(id)` | `GET /pools/{pool}/validate-jobs[/{id}]` |
@@ -79,31 +79,38 @@
 ## 最小示例
 
 ```python
+import asyncio
+
 from purser import Purser, UsageOutcome
 
-ps = Purser()
-pool = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120)
-await pool.upsert(records=[{"host": "1.2.3.4", "port": 8080}])
 
-async with pool.lease(consumer="w1") as lease:
-    ...
-    lease.outcome = UsageOutcome.OK
+async def main() -> None:
+    ps = Purser()
+    pool = ps.create_pool(name="accounts", kind="account", acquire_mode="lease", lease_ttl=120)
+    await pool.upsert(records=[{"username": "alice"}])
 
-await ps.close()
+    async with pool.lease(consumer="w1") as lease:
+        ...
+        lease.outcome = UsageOutcome.OK
+
+    await ps.close()
+
+
+asyncio.run(main())
 ```
 
 ```bash
 curl -X POST http://127.0.0.1:8000/pools \
   -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"name":"proxies","kind":"proxy"}'
+  -d '{"name":"accounts","kind":"account"}'
 
-curl -X POST http://127.0.0.1:8000/pools/proxies/leases \
+curl -X POST http://127.0.0.1:8000/pools/accounts/leases \
   -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"consumer":"w1","timeout":10}'
 
-curl -X DELETE http://127.0.0.1:8000/pools/proxies/leases/<token> \
+curl -X DELETE http://127.0.0.1:8000/pools/accounts/leases/<token> \
   -H "Authorization: Bearer $PURSER_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"outcome":"ok","used":1}'
