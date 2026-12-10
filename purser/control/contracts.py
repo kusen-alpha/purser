@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, TypedDict
 
-from purser.control.migrations import SCHEMA_VERSION
+from purser.control.migrations import SCHEMA_VERSION as SCHEMA_VERSION
 
 CONTROL_PROTOCOL_VERSION = 2
 

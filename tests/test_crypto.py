@@ -138,9 +138,23 @@ def test_unwritable_keyfile_raises(tmp_path, monkeypatch):
         load_or_create_key(path)
 
 
-def test_ephemeral_key_warns(monkeypatch, caplog):
+def test_ephemeral_key_warns_on_first_encryption(monkeypatch, caplog):
     monkeypatch.delenv("PURSER_SECRET_KEY", raising=False)
     with caplog.at_level(logging.WARNING, logger="purser"):
         codec = SecretCodec()
     assert codec.ephemeral is True
+    assert "ephemeral key" not in caplog.text
+
+    with caplog.at_level(logging.WARNING, logger="purser"):
+        codec.encrypt_payload({"host": "h"}, ())
+    assert "ephemeral key" not in caplog.text
+
+    with caplog.at_level(logging.WARNING, logger="purser"):
+        sealed = codec.encrypt_payload({"phone": "1"}, ("phone",))
+    assert "_enc" in sealed
     assert "ephemeral key" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="purser"):
+        codec.encrypt_payload({"phone": "2"}, ("phone",))
+    assert "ephemeral key" not in caplog.text

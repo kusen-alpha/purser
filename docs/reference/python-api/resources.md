@@ -113,7 +113,7 @@ class SmsResource(Resource):
 ## `ResourceAdapter` 插件
 
 ```python
-class ResourceAdapter:
+class ResourceAdapter(Generic[ResourceT]):
     resource_class: type[Resource] = Resource  # 子类必须绑定具体资源类
     kind: str  # 只读派生值：等于 resource_class 声明的 kind
     secret_fields: tuple[str, ...] = ()
@@ -201,7 +201,7 @@ import time
 from purser import HealthReport, ResourceAdapter, validator
 
 
-class MyAdapter(ResourceAdapter):
+class MyAdapter(ResourceAdapter[SmsResource]):
     resource_class = SmsResource
 
     @validator(both=True)

@@ -98,6 +98,9 @@ async def test_iter_resources_streams_filters_and_hydrates(make_pool):
         "r-1",
     ]
     assert [r.id async for r in pool.iter_resources(search="eu")] == ["eu-1"]
+    assert [r.id for r in await pool.query(tags=["http"])] == ["r-0", "r-1"]
+    assert await pool.count_matching(tags=["http"]) == 2
+    assert await pool.count_matching(tags=("http",)) == 2
 
     lease = await pool.acquire(AcquireRequest(consumer="c", rid="r-0"))
     idle = [r.id async for r in pool.iter_resources(states={ResourceState.IDLE})]

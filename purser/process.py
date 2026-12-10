@@ -25,7 +25,7 @@ from typing import Any, TypeVar, cast, overload
 
 from purser.adapter_spec import AdapterSpec, load_adapter
 from purser.adapters import ResourceAdapter, default_resource_types
-from purser.core.resource import Resource
+from purser.core.resource import Resource, ResourceT
 from purser.errors import BadConfig, IsolationConflict, PoolExists, PoolNotFound
 from purser.isolation import PICKLE_MESSAGE
 from purser.local.client import LocalSchedulerClient, resolve_address
@@ -268,7 +268,7 @@ class ProcessPurser:
             )
         self._owned = self._scheduler is not None
         self._client: LocalSchedulerClient | None = None
-        self._pools: dict[str, RemotePool] = {}
+        self._pools: dict[str, RemotePool[Any]] = {}
         self._started = False
         self._closed = False
         self._env_previous: str | None = None
@@ -350,6 +350,12 @@ class ProcessPurser:
         return self._closed
 
     @property
+    def resource_types(self) -> dict[str, type[Resource]]:
+        """Kind -> resource class map used to rebuild typed leases on workers."""
+
+        return dict(self._resource_types)
+
+    @property
     def client(self) -> LocalSchedulerClient:
         if self._client is None:
             if self._closed:
@@ -417,6 +423,18 @@ class ProcessPurser:
         _register_remote_adapter(self.client, self._resource_types, adapter)
 
     # -- pools ------------------------------------------------------------
+    @overload
+    def create_pool(
+        self,
+        name: str,
+        kind: type[ResourceAdapter[ResourceT]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> RemotePool[ResourceT]: ...
+
+    @overload
     def create_pool(
         self,
         name: str,
@@ -425,18 +443,45 @@ class ProcessPurser:
         config: Any = None,
         profile: Any = None,
         **overrides: Any,
-    ) -> RemotePool:
-        self.client.create_pool(name, kind, config=config, profile=profile, **overrides)
+    ) -> RemotePool[Any]: ...
+
+    def create_pool(
+        self,
+        name: str,
+        kind: str | type[ResourceAdapter[Any]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> RemotePool[Any]:
+        kind_name = kind if isinstance(kind, str) else kind._kind
+        if not isinstance(kind, str):
+            _register_remote_adapter(self.client, self._resource_types, kind)
+        self.client.create_pool(
+            name, kind_name, config=config, profile=profile, **overrides
+        )
         pool = RemotePool(
             self.client,
             name,
             resource_types=self._resource_types,
-            kind=kind,
+            kind=kind_name,
             profile=profile if isinstance(profile, str) else None,
         )
         self._pools[name] = pool
         return pool
 
+    @overload
+    def ensure_pool(
+        self,
+        name: str,
+        kind: type[ResourceAdapter[ResourceT]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> RemotePool[ResourceT]: ...
+
+    @overload
     def ensure_pool(
         self,
         name: str,
@@ -445,24 +490,37 @@ class ProcessPurser:
         config: Any = None,
         profile: Any = None,
         **overrides: Any,
-    ) -> RemotePool:
+    ) -> RemotePool[Any]: ...
+
+    def ensure_pool(
+        self,
+        name: str,
+        kind: str | type[ResourceAdapter[Any]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> RemotePool[Any]:
         """Return pool ``name``, attaching when the scheduler already owns it."""
 
+        kind_name = kind if isinstance(kind, str) else kind._kind
         existing = self._pools.get(name)
         if existing is not None:
             return existing
+        if not isinstance(kind, str):
+            _register_remote_adapter(self.client, self._resource_types, kind)
         try:
             return self.create_pool(
-                name, kind, config=config, profile=profile, **overrides
+                name, kind_name, config=config, profile=profile, **overrides
             )
         except PoolExists:
             # Attach mode frequently reaches a scheduler that already owns the
             # pool; track a handle instead of failing, but the kind must agree.
             info = self.client.stats(name)
-            if info.get("kind") is not None and info.get("kind") != kind:
+            if info.get("kind") is not None and info.get("kind") != kind_name:
                 raise BadConfig(
                     f"pool {name!r} serves kind {info.get('kind')!r}, "
-                    f"not {kind!r}"
+                    f"not {kind_name!r}"
                 ) from None
             pool = RemotePool(
                 self.client,
@@ -475,10 +533,10 @@ class ProcessPurser:
             return pool
 
     @overload
-    def get_pool(self, name: str, *, default: _T) -> RemotePool | _T: ...
+    def get_pool(self, name: str, *, default: _T) -> RemotePool[Any] | _T: ...
 
     @overload
-    def get_pool(self, name: str, *, default: Any = MISSING) -> RemotePool: ...
+    def get_pool(self, name: str, *, default: Any = MISSING) -> RemotePool[Any]: ...
 
     def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
         """Return a tracked pool, or ``default`` / raise ``PoolNotFound``."""
@@ -493,8 +551,13 @@ class ProcessPurser:
             )
         return default
 
+    def pool(self, name: str) -> RemotePool[Any]:
+        """Return a tracked pool; raises ``PoolNotFound`` when not tracked."""
+
+        return self.get_pool(name)
+
     @property
-    def pools(self) -> Mapping[str, RemotePool]:
+    def pools(self) -> Mapping[str, RemotePool[Any]]:
         """Snapshot of locally tracked pool handles; scheduler state may differ."""
 
         return dict(self._pools)
@@ -627,7 +690,7 @@ class SyncProcessPurser:
             )
         self._owned = self._scheduler is not None
         self._client: LocalSchedulerClient | None = None
-        self._pools: dict[str, SyncRemotePool] = {}
+        self._pools: dict[str, SyncRemotePool[Any]] = {}
         self._started = False
         self._closed = False
         self._env_previous: str | None = None
@@ -709,7 +772,13 @@ class SyncProcessPurser:
         return self._closed
 
     @property
-    def pools(self) -> Mapping[str, SyncRemotePool]:
+    def resource_types(self) -> dict[str, type[Resource]]:
+        """Kind -> resource class map used to rebuild typed leases on workers."""
+
+        return dict(self._resource_types)
+
+    @property
+    def pools(self) -> Mapping[str, SyncRemotePool[Any]]:
         """Snapshot of locally tracked pool handles; scheduler state may differ."""
 
         return dict(self._pools)
@@ -769,6 +838,18 @@ class SyncProcessPurser:
         _register_remote_adapter(self.client, self._resource_types, adapter)
 
     # -- pools ------------------------------------------------------------
+    @overload
+    def create_pool(
+        self,
+        name: str,
+        kind: type[ResourceAdapter[ResourceT]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> SyncRemotePool[ResourceT]: ...
+
+    @overload
     def create_pool(
         self,
         name: str,
@@ -777,20 +858,45 @@ class SyncProcessPurser:
         config: Any = None,
         profile: Any = None,
         **overrides: Any,
-    ) -> SyncRemotePool:
+    ) -> SyncRemotePool[Any]: ...
+
+    def create_pool(
+        self,
+        name: str,
+        kind: str | type[ResourceAdapter[Any]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> SyncRemotePool[Any]:
+        kind_name = kind if isinstance(kind, str) else kind._kind
+        if not isinstance(kind, str):
+            _register_remote_adapter(self.client, self._resource_types, kind)
         self.client.create_pool(
-            name, kind, config=config, profile=profile, **overrides
+            name, kind_name, config=config, profile=profile, **overrides
         )
         pool = SyncRemotePool(
             self.client,
             name,
             resource_types=self._resource_types,
-            kind=kind,
+            kind=kind_name,
             profile=profile if isinstance(profile, str) else None,
         )
         self._pools[name] = pool
         return pool
 
+    @overload
+    def ensure_pool(
+        self,
+        name: str,
+        kind: type[ResourceAdapter[ResourceT]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> SyncRemotePool[ResourceT]: ...
+
+    @overload
     def ensure_pool(
         self,
         name: str,
@@ -799,22 +905,35 @@ class SyncProcessPurser:
         config: Any = None,
         profile: Any = None,
         **overrides: Any,
-    ) -> SyncRemotePool:
+    ) -> SyncRemotePool[Any]: ...
+
+    def ensure_pool(
+        self,
+        name: str,
+        kind: str | type[ResourceAdapter[Any]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> SyncRemotePool[Any]:
         """Return pool ``name``, attaching when the scheduler already owns it."""
 
+        kind_name = kind if isinstance(kind, str) else kind._kind
         existing = self._pools.get(name)
         if existing is not None:
             return existing
+        if not isinstance(kind, str):
+            _register_remote_adapter(self.client, self._resource_types, kind)
         try:
             return self.create_pool(
-                name, kind, config=config, profile=profile, **overrides
+                name, kind_name, config=config, profile=profile, **overrides
             )
         except PoolExists:
             info = self.client.stats(name)
-            if info.get("kind") is not None and info.get("kind") != kind:
+            if info.get("kind") is not None and info.get("kind") != kind_name:
                 raise BadConfig(
                     f"pool {name!r} serves kind {info.get('kind')!r}, "
-                    f"not {kind!r}"
+                    f"not {kind_name!r}"
                 ) from None
             pool = SyncRemotePool(
                 self.client,
@@ -827,10 +946,12 @@ class SyncProcessPurser:
             return pool
 
     @overload
-    def get_pool(self, name: str, *, default: _T) -> SyncRemotePool | _T: ...
+    def get_pool(self, name: str, *, default: _T) -> SyncRemotePool[Any] | _T: ...
 
     @overload
-    def get_pool(self, name: str, *, default: Any = MISSING) -> SyncRemotePool: ...
+    def get_pool(
+        self, name: str, *, default: Any = MISSING
+    ) -> SyncRemotePool[Any]: ...
 
     def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
         """Return a tracked pool, or ``default`` / raise ``PoolNotFound``."""
@@ -844,6 +965,11 @@ class SyncProcessPurser:
                 "pass ensure_pool(name, kind) or default="
             )
         return default
+
+    def pool(self, name: str) -> SyncRemotePool[Any]:
+        """Return a tracked pool; raises ``PoolNotFound`` when not tracked."""
+
+        return self.get_pool(name)
 
     def pool_names(self) -> list[str]:
         """Names registered in the scheduler process (queried over IPC)."""

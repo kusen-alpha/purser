@@ -21,6 +21,7 @@ purser 只有一个内核，但内核可运行在三种本地运行时中：当�
 本地门面遵循同一约定：
 
 - 管理方法（`register_adapter`、`create_pool`、`ensure_pool`、`get_pool`、`pool_names`，只读属性 `pools`）是同步调用；
+- `create_pool()` / `ensure_pool()` 的 `kind` 可传 kind 字符串或 `ResourceAdapter` 子类：传类时池对象绑定该资源类型（如 `SyncPool[Account]`），`lease.resource` 与 `get` / `require` / `query` 都保持该类型；进程门面传类时向调度进程隐式注册适配器；
 - `delete_pool()` 是异步的（要关闭池任务与后端连接）：`Purser` / `ThreadPurser` / `ProcessPurser` 用 `await`，`SyncPurser` / `SyncProcessPurser` 为同步调用；
 - 池对象都提供同一套数据方法（`acquire` / `release` / `renew` / `stats` / `upsert` / `generate`、以及 `lease()` 上下文）；运维操作统一放在 `pool.admin` 命名空间（`ResourcePool` 19 项，同步门面 18 项）；
 - 所有租约对象都自带 `release()` / `renew()`：`Lease` 与 `HttpLease` 为 `async`，`SyncLease` 与 `RemoteLease` 阻塞；归还、续约写法不再依赖具体门面；

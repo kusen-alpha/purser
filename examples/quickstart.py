@@ -31,7 +31,7 @@ class LocalResource(Resource):
     port: Annotated[int | None, PayloadField(coerce=int, default=80)] = None
 
 
-class LocalChecker(ResourceAdapter):
+class LocalChecker(ResourceAdapter[LocalResource]):
     """不联网的确定性验活器，适合本地演示与测试。"""
 
     resource_class = LocalResource
@@ -45,7 +45,7 @@ async def embedded() -> None:
     print("== 嵌入式 ==")
     ps = Purser(maintenance_enabled=False)
     ps.register_adapter(LocalChecker())
-    pool = ps.create_pool("demo", "local")
+    pool = ps.create_pool("demo", LocalChecker)
     # 默认 import_validate="auto"：小批量在导入时同步验活，返回即可分配
     await pool.upsert(
         [
@@ -76,7 +76,7 @@ async def service() -> None:
 
     ps = Purser(maintenance_enabled=False)
     ps.register_adapter(LocalChecker())
-    ps.create_pool("demo", "local", acquire_mode="lease")
+    ps.create_pool("demo", LocalChecker, acquire_mode="lease")
     app = create_app(ps, api_key=None, readonly_key=None)
 
     config = uvicorn.Config(app, host="127.0.0.1", port=8011, log_level="error")
@@ -113,7 +113,7 @@ async def redis_backend() -> None:
         redis_client=fakeredis.aioredis.FakeRedis(),
     )
     ps.register_adapter(LocalChecker())
-    pool = ps.create_pool("shared", "local")
+    pool = ps.create_pool("shared", LocalChecker)
     await pool.upsert([{"id": f"r{i}", "host": f"10.0.1.{i}"} for i in range(3)])
     async with pool.lease(AcquireRequest(consumer="x")) as lease:
         print(f"Redis 池获取 {lease.rid} -> {lease.resource.host}:{lease.resource.port}，槽位 {lease.slots}")

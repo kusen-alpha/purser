@@ -72,7 +72,7 @@ async def main() -> None:
         )
 
         async with pool.lease(
-            AcquireRequest(consumer="worker", tags=frozenset({"us"}))
+            AcquireRequest(consumer="worker", tags=["us"])
         ) as lease:
             lease.outcome = UsageOutcome.OK
             lease.used = 1

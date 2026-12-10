@@ -4,27 +4,34 @@ from __future__ import annotations
 
 import enum
 import inspect
+import sys
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from copy import deepcopy
 from dataclasses import InitVar, asdict, dataclass, field, fields, replace
 from typing import (
     TYPE_CHECKING,
     Any,
     ClassVar,
+    Generic,
     Protocol,
-    TypeVar,
+    cast,
     get_origin,
     runtime_checkable,
 )
 from zoneinfo import ZoneInfo
 
+if sys.version_info >= (3, 13):
+    from typing import TypeVar
+else:
+    from typing_extensions import TypeVar
+
 from purser._sentinel import MISSING
 from purser.core.meta import ResourceMeta
 from purser.core.state import ResourceState
 
-ResourceT = TypeVar("ResourceT", bound="Resource")
+ResourceT = TypeVar("ResourceT", bound="Resource", default="Resource")
 
 # Keys the framework itself writes into ``meta`` for bookkeeping.  Users can
 # still read them through ``meta`` (backwards compatible), but ``user_meta``
@@ -266,7 +273,7 @@ def _next_reset(now: float, timezone: str | None = None) -> float:
 
 
 @dataclass(slots=True)
-class Lease:
+class Lease(Generic[ResourceT]):
     """A single borrow: the holder's credential and expiry bookkeeping."""
 
     token: str
@@ -284,8 +291,14 @@ class Lease:
     outcome: UsageOutcome = UsageOutcome.OK
     target: str | None = None
     payload: dict[str, Any] | None = None  # populated by the pool for holder convenience
-    resource: Resource | None = field(
-        default=None, repr=False, compare=False
+    resource: ResourceT = field(
+        # Non-optional on purpose: every acquire path hydrates the snapshot
+        # before handing the lease out, so callers can use
+        # ``lease.resource.some_field`` without a None check.  Hand-built
+        # leases may still carry None at runtime.
+        default=cast(ResourceT, None),
+        repr=False,
+        compare=False,
     )  # typed snapshot loaded by this process at acquire time
     _renew_fn: Callable[..., Awaitable[Any]] | None = field(
         default=None, repr=False, compare=False
@@ -303,7 +316,7 @@ class Lease:
         self._renew_fn = renew
         self._release_fn = release
 
-    def __deepcopy__(self, memo: dict[int, Any]) -> Lease:
+    def __deepcopy__(self, memo: dict[int, Any]) -> Lease[ResourceT]:
         """Copy the snapshot while keeping the owning-pool bindings shared.
 
         ``_renew_fn`` / ``_release_fn`` are bound to a pool that intentionally
@@ -368,7 +381,7 @@ class Lease:
         use_limit: int | None = None,
         trace_id: str | None = None,
         now: float | None = None,
-    ) -> Lease:
+    ) -> Lease[ResourceT]:
         now = now or _now()
         return cls(
             token=uuid.uuid4().hex,
@@ -388,7 +401,7 @@ class Lease:
         return (now or _now()) >= self.expires_at
 
 
-class StatelessLease(Lease):
+class StatelessLease(Lease[ResourceT]):
     """Lease for ``acquire_mode="stateless"``: no slot, no coordination writes."""
 
     __slots__ = ()
@@ -807,9 +820,13 @@ class Resource:
         return max(candidates)
 
 
-@dataclass(slots=True)
+@dataclass(init=False, slots=True)
 class AcquireRequest:
-    """Everything an acquire operation may need."""
+    """Everything an acquire operation may need.
+
+    ``tags`` accepts any iterable of non-empty strings; it is normalized to a
+    ``frozenset`` so requests stay immutable and hashable internally.
+    """
 
     consumer: str | None = None
     target: str | None = None
@@ -826,6 +843,41 @@ class AcquireRequest:
     required_tag: str | None = None  # tag that must match (hard constraint)
     affinity: str | None = None  # affinity history key; defaults to consumer
     idempotency_key: str | None = None  # replay returns the same live lease
+
+    def __init__(
+        self,
+        consumer: str | None = None,
+        target: str | None = None,
+        priority: int = 0,
+        slots: int = 1,
+        tags: Iterable[str] = frozenset(),
+        timeout: float | None = None,
+        probe: str | None = None,
+        trace_id: str | None = None,
+        use_limit: int | None = None,
+        allow_duplicate: bool = False,
+        ignore_cooldown: bool = False,
+        rid: str | None = None,
+        required_tag: str | None = None,
+        affinity: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> None:
+        self.consumer = consumer
+        self.target = target
+        self.priority = priority
+        self.slots = slots
+        self.tags = cast(frozenset[str], tags)
+        self.timeout = timeout
+        self.probe = probe
+        self.trace_id = trace_id
+        self.use_limit = use_limit
+        self.allow_duplicate = allow_duplicate
+        self.ignore_cooldown = ignore_cooldown
+        self.rid = rid
+        self.required_tag = required_tag
+        self.affinity = affinity
+        self.idempotency_key = idempotency_key
+        self.__post_init__()
 
     def __post_init__(self) -> None:
         if isinstance(self.tags, str):

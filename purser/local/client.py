@@ -15,7 +15,7 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from multiprocessing.connection import Client
-from typing import Any
+from typing import Any, Generic, cast
 
 from purser.adapter_spec import AdapterSpec
 from purser.core.resource import (
@@ -23,6 +23,7 @@ from purser.core.resource import (
     HealthStats,
     Quota,
     Resource,
+    ResourceT,
     SiteFailure,
     Slots,
     UsageOutcome,
@@ -118,7 +119,7 @@ def resource_from_dict(
     return cls(**kwargs)
 
 
-class RemoteLease:
+class RemoteLease(Generic[ResourceT]):
     """A lease owned by the scheduler process and used by a worker process.
 
     The scheduler renews the lease independently; ``expires_at`` here is the
@@ -172,7 +173,9 @@ class RemoteLease:
         self._tracked = bool(data.get("tracked", True))
         self._outcome = UsageOutcome(str(data.get("outcome", UsageOutcome.OK.value)))
         self._payload = data.get("payload")
-        self._resource = resource_from_dict(data.get("resource"), resource_cls)
+        self._resource = cast(
+            ResourceT, resource_from_dict(data.get("resource"), resource_cls)
+        )
         self._released = False
         self._replayed = bool(data.get("replayed"))
 
@@ -183,7 +186,7 @@ class RemoteLease:
         data: dict[str, Any],
         *,
         resource_cls: type[Resource] | None = None,
-    ) -> RemoteLease:
+    ) -> RemoteLease[ResourceT]:
         """Build a worker-side lease from its IPC payload."""
 
         return cls(client, dict(data), resource_cls)
@@ -250,7 +253,7 @@ class RemoteLease:
         self._payload = value
 
     @property
-    def resource(self) -> Resource | None:
+    def resource(self) -> ResourceT:
         return self._resource
 
     @property
@@ -310,7 +313,7 @@ class RemoteLease:
         self._released = True
         return result
 
-    def __enter__(self) -> RemoteLease:
+    def __enter__(self) -> RemoteLease[ResourceT]:
         return self
 
     def __exit__(self, *exc: Any) -> None:

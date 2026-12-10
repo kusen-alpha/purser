@@ -20,7 +20,7 @@ from purser.control.contracts import CONTROL_PROTOCOL_VERSION
 from purser.control.reporting import EventService, ReportingService
 from purser.control.retention import RetentionService
 from purser.control.validation_store import ValidationStore
-from purser.errors import NotStarted, PoolExhausted
+from purser.errors import BackendUnavailable, NotStarted, PoolExhausted
 
 if TYPE_CHECKING:
     from purser.pool.pool import ResourcePool
@@ -31,7 +31,7 @@ logger = logging.getLogger("purser")
 class LifecycleService:
     """Starts, waits for and tears down a pool's runtime."""
 
-    def __init__(self, pool: ResourcePool) -> None:
+    def __init__(self, pool: ResourcePool[Any]) -> None:
         self.pool = pool
         self._phase5_started = False
         self._phase5_unsubscribe: Callable[[], None] | None = None
@@ -58,6 +58,7 @@ class LifecycleService:
             if pool.purser.maintenance_enabled:
                 pool._task_registry.start(pool._validation.background_loop())
             await pool._reconcile_leases()
+            await self._warn_on_shared_writers_in_default_mode()
             if pool.storage.control_plane_version >= CONTROL_PROTOCOL_VERSION:
                 pool._task_registry.start(self._phase5_runtime_loop())
             pool._control_ready = True
@@ -75,6 +76,41 @@ class LifecycleService:
             await pool._authority.release()
             await pool._binding.rollback()
             raise
+
+    async def _warn_on_shared_writers_in_default_mode(self) -> None:
+        """Warn when the default coordination path serves one shard from many writers.
+
+        The default coordination path (``protocol_version`` 1) records usage in
+        storage and the lease in coordination as two separate writes.  A joining
+        instance's grace-free startup reconcile can land between another
+        instance's usage bump and lease registration and zero the in-flight
+        slot, so that path only arbitrates a shard safely with one live writer.
+        Live leases at startup mean another instance is writing.
+        """
+
+        pool = self.pool
+        state = await pool.storage.control_pool_state(pool.name)
+        if int(state.get("protocol_version") or 1) >= CONTROL_PROTOCOL_VERSION:
+            return
+        try:
+            live = await pool._coordination.active(pool.name)
+        except BackendUnavailable:
+            # A diagnostic must not turn a failed coordination read into a
+            # startup failure of an otherwise fail-open v1 pool.
+            return
+        if live:
+            logger.warning(
+                "pool %r has %d live lease(s) registered by another instance "
+                "while running the default coordination path. That path writes "
+                "usage to storage and the lease to coordination separately, so "
+                "a joining instance's startup reconcile can zero an in-flight "
+                "acquire's slot; it is safe only with one live writer per "
+                "storage shard. Drain every instance and call "
+                "enable_control_plane(backfill=True), or converge to a single "
+                "live writer.",
+                pool.name,
+                len(live),
+            )
 
     async def _phase5_runtime_loop(self) -> None:
         """Activate phase-5 workers after an at-start or later v2 cutover."""

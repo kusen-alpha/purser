@@ -261,8 +261,12 @@ def test_multithread_no_oversell(sync_backend, pool_name):
         try:
             barrier.wait(timeout=20)
             for _ in range(iterations):
+                # The assertion is fairness (no oversell, nobody starves), not
+                # latency.  One slot rotated through six sync-bridge threads
+                # costs ~9 SQL round-trips per cycle on the sqlite backend, and
+                # that budget collapses under xdist/CI load; 5s flaked.
                 lease = pool.acquire(
-                    AcquireRequest(consumer=f"t{index}", timeout=5.0)
+                    AcquireRequest(consumer=f"t{index}", timeout=30.0)
                 )
                 with state_lock:
                     live = len(pool.leases())
@@ -276,7 +280,7 @@ def test_multithread_no_oversell(sync_backend, pool_name):
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(timeout=60)
+        thread.join(timeout=180)
 
     assert not errors, errors
     assert sum(successes) == workers * iterations

@@ -66,11 +66,11 @@ async def run_job(ps, region: str = "us"):
             slots=(
                 BundleSlot(
                     pool="accounts",
-                    req=AcquireRequest(tags=frozenset({f"region:{region}"})),
+                    req=AcquireRequest(tags=[f"region:{region}"]),
                 ),
                 BundleSlot(
                     pool="proxies",
-                    req=AcquireRequest(tags=frozenset({"http"})),
+                    req=AcquireRequest(tags=["http"]),
                     match=MatchRule(
                         anchor_pool="accounts",
                         from_field="region",

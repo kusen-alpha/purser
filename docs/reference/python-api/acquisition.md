@@ -9,7 +9,7 @@
 ```python
 AcquireRequest(
     consumer=None, target=None, priority=0, slots=1,
-    tags=frozenset(), timeout=None, probe=None, trace_id=None,
+    tags=(), timeout=None, probe=None, trace_id=None,
     use_limit=None, allow_duplicate=False, ignore_cooldown=False,
     rid=None, required_tag=None, affinity=None,
     idempotency_key=None,
@@ -22,7 +22,7 @@ AcquireRequest(
 | `target` | <code>str &#124; None</code> | `None` | 目标站点，用于请求级校验、站点失败索引与报表 |
 | `priority` | `int` | `0` | 越高越优先；高优先级等待者可越过低优先级 FIFO |
 | `slots` | `int` | `1` | 单个租约占用的槽位数，必须为正整数 |
-| `tags` | `frozenset[str]` | 空集合 | 资源必须包含全部标签；传字符串会抛 `TypeError` |
+| `tags` | `Iterable[str]` | 空集合 | 资源必须包含全部标签；`list` / `tuple` / `set` / `frozenset` 均可，字段归一为 `frozenset`；传字符串会抛 `TypeError` |
 | `timeout` | <code>float &#124; None</code> | `None` | 等待秒数；缺省用池 `wait_timeout` |
 | `probe` | <code>str &#124; None</code> | `None` | 按目标实时验活（opt-in）：以该 URL 为目标，在取得候选前调用 `on_request_check` 实测；结果按 `(consumer, target, rid)` 缓存 `check_cache_ttl` 秒。`None` 时维持默认 `PASS` / 自定义钩子行为 |
 | `trace_id` | <code>str &#124; None</code> | `None` | 缺省按调用生成；不会写回传入对象 |
@@ -65,7 +65,7 @@ async def acquire(
 from purser import AcquireRequest
 
 lease = await pool.acquire(
-    AcquireRequest(consumer="crawler-a", tags=frozenset({"us"}), timeout=10)
+    AcquireRequest(consumer="crawler-a", tags=["us"], timeout=10)
 )
 # 等价写法：await pool.acquire(consumer="crawler-a", timeout=10)
 ```
@@ -125,7 +125,7 @@ async def lease(
 ```python
 from purser import UsageOutcome
 
-async with pool.lease(consumer="worker", tags=frozenset({"us"})) as lease:
+async with pool.lease(consumer="worker", tags=["us"]) as lease:
     lease.outcome = UsageOutcome.OK
     lease.used = 1
 ```
@@ -232,7 +232,7 @@ Lease(
 | `outcome` | `UsageOutcome` | 归还时上报的结果，默认 `UsageOutcome.OK` |
 | `tracked` | `bool` | 是否占用槽位并参与协调；`Lease` 为 `True`，`StatelessLease` 为 `False` |
 | `payload` | <code>dict &#124; None</code> | 获取时资源 payload 的副本，便于持有者直接使用 |
-| `resource` | <code>Resource &#124; None</code> | 本进程加载的类型化资源快照；跨进程重建的租约为 `None`，需要最新状态时用 `await pool.require(rid=lease.rid)` |
+| `resource` | `ResourceT`（`Resource` 子类） | 本进程加载的类型化资源快照；acquire/lease 发出的租约总会填充，手工构造的裸 `Lease` 为 `None`。需要最新状态时用 `await pool.require(rid=lease.rid)` |
 
 直接构造 `Lease` 适合反序列化或测试；正常运行时应通过 `acquire()` / `lease()` 获取已登记的租约。`acquire_mode="stateless"` 返回 `StatelessLease`：它是 `Lease` 的零字段子类，除 `tracked` 外字段与方法完全一致，`renew()` 只刷新本地时间戳并调用 `on_renew`，`release()` 只上报反馈且幂等。
 

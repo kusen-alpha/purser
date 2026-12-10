@@ -38,6 +38,19 @@ from purser.facade._helpers import (
 )
 from purser.results import ImportReport
 
+
+def _normalize_tags(tags: Iterable[str] | None) -> frozenset[str] | None:
+    """Validate an optional tag filter and freeze it for set operations."""
+
+    if tags is None:
+        return None
+    if isinstance(tags, str):
+        raise TypeError("tags must be an iterable of strings, not a str")
+    normalized = frozenset(tags)
+    if any(not isinstance(tag, str) or not tag for tag in normalized):
+        raise ValueError("tags must contain non-empty strings")
+    return normalized
+
 if TYPE_CHECKING:
     from purser.pool.context import PoolContext
     from purser.pool.state_ops import StateOps
@@ -65,13 +78,14 @@ class CatalogService:
         self,
         *,
         states: set[ResourceState] | None = None,
-        tags: frozenset[str] | None = None,
+        tags: Iterable[str] | None = None,
         limit: int = 100,
         offset: int = 0,
         search: str | None = None,
         sort: str | None = None,
         order: str | None = None,
     ) -> list[Resource]:
+        tag_filter = _normalize_tags(tags)
         if limit < 0 or offset < 0:
             raise BadConfig("limit and offset must be >= 0")
         sort_key = sort or "id"
@@ -81,7 +95,9 @@ class CatalogService:
         if direction not in ("asc", "desc"):
             raise BadConfig(f"unsupported order {order!r}")
         if search or sort:
-            matched = await self._search_resources(states=states, tags=tags, search=search)
+            matched = await self._search_resources(
+                states=states, tags=tag_filter, search=search
+            )
             if sort:
                 # _search_resources already ordered by id, and Python sorts are
                 # stable, so equal scores keep an id tiebreak in either direction.
@@ -99,7 +115,7 @@ class CatalogService:
                 return []
             return [self.ctx.adapter.hydrate(r) for r in matched[offset : offset + limit]]
         resources = await self.ctx.storage.query(
-            self.ctx.name, states=states, tags=tags, limit=limit, offset=offset
+            self.ctx.name, states=states, tags=tag_filter, limit=limit, offset=offset
         )
         return [self.ctx.adapter.hydrate(resource) for resource in resources]
 
@@ -119,13 +135,7 @@ class CatalogService:
 
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
             raise BadConfig("batch_size must be an integer >= 1")
-        tag_filter: frozenset[str] | None = None
-        if tags is not None:
-            if isinstance(tags, str):
-                raise TypeError("tags must be an iterable of strings, not a str")
-            tag_filter = frozenset(tags)
-            if any(not isinstance(tag, str) or not tag for tag in tag_filter):
-                raise ValueError("tags must contain non-empty strings")
+        tag_filter = _normalize_tags(tags)
         needle = (search or "").casefold()
         async for resource in self.ctx.storage.scan(
             self.ctx.name, states=states, batch=batch_size
@@ -140,14 +150,19 @@ class CatalogService:
         self,
         *,
         states: set[ResourceState] | None = None,
-        tags: frozenset[str] | None = None,
+        tags: Iterable[str] | None = None,
         search: str | None = None,
     ) -> int:
         """Number of resources matching the filters, ignoring pagination."""
 
-        if not search and not tags and not states:
+        tag_filter = _normalize_tags(tags)
+        if not search and not tag_filter and not states:
             return sum((await self.counts()).values())
-        return len(await self._search_resources(states=states, tags=tags, search=search))
+        return len(
+            await self._search_resources(
+                states=states, tags=tag_filter, search=search
+            )
+        )
 
     async def _search_resources(
         self,

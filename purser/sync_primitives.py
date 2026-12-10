@@ -16,9 +16,9 @@ import logging
 import threading
 from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
-from purser.core.resource import Lease, Resource, UsageOutcome
+from purser.core.resource import Lease, ResourceT, UsageOutcome
 from purser.facade import coerce_usage_outcome
 
 if TYPE_CHECKING:
@@ -30,7 +30,7 @@ logger = logging.getLogger("purser.sync")
 T = TypeVar("T")
 
 
-class SyncLease:
+class SyncLease(Generic[ResourceT]):
     """Thread-safe view of an authoritative :class:`~purser.core.resource.Lease`.
 
     ``token`` and the other identity fields are read-only.  ``used`` and
@@ -42,19 +42,19 @@ class SyncLease:
     __slots__ = ("_owner", "_sync_pool", "_lease", "_payload", "_resource", "_released")
 
     _owner: SyncPurser
-    _sync_pool: SyncPool
-    _lease: Lease
+    _sync_pool: SyncPool[Any]
+    _lease: Lease[ResourceT]
     _payload: dict[str, Any] | None
-    _resource: Resource | None
+    _resource: ResourceT
     _released: bool
 
     def __init__(
         self,
         owner: SyncPurser,
-        sync_pool: SyncPool,
-        lease: Lease,
+        sync_pool: SyncPool[Any],
+        lease: Lease[ResourceT],
         payload: dict[str, Any] | None,
-        resource: Resource | None,
+        resource: ResourceT,
     ) -> None:
         object.__setattr__(self, "_owner", owner)
         object.__setattr__(self, "_sync_pool", sync_pool)
@@ -148,7 +148,7 @@ class SyncLease:
         self._payload = copy.deepcopy(value)
 
     @property
-    def resource(self) -> Resource | None:
+    def resource(self) -> ResourceT:
         return self._resource
 
     # -- helpers ----------------------------------------------------------
@@ -192,33 +192,33 @@ class SyncLease:
         )
 
 
-class SyncBatchLease:
+class SyncBatchLease(Generic[ResourceT]):
     """Sync counterpart of ``BatchLease``; release does not need the raw pool."""
 
     def __init__(
         self,
         owner: SyncPurser,
-        pool: SyncPool,
-        leases: list[SyncLease],
+        pool: SyncPool[Any],
+        leases: list[SyncLease[ResourceT]],
     ) -> None:
         self._owner = owner
         self._pool = pool
         self._leases = leases
 
     @property
-    def leases(self) -> list[SyncLease]:
+    def leases(self) -> list[SyncLease[ResourceT]]:
         return list(self._leases)
 
     def __len__(self) -> int:
         return len(self._leases)
 
-    def __iter__(self) -> Iterator[SyncLease]:
+    def __iter__(self) -> Iterator[SyncLease[ResourceT]]:
         return iter(self._leases)
 
     def release_all(self, outcome: UsageOutcome | str = UsageOutcome.OK) -> None:
         outcome = coerce_usage_outcome(outcome) or UsageOutcome.OK
         first_error: BaseException | None = None
-        remaining: list[SyncLease] = []
+        remaining: list[SyncLease[ResourceT]] = []
         for lease in self._leases:
             try:
                 self._pool.release(lease, outcome=outcome)
@@ -230,31 +230,33 @@ class SyncBatchLease:
         if first_error is not None:
             raise first_error
 
-    def __enter__(self) -> SyncBatchLease:
+    def __enter__(self) -> SyncBatchLease[ResourceT]:
         return self
 
     def __exit__(self, *exc: Any) -> None:
         self.release_all()
 
 
-class SyncResourceIterator:
+class SyncResourceIterator(Generic[ResourceT]):
     """Lazy synchronous iterator over ``ResourcePool.iter_resources``."""
 
-    def __init__(self, owner: SyncPurser, agen: AsyncGenerator[Resource, None]) -> None:
+    def __init__(
+        self, owner: SyncPurser, agen: AsyncGenerator[ResourceT, None]
+    ) -> None:
         self._owner = owner
         self._agen = agen
         self._lock = threading.Lock()
         self._closed = False
 
-    def __iter__(self) -> SyncResourceIterator:
+    def __iter__(self) -> SyncResourceIterator[ResourceT]:
         return self
 
-    def __next__(self) -> Resource:
+    def __next__(self) -> ResourceT:
         with self._lock:
             if self._closed:
                 raise StopIteration
 
-            async def step() -> Resource:
+            async def step() -> ResourceT:
                 try:
                     resource = await self._agen.__anext__()
                 except StopAsyncIteration:
@@ -276,7 +278,7 @@ class SyncResourceIterator:
                 return
             self._owner._submit(self._agen.aclose)
 
-    def __enter__(self) -> SyncResourceIterator:
+    def __enter__(self) -> SyncResourceIterator[ResourceT]:
         return self
 
     def __exit__(self, *exc: Any) -> None:

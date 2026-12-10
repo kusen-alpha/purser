@@ -9,9 +9,9 @@ from __future__ import annotations
 import copy
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Generic, Literal
 
-from purser.core.resource import Lease, Resource, UsageOutcome
+from purser.core.resource import Lease, Resource, ResourceT, UsageOutcome
 from purser.core.views import PoolStats
 from purser.errors import IsolationConflict
 from purser.facade import ImportReport, ResourcePool, coerce_usage_outcome
@@ -28,10 +28,10 @@ if TYPE_CHECKING:
     from purser.sync import SyncPurser
 
 
-class SyncPool:
+class SyncPool(Generic[ResourceT]):
     """Synchronous wrapper around a loop-owned :class:`ResourcePool`."""
 
-    def __init__(self, owner: SyncPurser, pool: ResourcePool) -> None:
+    def __init__(self, owner: SyncPurser, pool: ResourcePool[ResourceT]) -> None:
         self._owner = owner
         self._pool = pool
         self.admin = SyncPoolAdminView(self)
@@ -90,7 +90,7 @@ class SyncPool:
         owner = self._owner
         return owner._call_sync(lambda: owner._snapshot(factory()))
 
-    def _proxy_for(self, lease: Lease) -> SyncLease:
+    def _proxy_for(self, lease: Lease[ResourceT]) -> SyncLease[ResourceT]:
         owner = self._owner
         return SyncLease(
             owner,
@@ -100,11 +100,13 @@ class SyncPool:
             owner._snapshot(lease.resource),
         )
 
-    def _acquire_wrapped(self, factory: Callable[[], Any], timeout: float | None = None) -> SyncLease:
+    def _acquire_wrapped(
+        self, factory: Callable[[], Any], timeout: float | None = None
+    ) -> SyncLease[ResourceT]:
         owner = self._owner
         pool = self._pool
 
-        async def run() -> SyncLease:
+        async def run() -> SyncLease[ResourceT]:
             lease = await factory()
             try:
                 return self._proxy_for(lease)
@@ -117,7 +119,7 @@ class SyncPool:
 
         return owner._submit(run, timeout=timeout)
 
-    def _resolve(self, lease: SyncLease | Lease) -> Lease:
+    def _resolve(self, lease: SyncLease[Any] | Lease[Any]) -> Lease[Any]:
         if isinstance(lease, SyncLease):
             if lease._owner is not self._owner or lease._sync_pool is not self:
                 raise ValueError("lease belongs to a different SyncPool")
@@ -166,23 +168,23 @@ class SyncPool:
         )
 
     # -- reads ------------------------------------------------------------
-    def get(self, rid: str) -> Resource | None:
+    def get(self, rid: str) -> ResourceT | None:
         """Return one resource snapshot, or ``None`` when it does not exist."""
 
         return self._snapshot_call(lambda: self._pool.get(rid))
 
-    def require(self, rid: str) -> Resource:
+    def require(self, rid: str) -> ResourceT:
         """Return one resource snapshot or raise :class:`ResourceNotFound`."""
 
         return self._snapshot_call(lambda: self._pool.require(rid))
 
-    def query(self, **kwargs: Any) -> list[Resource]:
+    def query(self, **kwargs: Any) -> list[ResourceT]:
         """List resources matching ``states``/``tags``/``search`` filters."""
 
         copied = copy.deepcopy(kwargs)
         return self._snapshot_call(lambda: self._pool.query(**copied))
 
-    def iter_resources(self, **kwargs: Any) -> SyncResourceIterator:
+    def iter_resources(self, **kwargs: Any) -> SyncResourceIterator[ResourceT]:
         """Stream matching resources in storage-friendly batches."""
 
         copied = copy.deepcopy(kwargs)
@@ -214,13 +216,13 @@ class SyncPool:
 
         return self._snapshot_call(self._pool.stats)
 
-    def leases(self, rid: str | None = None) -> list[SyncLease]:
+    def leases(self, rid: str | None = None) -> list[SyncLease[ResourceT]]:
         """Live leases, optionally restricted to one resource."""
 
         owner = self._owner
         pool = self._pool
 
-        async def run() -> list[SyncLease]:
+        async def run() -> list[SyncLease[ResourceT]]:
             leases = await pool.leases(rid)
             return [self._proxy_for(lease) for lease in leases]
 
@@ -268,7 +270,7 @@ class SyncPool:
         )
 
     # -- acquire / release ------------------------------------------------
-    def acquire(self, req: Any = None, **kwargs: Any) -> SyncLease:
+    def acquire(self, req: Any = None, **kwargs: Any) -> SyncLease[ResourceT]:
         """Acquire one lease and return a blocking handle."""
 
         copied = copy.deepcopy(req) if req is not None else None
@@ -285,14 +287,14 @@ class SyncPool:
         mode: Literal["atomic", "best_effort"] = "atomic",
         n_min: int | None = None,
         timeout: float | None = None,
-    ) -> SyncBatchLease:
+    ) -> SyncBatchLease[ResourceT]:
         """Acquire up to ``n`` leases without mutating ``req``."""
 
         copied = copy.deepcopy(req) if req is not None else None
         owner = self._owner
         pool = self._pool
 
-        async def run() -> SyncBatchLease:
+        async def run() -> SyncBatchLease[ResourceT]:
             batch = await pool.acquire_many(
                 n, req=copied, mode=mode, n_min=n_min, timeout=timeout
             )
@@ -310,7 +312,7 @@ class SyncPool:
 
     def release(
         self,
-        lease: SyncLease | Lease,
+        lease: SyncLease[Any] | Lease[Any],
         *,
         outcome: UsageOutcome | str | None = None,
         used: int | None = None,
@@ -336,7 +338,7 @@ class SyncPool:
         *,
         outcome: UsageOutcome | str = UsageOutcome.OK,
         operator: str = "system",
-    ) -> list[Lease]:
+    ) -> list[Lease[ResourceT]]:
         """Release every live lease held by ``consumer``."""
 
         outcome = coerce_usage_outcome(outcome) or UsageOutcome.OK
@@ -348,7 +350,7 @@ class SyncPool:
         )
 
     @contextmanager
-    def lease(self, req: Any = None, **kwargs: Any) -> Iterator[SyncLease]:
+    def lease(self, req: Any = None, **kwargs: Any) -> Iterator[SyncLease[ResourceT]]:
         """Acquire now and always release at block exit."""
 
         lease = self.acquire(req, **kwargs)
@@ -357,7 +359,9 @@ class SyncPool:
         finally:
             self.release(lease, outcome=lease.outcome, used=lease.used)
 
-    def renew(self, lease: SyncLease | Lease, *, used: int | None = None) -> float:
+    def renew(
+        self, lease: SyncLease[Any] | Lease[Any], *, used: int | None = None
+    ) -> float:
         """Extend one lease and return its new ``expires_at``."""
 
         authoritative = self._resolve(lease)
@@ -369,7 +373,7 @@ class SyncPool:
 class SyncPoolAdminView:
     """Operator namespace mirroring ``ResourcePool.admin`` for sync callers."""
 
-    def __init__(self, sync_pool: SyncPool) -> None:
+    def __init__(self, sync_pool: SyncPool[Any]) -> None:
         self._sp = sync_pool
 
     # -- validation --------------------------------------------------------
@@ -574,7 +578,7 @@ class SyncPoolAdminView:
     def move(
         self,
         rid: str,
-        target_pool: SyncPool,
+        target_pool: SyncPool[Any],
         *,
         operator: str = "system",
         reason: str,

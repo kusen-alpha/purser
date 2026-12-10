@@ -406,7 +406,7 @@ class PoolConfig:
         cls,
         kind: str,
         *,
-        adapter: ResourceAdapter | None = None,
+        adapter: ResourceAdapter[Any] | None = None,
         max_slots: int | None = None,
         **overrides: Any,
     ) -> PoolConfig:

@@ -96,6 +96,7 @@ class LeaseService:
         self._serve_lock = asyncio.Lock()
         self.releases = ReleaseService(self)
         self._control: IntentService | None = None
+        self._control_probe: tuple[float, bool] | None = None
 
     @property
     def control(self) -> IntentService:
@@ -103,13 +104,30 @@ class LeaseService:
             self._control = IntentService(self.ctx)
         return self._control
 
+    # Probing the pool binding on every acquire/release dominated the storage
+    # round-trip budget.  A v1 binding may be migrated by another instance, so
+    # cache "not migrated" for one cutover-poll interval (LifecycleService
+    # polls the same binding every 0.5s) and "migrated" forever: cutover is
+    # one-way.
+    _CONTROL_PROBE_TTL = 0.5
+
     async def control_enabled(self) -> bool:
-        state = await self.ctx.storage.control_pool_state(self.ctx.name)
-        if int(state.get("protocol_version") or 1) < CONTROL_PROTOCOL_VERSION:
-            return False
-        if self.ctx.cfg.fail_open:
+        now = _now()
+        probe = self._control_probe
+        if probe is not None and (probe[1] or probe[0] > now):
+            enabled = probe[1]
+        else:
+            state = await self.ctx.storage.control_pool_state(self.ctx.name)
+            enabled = (
+                int(state.get("protocol_version") or 1) >= CONTROL_PROTOCOL_VERSION
+            )
+            self._control_probe = (now + self._CONTROL_PROBE_TTL, enabled)
+        if enabled and self.ctx.cfg.fail_open:
             raise BadConfig("control-plane v2 does not support fail_open")
-        return True
+        return enabled
+
+    def invalidate_control_probe(self) -> None:
+        self._control_probe = None
 
     def bind(
         self, *, renew: RenewFn, revoker: RevokeFn, release: ReleaseFn
@@ -378,14 +396,20 @@ class LeaseService:
         if request.rid is not None:
             return await self._acquire_directed(request, timeout)
 
-        lease = await self._try_allocate(request)
-        if lease is not None:
-            return lease
-
-        if await self._try_preempt(request):
+        # A fresh caller may allocate inline only when nobody is waiting.  With
+        # waiters queued (or a serve poll in flight), inline allocation lets a
+        # stream of newcomers keep stealing the slot the serve loop is about to
+        # grant to the oldest waiter, starving it until its own timeout.  When
+        # the queue is non-empty, enqueue and let the FIFO serve loop decide.
+        if not self.wait_queue.heap and not self.wait_queue.active_polls:
             lease = await self._try_allocate(request)
             if lease is not None:
                 return lease
+
+            if await self._try_preempt(request):
+                lease = await self._try_allocate(request)
+                if lease is not None:
+                    return lease
 
         counts = await self._counts()
         total = sum(counts.values())
@@ -752,7 +776,7 @@ class LeaseService:
                     raise BadState(f"resource {rid} was banned by request check")
                 if verdict is CheckVerdict.FAIL:
                     raise NoSuitableResource(req.target, checked=1)
-                lease = await self._commit(req, rid)
+                lease = await self._commit(req, rid, resource)
                 if lease is not None:
                     return lease
             elif resource.state in (ResourceState.NEW, ResourceState.VALIDATING):
@@ -812,7 +836,7 @@ class LeaseService:
                 if verdict is CheckVerdict.BAN:
                     await self.on_ban_verdict(resource, req)
                 return None
-            return await self._commit(req, req.rid)
+            return await self._commit(req, req.rid, resource)
 
         candidates = await self._hard_filtered_candidates(req, control=control)
         if not candidates:
@@ -859,7 +883,7 @@ class LeaseService:
             if verdict is CheckVerdict.FAIL:
                 check_rejected += 1
                 continue
-            lease = await self._commit(req, resource.id)
+            lease = await self._commit(req, resource.id, resource)
             if lease is not None:
                 return lease
         if checked > 0 and check_rejected == checked:
@@ -1157,8 +1181,11 @@ class LeaseService:
             }
         return verdict
 
-    async def _commit(self, req: AcquireRequest, rid: str) -> Lease | None:
-        resource = await self.ctx.storage.get(self.ctx.name, rid)
+    async def _commit(
+        self, req: AcquireRequest, rid: str, resource: Resource | None = None
+    ) -> Lease | None:
+        if resource is None:
+            resource = await self.ctx.storage.get(self.ctx.name, rid)
         stateless = self.ctx.cfg.acquire_mode == "stateless"
         if resource is None:
             return None

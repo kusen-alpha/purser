@@ -82,7 +82,7 @@ pool = ps.create_pool(
 1. 构造参数 `secret_key`；
 2. SQLite 场景下 `<sqlite_path>.key` 侧车文件（不存在则自动创建）；
 3. 环境变量 `PURSER_SECRET_KEY`（16 / 24 / 32 字节，或 base64）；
-4. 以上都没有：生成**临时密钥**并记录 warning。
+4. 以上都没有：生成**临时密钥**；敏感字段首次实际加密时记录一次 warning。
 
 几个容易踩的点：
 

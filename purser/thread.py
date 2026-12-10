@@ -12,8 +12,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from typing import Any, TypeVar, overload
+from typing import Any, Generic, TypeVar, overload
 
+from purser.adapters.base import ResourceAdapter
+from purser.core.resource import ResourceT
 from purser.errors import BadConfig, IsolationConflict
 from purser.isolation import PICKLE_MESSAGE
 from purser.protocols import MISSING
@@ -27,7 +29,7 @@ __all__ = ["ThreadPool", "ThreadPurser"]
 class _ThreadPoolAdmin:
     """Operator namespace over the loop-owned ``SyncPool.admin``."""
 
-    def __init__(self, pool: ThreadPool) -> None:
+    def __init__(self, pool: ThreadPool[Any]) -> None:
         self._pool = pool
 
     async def ban(self, rid: str, *, reason: str, operator: str = "system") -> None:
@@ -57,10 +59,10 @@ class _ThreadPoolAdmin:
         )
 
 
-class ThreadPool:
+class ThreadPool(Generic[ResourceT]):
     """Async, awaitable view of a :class:`~purser.sync.SyncPool`."""
 
-    def __init__(self, pool: SyncPool) -> None:
+    def __init__(self, pool: SyncPool[ResourceT]) -> None:
         self._pool = pool
         self.admin = _ThreadPoolAdmin(self)
 
@@ -101,14 +103,14 @@ class ThreadPool:
 
         return await asyncio.to_thread(self._pool.stats)
 
-    async def acquire(self, req: Any = None, **kwargs: Any) -> SyncLease:
+    async def acquire(self, req: Any = None, **kwargs: Any) -> SyncLease[ResourceT]:
         """Acquire one lease; the call blocks a worker thread, not the loop."""
 
         return await asyncio.to_thread(self._pool.acquire, req, **kwargs)
 
     async def release(
         self,
-        lease: SyncLease,
+        lease: SyncLease[Any],
         *,
         outcome: Any = None,
         used: int | None = None,
@@ -119,13 +121,17 @@ class ThreadPool:
             self._pool.release, lease, outcome=outcome, used=used
         )
 
-    async def renew(self, lease: SyncLease, *, used: int | None = None) -> float:
+    async def renew(
+        self, lease: SyncLease[Any], *, used: int | None = None
+    ) -> float:
         """Extend one lease and return its new ``expires_at``."""
 
         return await asyncio.to_thread(self._pool.renew, lease, used=used)
 
     @asynccontextmanager
-    async def lease(self, req: Any = None, **kwargs: Any) -> AsyncIterator[SyncLease]:
+    async def lease(
+        self, req: Any = None, **kwargs: Any
+    ) -> AsyncIterator[SyncLease[ResourceT]]:
         """Acquire now and always release at block exit."""
 
         lease = await self.acquire(req, **kwargs)
@@ -174,6 +180,18 @@ class ThreadPurser:
     def register_adapter(self, adapter: Any) -> None:
         self._sync.register_adapter(adapter)
 
+    @overload
+    def create_pool(
+        self,
+        name: str,
+        kind: type[ResourceAdapter[ResourceT]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> ThreadPool[ResourceT]: ...
+
+    @overload
     def create_pool(
         self,
         name: str,
@@ -182,13 +200,35 @@ class ThreadPurser:
         config: Any = None,
         profile: Any = None,
         **overrides: Any,
-    ) -> ThreadPool:
+    ) -> ThreadPool[Any]: ...
+
+    def create_pool(
+        self,
+        name: str,
+        kind: str | type[ResourceAdapter[Any]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> ThreadPool[Any]:
         return ThreadPool(
             self._sync.create_pool(
                 name, kind, config=config, profile=profile, **overrides
             )
         )
 
+    @overload
+    def ensure_pool(
+        self,
+        name: str,
+        kind: type[ResourceAdapter[ResourceT]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> ThreadPool[ResourceT]: ...
+
+    @overload
     def ensure_pool(
         self,
         name: str,
@@ -197,7 +237,17 @@ class ThreadPurser:
         config: Any = None,
         profile: Any = None,
         **overrides: Any,
-    ) -> ThreadPool:
+    ) -> ThreadPool[Any]: ...
+
+    def ensure_pool(
+        self,
+        name: str,
+        kind: str | type[ResourceAdapter[Any]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> ThreadPool[Any]:
         """Return pool ``name``, creating it with ``kind`` when absent."""
 
         return ThreadPool(
@@ -207,10 +257,10 @@ class ThreadPurser:
         )
 
     @overload
-    def get_pool(self, name: str, *, default: _T) -> ThreadPool | _T: ...
+    def get_pool(self, name: str, *, default: _T) -> ThreadPool[Any] | _T: ...
 
     @overload
-    def get_pool(self, name: str, *, default: Any = MISSING) -> ThreadPool: ...
+    def get_pool(self, name: str, *, default: Any = MISSING) -> ThreadPool[Any]: ...
 
     def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
         """Return an existing pool, or ``default`` / raise ``PoolNotFound``."""
@@ -221,7 +271,7 @@ class ThreadPurser:
         return ThreadPool(result)
 
     @property
-    def pools(self) -> Mapping[str, ThreadPool]:
+    def pools(self) -> Mapping[str, ThreadPool[Any]]:
         """Snapshot of locally registered pools; later changes are not reflected."""
 
         return {name: ThreadPool(pool) for name, pool in self._sync.pools.items()}

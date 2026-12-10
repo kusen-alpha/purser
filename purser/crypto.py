@@ -45,6 +45,7 @@ class SecretCodec:
     previous_keys: dict[str, bytes | str] = field(default_factory=dict)
     ephemeral: bool = field(default=False, init=False)
     _ring: dict[str, bytes] = field(default_factory=dict, init=False, repr=False)
+    _warned_ephemeral: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.key is None:
@@ -53,12 +54,10 @@ class SecretCodec:
                 self.key = self._parse_key(raw)
             else:
                 # Test/dev convenience only: an ephemeral key is generated.
+                # The warning is deferred to the first real encryption, where
+                # the unreadable-after-restart risk actually materializes.
                 self.key = os.urandom(32)
                 self.ephemeral = True
-                logger.warning(
-                    "PURSER_SECRET_KEY is not set; using an ephemeral key; "
-                    "encrypted payloads will be unreadable after restart"
-                )
         if len(self.key) not in (16, 24, 32):
             raise BadConfig("PURSER_SECRET_KEY must be 16/24/32 bytes (or base64)")
         ring: dict[str, bytes] = {}
@@ -92,6 +91,12 @@ class SecretCodec:
     ) -> dict[str, Any]:
         if not secret_fields:
             return dict(payload)
+        if self.ephemeral and not self._warned_ephemeral:
+            self._warned_ephemeral = True
+            logger.warning(
+                "PURSER_SECRET_KEY is not set; using an ephemeral key; "
+                "encrypted payloads will be unreadable after restart"
+            )
         stored: dict[str, Any] = {}
         enc: dict[str, Any] = {}
         for key, value in payload.items():

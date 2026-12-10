@@ -60,6 +60,26 @@ async def test_cutover_requires_drain_and_is_one_way(control_instances):
     assert await second._lease.control_enabled()
 
 
+async def test_v1_probe_is_cached_until_cutover_invalidates_it(control_instances):
+    first, _ = control_instances
+    lease = await first.acquire(consumer="cached")
+    await first.release(lease)
+    assert not await first._lease.control_enabled()  # primes the v1 verdict
+
+    async def _probe_again(pool: str) -> dict:
+        raise AssertionError("a v1 pool must not re-probe before the TTL")
+
+    # Instance attribute shadows the bound method; deleting it restores it.
+    first.storage.control_pool_state = _probe_again  # type: ignore[method-assign]
+    try:
+        assert not await first._lease.control_enabled()
+    finally:
+        del first.storage.control_pool_state
+
+    assert await first.enable_control_plane() == 2
+    assert await first._lease.control_enabled()  # invalidated by the cutover
+
+
 async def test_cutover_backfills_exact_legacy_lease(control_instances):
     first, second = control_instances
     lease = await first.acquire(consumer="legacy")
@@ -83,8 +103,11 @@ async def test_v2_batch_import_creates_and_runs_durable_job(control_instances):
     )
     assert not report.errors
     store = ValidationStore(first.storage)
+    # A one-resource batch can finish validating before this first status
+    # read; the drain below still proves the durable path ran end to end.
     job = await store.get_job(first.name, "durable-import")
-    assert job is not None and job["status"] in {"queued", "running"}
+    assert job is not None
+    assert job["status"] in {"queued", "running", "completed"}
     assert first._validation._durable_runner is not None
 
     async def _drain() -> None:

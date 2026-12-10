@@ -190,8 +190,8 @@ def validate_manifest(
 
 
 def validate_adapter_class_path(
-    class_path: str, adapter: ResourceAdapter | None = None
-) -> type[ResourceAdapter]:
+    class_path: str, adapter: ResourceAdapter[Any] | None = None
+) -> type[ResourceAdapter[Any]]:
     """Resolve a manifest path and ensure it names the loaded adapter class."""
 
     if not isinstance(class_path, str) or _CLASS_PATH_RE.fullmatch(class_path) is None:
@@ -230,7 +230,7 @@ def _validate_kernel_range(manifest: AdapterManifest, kernel_version: str) -> No
 
 def validate_local_manifest(
     manifest: AdapterManifest,
-    adapter: ResourceAdapter,
+    adapter: ResourceAdapter[Any],
     *,
     kernel_version: str | None = None,
 ) -> None:
@@ -269,7 +269,7 @@ def validate_local_manifest(
 
 def validate_compatible_manifest(
     manifest: AdapterManifest,
-    adapter: ResourceAdapter,
+    adapter: ResourceAdapter[Any],
     *,
     kernel_version: str | None = None,
 ) -> None:

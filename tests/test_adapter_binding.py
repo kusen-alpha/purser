@@ -7,7 +7,7 @@ from typing import Annotated
 
 import pytest
 
-from purser import ProcessPurser, Purser, Resource, ResourceAdapter
+from purser import AcquireRequest, ProcessPurser, Purser, Resource, ResourceAdapter
 from purser.adapters.base import ResourceAdapterRegistry
 from purser.config import PoolConfig, parse_pool_config
 from purser.core.resource import PayloadField
@@ -189,6 +189,52 @@ async def test_ensure_pool_rejects_kind_mismatch():
         ps.ensure_pool("devices", "device")
         with pytest.raises(BadConfig, match="device"):
             ps.ensure_pool("devices", "other")
+    finally:
+        await ps.close()
+
+
+async def test_create_pool_adapter_class_registers_and_binds_kind():
+    ps = Purser(maintenance_enabled=False)
+    try:
+        pool = ps.create_pool("devices", DeviceAdapter)
+        assert pool.kind == "device"
+        assert "device" in ps.adapters
+        string_pool = ps.create_pool("devices-string", "device")
+        assert string_pool.adapter is pool.adapter
+    finally:
+        await ps.close()
+
+
+async def test_create_pool_adapter_class_rejects_conflicting_kind():
+    ps = Purser(maintenance_enabled=False)
+    try:
+        ps.create_pool("devices", DeviceAdapter)
+        with pytest.raises(BadConfig, match="served by"):
+            ps.create_pool("devices-other", OtherDeviceAdapter)
+    finally:
+        await ps.close()
+
+
+async def test_ensure_pool_adapter_class_is_idempotent():
+    ps = Purser(maintenance_enabled=False)
+    try:
+        first = ps.ensure_pool("devices", DeviceAdapter)
+        second = ps.ensure_pool("devices", DeviceAdapter)
+        assert first is second
+        assert "device" in ps.adapters
+    finally:
+        await ps.close()
+
+
+async def test_acquire_by_class_pool_hydrates_bound_resource():
+    ps = Purser(maintenance_enabled=False)
+    try:
+        pool = ps.create_pool("devices", DeviceAdapter)
+        await pool.upsert([{"id": "d1", "serial": "s1"}])
+        lease = await pool.acquire(AcquireRequest(consumer="c"))
+        assert isinstance(lease.resource, DeviceResource)
+        assert lease.resource.serial == "s1"
+        await pool.release(lease)
     finally:
         await ps.close()
 

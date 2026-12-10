@@ -8,7 +8,7 @@
 
 **资源池（Pool / ResourcePool）** — 同 `kind` 资源与一套调度配置的集合。池名在 `Purser` 实例内唯一。
 
-**适配器（Adapter / ResourceAdapter）** — 定义一种资源如何生成、验活、类型化装载（hydrate）与处置的插件。内置 `proxy` / `account`；自定义类型通过 `register_adapter()` 接入。
+**适配器（Adapter / ResourceAdapter）** — 定义一种资源如何生成、验活、类型化装载（hydrate）与处置的插件。内置 `proxy` / `account`；自定义类型通过 `register_adapter()` 接入，嵌入式 `Purser` 也可直接把适配器类传给 `create_pool()`（首次使用自动注册）。
 
 **类型化 payload** — 适配器声明的字段（如 `host` / `port`）在读取时成为类型化属性；未声明的键进入 `Resource.extra`，不会丢弃。
 

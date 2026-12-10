@@ -862,7 +862,7 @@ class AdminService:
     async def move(
         self,
         rid: str,
-        target_pool: ResourcePool,
+        target_pool: ResourcePool[Any],
         *,
         operator: str = "system",
         reason: str,
@@ -940,7 +940,7 @@ class PoolAdminView:
     data-plane surface (acquire / lease / release / renew) stays small.
     """
 
-    def __init__(self, pool: ResourcePool) -> None:
+    def __init__(self, pool: ResourcePool[Any]) -> None:
         self._pool = pool
 
     # -- validation --------------------------------------------------------
@@ -1148,7 +1148,7 @@ class PoolAdminView:
     async def move(
         self,
         rid: str,
-        target_pool: ResourcePool,
+        target_pool: ResourcePool[Any],
         *,
         operator: str = "system",
         reason: str,

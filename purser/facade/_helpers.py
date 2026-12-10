@@ -22,7 +22,7 @@ from collections.abc import (
     Iterator,
 )
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 from purser._sentinel import MISSING
 from purser.core.resource import (
@@ -30,6 +30,7 @@ from purser.core.resource import (
     Lease,
     Quota,
     Resource,
+    ResourceT,
     Slots,
     UsageOutcome,
 )
@@ -231,20 +232,20 @@ class _WaitHandle:
 
 
 @dataclass(slots=True)
-class BatchLease:
+class BatchLease(Generic[ResourceT]):
     """Result of ``acquire_many``: a list of leases released together."""
 
-    leases: list[Lease] = field(default_factory=list)
+    leases: list[Lease[ResourceT]] = field(default_factory=list)
 
     def __len__(self) -> int:
         return len(self.leases)
 
-    def __iter__(self) -> Iterator[Lease]:
+    def __iter__(self) -> Iterator[Lease[ResourceT]]:
         return iter(self.leases)
 
     async def release_all(
         self,
-        pool: ResourcePool,
+        pool: ResourcePool[Any],
         outcome: UsageOutcome | str = UsageOutcome.OK,
     ) -> None:
         for lease in self.leases:

@@ -10,7 +10,7 @@ import weakref
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, fields
-from typing import Any, ClassVar, Literal, TypeVar
+from typing import Any, ClassVar, Generic, Literal
 
 from purser.core.health import HealthReport
 from purser.core.meta import ResourceMeta
@@ -19,13 +19,12 @@ from purser.core.resource import (
     CheckVerdict,
     Lease,
     Resource,
+    ResourceT,
     UsageOutcome,
     declared_kind,
 )
 from purser.core.state import ResourceState
 from purser.errors import BadConfig
-
-ResourceT = TypeVar("ResourceT", bound=Resource)
 
 
 @dataclass(slots=True)
@@ -186,7 +185,7 @@ def validator(
     return decorate
 
 
-def _collect_validators(cls: type[ResourceAdapter]) -> dict[str, Validator]:
+def _collect_validators(cls: type[ResourceAdapter[Any]]) -> dict[str, Validator]:
     """Merge named validators down the MRO, nearer classes overriding by name."""
 
     merged: dict[str, Validator] = {}
@@ -247,7 +246,7 @@ def _claim_resource_kind(
     _RESOURCE_KINDS[resource_class] = kind
 
 
-class ResourceAdapter(metaclass=_AdapterMeta):
+class ResourceAdapter(Generic[ResourceT], metaclass=_AdapterMeta):
     """One plugin per resource family, bound to exactly one Resource subclass.
     The kernel has zero knowledge of proxies, accounts etc.; everything
     type-specific flows through here.
@@ -597,10 +596,10 @@ class ResourceAdapterRegistry:
     """Runtime-registrable plugin registry keyed by kind."""
 
     def __init__(self) -> None:
-        self._adapters: dict[str, ResourceAdapter] = {}
+        self._adapters: dict[str, ResourceAdapter[Any]] = {}
         self._bindings: dict[str, type[Resource]] = {}
 
-    def register(self, adapter: ResourceAdapter) -> None:
+    def register(self, adapter: ResourceAdapter[Any]) -> None:
         kind = adapter.kind
         if not kind:
             raise BadConfig("resource adapter must declare a non-empty kind")
@@ -626,7 +625,7 @@ class ResourceAdapterRegistry:
         self._adapters.pop(kind, None)
         self._bindings.pop(kind, None)
 
-    def get(self, kind: str) -> ResourceAdapter:
+    def get(self, kind: str) -> ResourceAdapter[Any]:
         try:
             return self._adapters[kind]
         except KeyError:
@@ -639,7 +638,7 @@ class ResourceAdapterRegistry:
         return list(self._adapters)
 
 
-_AdapterFactory = Callable[[], ResourceAdapter]
+_AdapterFactory = Callable[[], ResourceAdapter[Any]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -657,7 +656,7 @@ class _CatalogEntry:
 _DEFAULT_ADAPTERS: dict[str, _CatalogEntry] = {}
 
 
-def install_builtin_adapter(cls: type[ResourceAdapter]) -> None:
+def install_builtin_adapter(cls: type[ResourceAdapter[Any]]) -> None:
     """Add ``cls`` to the default catalog as a builtin entry."""
 
     kind = getattr(cls, "kind", "")
@@ -669,8 +668,11 @@ def install_builtin_adapter(cls: type[ResourceAdapter]) -> None:
 
 
 def register_default_adapter(
-    target: type[ResourceAdapter] | None = None, **config: Any
-) -> type[ResourceAdapter] | Callable[[type[ResourceAdapter]], type[ResourceAdapter]]:
+    target: type[ResourceAdapter[Any]] | None = None, **config: Any
+) -> (
+    type[ResourceAdapter[Any]]
+    | Callable[[type[ResourceAdapter[Any]]], type[ResourceAdapter[Any]]]
+):
     """Register a ResourceAdapter as a process-wide default (decorator).
 
     Every :class:`Purser` built afterwards instantiates its own copy from the
@@ -681,7 +683,7 @@ def register_default_adapter(
     (``@register_default_adapter(probe_targets=[...])``).
     """
 
-    def decorate(cls: type[ResourceAdapter]) -> type[ResourceAdapter]:
+    def decorate(cls: type[ResourceAdapter[Any]]) -> type[ResourceAdapter[Any]]:
         kind = getattr(cls, "kind", "")
         if not kind:
             raise BadConfig("registered resource adapter must declare a non-empty kind")
@@ -692,7 +694,7 @@ def register_default_adapter(
                 f"duplicate resource adapter kind {kind!r}: "
                 f"{origin} adapter already in the default catalog"
             )
-        def build() -> ResourceAdapter:
+        def build() -> ResourceAdapter[Any]:
             return cls(**config) if config else cls()
 
         _DEFAULT_ADAPTERS[kind] = _CatalogEntry(

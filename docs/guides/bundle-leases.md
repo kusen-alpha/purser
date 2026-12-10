@@ -22,7 +22,7 @@ class SessionResource(Resource):
     kind: str = "session"
 
 
-class SessionAdapter(ResourceAdapter):
+class SessionAdapter(ResourceAdapter[SessionResource]):
     default_slots = 1
     resource_class = SessionResource
 

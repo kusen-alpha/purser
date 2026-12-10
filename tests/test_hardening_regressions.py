@@ -12,8 +12,10 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 import sqlite3
 import time
+from dataclasses import asdict, replace
 
 import fakeredis
 import pytest
@@ -26,7 +28,7 @@ from purser.backends.sqlite import SqliteStorage
 from purser.config import PoolConfig
 from purser.core.audit import AuditLog
 from purser.core.events import EventBus
-from purser.core.resource import AcquireRequest, Resource
+from purser.core.resource import AcquireRequest, Lease, Resource
 from purser.core.scheduler import PeriodicScheduler
 from purser.core.state import ResourceState
 from purser.crypto import SecretCodec
@@ -559,12 +561,22 @@ def test_acquire_request_accepts_affinity_hint():
 def test_acquire_request_normalises_tags():
     assert AcquireRequest(tags=["http", "us"]).tags == frozenset({"http", "us"})
     assert AcquireRequest(tags={"http"}).tags == frozenset({"http"})
+    assert AcquireRequest(tags=("http", "us")).tags == frozenset({"http", "us"})
     with pytest.raises(TypeError, match="iterable"):
         AcquireRequest(tags="http")
     with pytest.raises(TypeError, match="iterable"):
         AcquireRequest(tags=5)
     with pytest.raises(ValueError, match="non-empty"):
         AcquireRequest(tags=["http", ""])
+
+
+def test_lease_supports_replace_and_asdict_without_resource():
+    lease = Lease(token="t", pool="p", rid="r")
+    assert lease.resource is None
+    clone = replace(lease, consumer="c")
+    assert clone.consumer == "c" and clone.resource is None
+    dumped = asdict(lease)
+    assert dumped["rid"] == "r" and dumped["resource"] is None
 
 
 # -- idempotency -----------------------------------------------------------
@@ -578,6 +590,49 @@ async def test_redis_idempotency_store_roundtrip():
         await store.aput("k", {"ok": True})
         assert await store.aget("k") == {"ok": True}
     finally:
+        await client.aclose()
+
+
+async def test_default_coordination_shared_storage_start_warns_about_foreign_writers(
+    shared_backend_harness, tmp_path, caplog
+):
+    client = fakeredis.aioredis.FakeRedis()
+    sqlite_path = str(tmp_path / "shared-warn.sqlite3")
+    first = Purser(
+        maintenance_enabled=False,
+        storage="sqlite",
+        coordination="redis",
+        sqlite_path=sqlite_path,
+        redis_client=client,
+    )
+    second = Purser(
+        maintenance_enabled=False,
+        storage="sqlite",
+        coordination="redis",
+        sqlite_path=sqlite_path,
+        redis_client=client,
+    )
+    first.register_adapter(FakeChecker())
+    second.register_adapter(FakeChecker())
+    await first.start()
+    first_pool = first.create_pool("shared", "fakecheck")
+    [rid] = await seed(first_pool, n=1)
+    lease = await first_pool.acquire(AcquireRequest(consumer="c"))
+    try:
+        with caplog.at_level(logging.WARNING, logger="purser"):
+            await second.start()
+            second_pool = second.create_pool("shared", "fakecheck")
+            await second_pool._ensure_started("test")
+        messages = [record.getMessage() for record in caplog.records]
+        assert any(
+            "registered by another instance" in message for message in messages
+        ), messages
+        # The joining instance still accounts for the live slot it aligned to.
+        assert (await second_pool.get(rid)).slots.used_slots == 1
+        await first_pool.release(lease)
+    finally:
+        await first.close()
+        await second.close()
         await client.aclose()
 
 
@@ -607,6 +662,9 @@ async def test_cross_instance_idempotent_acquire_replays_shared_lease(
     rids = await seed(first_pool, n=2)
     await second.start()
     second_pool = second.create_pool("shared", "fakecheck")
+    # create_pool starts the pool on a background task whose startup reconcile
+    # (grace=0) would otherwise race the acquire below from the other instance.
+    await second_pool._ensure_started("test")
     try:
         original = await first_pool.acquire(
             AcquireRequest(consumer="c", idempotency_key="retry-1")
@@ -653,13 +711,16 @@ async def test_cross_instance_replayed_lease_is_heartbeaten_locally(
     second.register_adapter(FakeChecker())
     await first.start()
     first_pool = first.create_pool(
-        "shared", "fakecheck", lease_ttl=0.2, heartbeat_interval=0.02
+        "shared", "fakecheck", lease_ttl=1.0, heartbeat_interval=0.02
     )
     [rid] = await seed(first_pool, n=1)
     await second.start()
     second_pool = second.create_pool(
-        "shared", "fakecheck", lease_ttl=0.2, heartbeat_interval=0.02
+        "shared", "fakecheck", lease_ttl=1.0, heartbeat_interval=0.02
     )
+    # Let the joining pool's startup reconcile finish before the other
+    # instance starts acquiring; otherwise they race on the shared storage.
+    await second_pool._ensure_started("test")
     try:
         original = await first_pool.acquire(
             AcquireRequest(consumer="c", idempotency_key="retry-heartbeat")
@@ -670,7 +731,9 @@ async def test_cross_instance_replayed_lease_is_heartbeaten_locally(
         assert replayed.token == original.token
         assert second_pool._lease.ctx.leases.get(original.token) is not None
         first_pool._lease.ctx.leases.unregister(original.token)
-        await asyncio.sleep(0.45)
+        # Outlast the original TTL (1.0s) with margin: the un-heartbeaten
+        # lease would be gone, and only second's renewals keep it alive.
+        await asyncio.sleep(1.5)
         assert await second_pool._lease.ctx.coordination.get_lease(
             "shared", original.token
         ) is not None
@@ -709,6 +772,8 @@ async def test_cross_instance_revoke_invalidates_local_idempotency_replay(
     await seed(first_pool, n=2)
     await second.start()
     second_pool = second.create_pool("shared", "fakecheck")
+    # Wait out the joining pool's startup reconcile before acquiring on first.
+    await second_pool._ensure_started("test")
     try:
         original = await first_pool.acquire(
             AcquireRequest(consumer="c", idempotency_key="retry-revoked")
@@ -764,6 +829,8 @@ async def test_concurrent_cross_instance_idempotency_does_not_double_acquire(
     rids = await seed(first_pool, n=2)
     await second.start()
     second_pool = second.create_pool("shared", "fakecheck")
+    # The paused acquire on first must not overlap second's startup reconcile.
+    await second_pool._ensure_started("test")
     try:
         request = AcquireRequest(consumer="c", idempotency_key="retry-race")
         claimed = asyncio.Event()

@@ -8,10 +8,18 @@
 | --- | --- |
 | `memory + memory` | 默认运行时，单实例 |
 | `sqlite/mysql + memory` | 默认运行时，单实例；资源可持久化，但租约不跨进程 |
-| `sqlite/mysql + redis`，默认协调路径 | 共享 Redis 租约；不会自动启用控制面 |
+| `sqlite/mysql + redis`，默认协调路径 | 共享 Redis 租约；**每份存储分片只允许一个存活写实例**；不会自动启用控制面 |
 | `sqlite/mysql + redis`，启用控制面后 | 完整多实例控制面，需显式启用 |
 
 `PURSER_REDIS_URL` 只提供连接串，**不会**自动切换协调层；多实例必须同时设置 `PURSER_COORDINATION=redis`（或 `--coordination redis`）。
+
+文档中的“默认协调路径”与“控制面”分别对应池持久化的 `protocol_version` 1 与 2；该数字是持久化契约标识，不是库版本。判断某个池当前处于哪种模式，以 `control_pool_state(pool_name)["protocol_version"]` 为准；`storage.control_plane_version` 只表示后端能力（sqlite/mysql 恒为 2），不能据此认定已启用控制面。
+
+## 默认协调路径的仲裁边界
+
+默认协调路径把占用计数写入存储、把租约写入协调层，是两次独立写入。启动对账（`Pool.start()` 触发的 `_reconcile_leases()`）若落在另一实例“已计数、未登记”的窗口内，会把在途 acquire 的槽位清零；随后租约登记成功，就出现“占用量为 0、协调层却有活租约”的状态，两个消费者可能同时占用同一槽位。因此默认协调路径只在一个存储分片同时只有一个存活写实例时成立。
+
+实例启动时若协调层已存在其他实例的存活租约，内核会输出告警，提示迁移控制面或收敛为单写实例。需要多个写实例共享同一分片、跨实例容量上限或互斥时，按下一节迁移到控制面。
 
 启用控制面后，SQLite/MySQL 是资源、槽位、holding、intent、配置、事件、报表与验活任务的唯一权威。Redis 的 `purser:cp:v2:{pool}:...` 只保存可重建租约投影、索引和唤醒提示。消费者收到 Pub/Sub 后必须回数据库读取；Redis 丢失或重启不等于 SQL 持有丢失，可由任意实例的无主 `Reconciler` 重建投影。完整契约见 [ControlPlane](../reference/control-plane.md)。
 
@@ -47,7 +55,7 @@ Redis 连接与操作带 5 秒超时，并强制 RESP2 以兼容 Redis < 6。该
 
 ## 重启对账 {#restart-reconcile}
 
-默认协调路径的 `Pool.start()` 从协调端存活租约重设存储占用；Redis 协调记录丢失可能导致其他实例看不到在途租约，因此必须把 Redis 当持久化组件部署。
+默认协调路径的 `Pool.start()` 从协调端存活租约重设存储占用；Redis 协调记录丢失可能导致其他实例看不到在途租约，因此必须把 Redis 当持久化组件部署。启动对账与另一实例的在途 acquire 存在窗口竞态（见[默认协调路径的仲裁边界](#默认协调路径的仲裁边界)），多写场景必须启用控制面。
 
 启用控制面后，`Pool.start()` 从 SQL holdings 恢复占用中投影，并处理过期 holding/intent。Redis 投影损坏或丢失不会把已释放租约复活；数据库终态与 fence 阻止旧投影覆盖新持有。`reconcile` 在控制面无 leader，默认协调路径仍使用 `try_leader` 限制重复扫描。
 

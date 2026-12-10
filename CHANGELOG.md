@@ -34,6 +34,19 @@
   / `user_meta` 三个命名空间视图。
 - `purser.types` 收拢配置枚举、报表视图、协议与 bundle 形状；`purser.backends` 公开内置
   存储与协调后端。
+- 类型化池：`ResourcePool`、`Lease`、`StatelessLease`、`BatchLease` 泛型化；
+  `Purser.create_pool()` / `ensure_pool()` 接受适配器类，返回 `ResourcePool[ResourceT]`，
+  `lease.resource` 的自定义字段可直接补全，无需断言或转换。该 kind 尚未注册时按传入的类
+  实例化并注册；传 kind 字符串仍返回 `ResourcePool[Any]`，供完全动态的场景使用。
+  `get()` / `require()` / `query()` 同样返回 `ResourceT`。同步门面沿用同一绑定：
+  `SyncPurser` / `ThreadPurser` 的 `create_pool()` / `ensure_pool()` 返回类型化的
+  `SyncPool[ResourceT]` / `ThreadPool[ResourceT]`；`ProcessPurser` / `SyncProcessPurser`
+  传入适配器类时向调度进程隐式注册，并返回 `RemotePool[ResourceT]` /
+  `SyncRemotePool[ResourceT]`。
+  `Lease.resource` 注解为非可选：acquire 路径总会水化快照，读取 `lease.resource.host`
+  不再要求 None 检查。
+- `AcquireRequest(tags=...)` 接受任意字符串可迭代（`list` / `tuple` / `set` / `frozenset`），
+  字段仍归一为 `frozenset`；传入单个 `str` 依旧抛 `TypeError`。
 
 ### 变更（破坏性）
 
@@ -44,6 +57,21 @@
   `pool.leases()`、公开目录方法与 `pool.stats()`。
 - `dataclasses.replace(resource, payload={...})` 不再静默忽略类型化键，冲突时抛
   `ValueError`；整体替换 payload 请用 `copy_with(payload=...)`。
+
+### 修复
+
+- 临时密钥 warning 收窄：仅在敏感字段首次实际加密时记录一次。`Purser` 构造、
+  无敏感字段或内存存储的场景不再误报。
+- 等待队列非空（或有 serve 批次在途）时，新请求不再走内联分配，统一入队由
+  FIFO serve 循环发放，避免队首等待者被持续到来的新请求反复截胡直到超时。
+- control-plane 协议探测按池缓存：v1 池在 0.5s 内（与生命周期 cutover 轮询同窗口）
+  复用“未迁移”结论，`enable_control_plane()` 成功后立即失效；v2 结论永久缓存
+  （cutover 单向）。acquire / release / serve 不再逐次查询 `pool_bindings`，
+  sqlite 后端下单轮同步 acquire 的存储往返约减少三分之一。
+- 默认协调路径（`protocol_version=1`）池启动时若协调层存在其他实例的存活租约，
+  输出告警：该路径把存储占用与协调层租约分两次写入，启动对账可能清零另一实例在途
+  acquire 的槽位，只有每个存储分片单一存活写实例时才安全；多写场景应排空后调用
+  `enable_control_plane(backfill=True)` 迁移控制面。
 
 ## [0.8.0] - 2026-12-09
 

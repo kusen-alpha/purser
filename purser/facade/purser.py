@@ -46,7 +46,7 @@ from purser.core.bundle import (
 from purser.core.bundle_store import BundleStore
 from purser.core.events import EventBus
 from purser.core.health import ProbeGuard
-from purser.core.resource import UsageOutcome
+from purser.core.resource import ResourceT, UsageOutcome
 from purser.core.usage import UsageLedger
 from purser.core.views import (
     ActiveUsageGroup,
@@ -86,6 +86,44 @@ from purser.protocols import MISSING
 
 if TYPE_CHECKING:
     from purser.control.config import ConfigSnapshot, ConfigStore
+
+
+def _adapter_kind(kind: str | type[ResourceAdapter[Any]]) -> str:
+    """Resolve a pool kind from a string or an adapter class."""
+
+    if isinstance(kind, str):
+        return kind
+    if isinstance(kind, type) and issubclass(kind, ResourceAdapter):
+        return str(kind.kind)
+    raise TypeError(
+        "kind must be a resource-kind string or a ResourceAdapter subclass, "
+        f"not {type(kind).__name__}"
+    )
+
+
+def _resolve_adapter(
+    purser: Purser, kind: str | type[ResourceAdapter[Any]]
+) -> tuple[str, ResourceAdapter[Any]]:
+    """Resolve a kind string/class to ``(kind_name, adapter)``.
+
+    A class either matches the registered adapter for its kind or, when the
+    kind is still unknown, is instantiated and registered on the spot.
+    """
+
+    kind_name = _adapter_kind(kind)
+    if isinstance(kind, str):
+        return kind_name, purser.adapters.get(kind_name)
+    if kind_name in purser.adapters:
+        adapter = purser.adapters.get(kind_name)
+        if not isinstance(adapter, kind):
+            raise BadConfig(
+                f"kind {kind_name!r} is served by {type(adapter).__name__}, "
+                f"not {kind.__name__}"
+            )
+        return kind_name, adapter
+    adapter = kind()
+    purser.register_adapter(adapter)
+    return kind_name, adapter
 
 
 class Purser:
@@ -172,7 +210,7 @@ class Purser:
             key_id=secret_key_id,
             previous_keys=dict(previous_secret_keys or {}),
         )
-        self._pools: dict[str, ResourcePool] = {}
+        self._pools: dict[str, ResourcePool[Any]] = {}
         self._bundles: dict[str, BundleLease] = {}
         self._bundle_store: BundleStore | None = None
         self._fair_heap: list[tuple[int, int, _FairWaiter]] = []
@@ -231,7 +269,7 @@ class Purser:
             raise
 
     def _pool_isolation_entries(
-        self, cfg: PoolConfig, adapter: ResourceAdapter
+        self, cfg: PoolConfig, adapter: ResourceAdapter[Any]
     ) -> list[Any]:
         """Scheduling-plane identities this pool would actually use."""
 
@@ -253,7 +291,7 @@ class Purser:
         entries.append(resource_adapter_identity(adapter))
         return entries
 
-    def _release_pool_claims(self, pool: ResourcePool) -> None:
+    def _release_pool_claims(self, pool: ResourcePool[Any]) -> None:
         keys = pool._isolation_keys
         if keys:
             pool._isolation_keys = []
@@ -300,6 +338,18 @@ class Purser:
             )
         raise BadConfig(f"unknown coordination {cfg.coordination!r}")
 
+    @overload
+    def create_pool(
+        self,
+        name: str,
+        kind: type[ResourceAdapter[ResourceT]],
+        *,
+        config: PoolConfig | Mapping[str, Any] | None = None,
+        profile: str | Mapping[str, Any] | None = None,
+        **overrides: Any,
+    ) -> ResourcePool[ResourceT]: ...
+
+    @overload
     def create_pool(
         self,
         name: str,
@@ -308,10 +358,25 @@ class Purser:
         config: PoolConfig | Mapping[str, Any] | None = None,
         profile: str | Mapping[str, Any] | None = None,
         **overrides: Any,
-    ) -> ResourcePool:
+    ) -> ResourcePool[Any]: ...
+
+    def create_pool(
+        self,
+        name: str,
+        kind: str | type[ResourceAdapter[Any]],
+        *,
+        config: PoolConfig | Mapping[str, Any] | None = None,
+        profile: str | Mapping[str, Any] | None = None,
+        **overrides: Any,
+    ) -> ResourcePool[Any]:
         """Create a pool.
 
-        Quick starts need no config object::
+        Pass the adapter class to bind the pool's resource type statically;
+        an unregistered kind is registered on the spot::
+
+            pool = ps.create_pool("local", LocalAdapter)
+
+        A kind string stays available for fully dynamic setups::
 
             ps.create_pool("proxies", "proxy", lease_ttl=120)
             ps.create_pool("proxies", "proxy", profile="validated")
@@ -323,7 +388,7 @@ class Purser:
         self._ensure_process()
         if name in self._pools:
             raise PoolExists(f"pool {name!r} already exists")
-        adapter = self.adapters.get(kind)
+        kind_name, adapter = _resolve_adapter(self, kind)
         selected_profile = profile
         if selected_profile is None and isinstance(config, Mapping):
             selected_profile = config.get("profile")
@@ -333,7 +398,7 @@ class Purser:
             "coordination": self.coordination_kind,
         }
         cfg = resolve_pool_config(
-            kind,
+            kind_name,
             profile=profile,
             config=config,
             overrides=overrides,
@@ -367,7 +432,7 @@ class Purser:
         self.audit.record(
             operator="system", action="create_pool", pool=name,
             detail={
-                "kind": kind,
+                "kind": kind_name,
                 "profile": profile_label,
                 "storage": cfg.storage,
                 "coordination": cfg.coordination,
@@ -377,10 +442,10 @@ class Purser:
         return pool
 
     @overload
-    def get_pool(self, name: str, *, default: _T) -> ResourcePool | _T: ...
+    def get_pool(self, name: str, *, default: _T) -> ResourcePool[Any] | _T: ...
 
     @overload
-    def get_pool(self, name: str, *, default: Any = MISSING) -> ResourcePool: ...
+    def get_pool(self, name: str, *, default: Any = MISSING) -> ResourcePool[Any]: ...
 
     def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
         """Return an existing pool, or ``default`` / raise ``PoolNotFound``.
@@ -397,6 +462,23 @@ class Purser:
             raise PoolNotFound(f"pool {name!r} does not exist")
         return default
 
+    def pool(self, name: str) -> ResourcePool[Any]:
+        """Return one registered pool; raises ``PoolNotFound`` when absent."""
+
+        return self.get_pool(name)
+
+    @overload
+    def ensure_pool(
+        self,
+        name: str,
+        kind: type[ResourceAdapter[ResourceT]],
+        *,
+        config: PoolConfig | Mapping[str, Any] | None = None,
+        profile: str | Mapping[str, Any] | None = None,
+        **overrides: Any,
+    ) -> ResourcePool[ResourceT]: ...
+
+    @overload
     def ensure_pool(
         self,
         name: str,
@@ -405,7 +487,17 @@ class Purser:
         config: PoolConfig | Mapping[str, Any] | None = None,
         profile: str | Mapping[str, Any] | None = None,
         **overrides: Any,
-    ) -> ResourcePool:
+    ) -> ResourcePool[Any]: ...
+
+    def ensure_pool(
+        self,
+        name: str,
+        kind: str | type[ResourceAdapter[Any]],
+        *,
+        config: PoolConfig | Mapping[str, Any] | None = None,
+        profile: str | Mapping[str, Any] | None = None,
+        **overrides: Any,
+    ) -> ResourcePool[Any]:
         """Return pool ``name``, creating it with ``kind`` when absent.
 
         Existing pools win: ``config`` / ``profile`` / ``overrides`` are ignored
@@ -415,19 +507,22 @@ class Purser:
         """
 
         self._ensure_process()
+        kind_name = _adapter_kind(kind)
         existing = self._pools.get(name)
         if existing is not None:
-            if existing.kind != kind:
+            if existing.kind != kind_name:
                 raise BadConfig(
-                    f"pool {name!r} serves kind {existing.kind!r}, not {kind!r}"
+                    f"pool {name!r} serves kind {existing.kind!r}, "
+                    f"not {kind_name!r}"
                 )
             return existing
+        _resolve_adapter(self, kind)
         return self.create_pool(
-            name, kind, config=config, profile=profile, **overrides
+            name, kind_name, config=config, profile=profile, **overrides
         )
 
     @property
-    def pools(self) -> Mapping[str, ResourcePool]:
+    def pools(self) -> Mapping[str, ResourcePool[Any]]:
         """Snapshot of locally registered pools; later changes are not reflected."""
 
         return dict(self._pools)

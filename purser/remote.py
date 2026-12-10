@@ -17,9 +17,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
-from typing import Any
+from typing import Any, Generic, cast
 
-from purser.core.resource import AcquireRequest, Resource, UsageOutcome
+from purser.core.resource import AcquireRequest, Resource, ResourceT, UsageOutcome
 from purser.core.state import ResourceState
 from purser.errors import BadConfig, ResourceNotFound
 from purser.local.client import (
@@ -36,7 +36,7 @@ __all__ = ["RemotePool", "SyncRemotePool", "connect", "connect_sync"]
 class _RemotePoolAdmin:
     """Operator namespace over the scheduler's admin RPC surface."""
 
-    def __init__(self, pool: RemotePool) -> None:
+    def __init__(self, pool: RemotePool[Any]) -> None:
         self._pool = pool
 
     async def ban(
@@ -75,7 +75,7 @@ class _RemotePoolAdmin:
         )
 
 
-class RemotePool:
+class RemotePool(Generic[ResourceT]):
     """Async, pool-scoped view of a scheduler process.
 
     Instances are cheap wrappers; share one per process (``connect`` caches
@@ -131,21 +131,24 @@ class RemotePool:
             self._client.pool_call, self.name, method, *args, **kwargs
         )
 
-    def _resource(self, data: Any) -> Resource | None:
+    def _resource(self, data: Any) -> ResourceT | None:
         if not isinstance(data, dict):
             return None
         cls = self._client.resource_class(str(data.get("kind", "")))
-        return resource_from_dict(data, cls)
+        return cast("ResourceT", resource_from_dict(data, cls))
 
     # -- data plane -------------------------------------------------------
     async def acquire(
         self,
         req: AcquireRequest | dict[str, Any] | None = None,
         **kwargs: Any,
-    ) -> RemoteLease:
+    ) -> RemoteLease[ResourceT]:
         """Acquire one lease owned by the scheduler process."""
 
-        return await asyncio.to_thread(self._client.acquire, self.name, req, **kwargs)
+        return cast(
+            "RemoteLease[ResourceT]",
+            await asyncio.to_thread(self._client.acquire, self.name, req, **kwargs),
+        )
 
     async def release(
         self,
@@ -187,12 +190,12 @@ class RemotePool:
         return stats
 
     # -- read-only plane --------------------------------------------------
-    async def get(self, rid: str) -> Resource | None:
+    async def get(self, rid: str) -> ResourceT | None:
         """Return one resource snapshot, or ``None`` when it does not exist."""
 
         return self._resource(await self._call("get", rid))
 
-    async def require(self, rid: str) -> Resource:
+    async def require(self, rid: str) -> ResourceT:
         """Return one resource snapshot or raise :class:`ResourceNotFound`."""
 
         resource = self._resource(await self._call("get", rid))
@@ -200,7 +203,7 @@ class RemotePool:
             raise ResourceNotFound(f"{self.name}:{rid}")
         return resource
 
-    async def query(self, **kwargs: Any) -> list[Resource]:
+    async def query(self, **kwargs: Any) -> list[ResourceT]:
         """List resources matching ``states``/``tags``/``search`` filters."""
 
         data = await self._call("query", **kwargs)
@@ -228,7 +231,7 @@ class RemotePool:
 
         return list(await self._call("batches") or [])
 
-    async def leases(self, rid: str | None = None) -> list[RemoteLease]:
+    async def leases(self, rid: str | None = None) -> list[RemoteLease[ResourceT]]:
         """Live leases known to the scheduler, optionally for one resource."""
 
         data = await self._call("leases", rid)
@@ -274,7 +277,7 @@ class RemotePool:
         self,
         req: AcquireRequest | dict[str, Any] | None = None,
         **kwargs: Any,
-    ) -> AsyncIterator[RemoteLease]:
+    ) -> AsyncIterator[RemoteLease[ResourceT]]:
         """Acquire and always release; renewal stays in the scheduler process."""
 
         lease = await self.acquire(req, **kwargs)
@@ -293,7 +296,7 @@ class RemotePool:
         if self._owns_client:
             self._client.close()
 
-    async def __aenter__(self) -> RemotePool:
+    async def __aenter__(self) -> RemotePool[ResourceT]:
         return self
 
     async def __aexit__(self, *exc: Any) -> None:
@@ -345,7 +348,7 @@ def connect(
 class _SyncRemotePoolAdmin:
     """Blocking operator namespace over the scheduler's admin RPC surface."""
 
-    def __init__(self, pool: SyncRemotePool) -> None:
+    def __init__(self, pool: SyncRemotePool[Any]) -> None:
         self._pool = pool
 
     def ban(
@@ -370,7 +373,7 @@ class _SyncRemotePoolAdmin:
         return self._pool._call("unban", rid, operator=operator, **kwargs)
 
 
-class SyncRemotePool:
+class SyncRemotePool(Generic[ResourceT]):
     """Blocking, pool-scoped view of a scheduler process.
 
     The blocking twin of :class:`RemotePool`; it implements the same data
@@ -424,21 +427,23 @@ class SyncRemotePool:
     def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         return self._client.pool_call(self.name, method, *args, **kwargs)
 
-    def _resource(self, data: Any) -> Resource | None:
+    def _resource(self, data: Any) -> ResourceT | None:
         if not isinstance(data, dict):
             return None
         cls = self._client.resource_class(str(data.get("kind", "")))
-        return resource_from_dict(data, cls)
+        return cast("ResourceT", resource_from_dict(data, cls))
 
     # -- data plane -------------------------------------------------------
     def acquire(
         self,
         req: AcquireRequest | dict[str, Any] | None = None,
         **kwargs: Any,
-    ) -> RemoteLease:
+    ) -> RemoteLease[ResourceT]:
         """Acquire one lease owned by the scheduler process."""
 
-        return self._client.acquire(self.name, req, **kwargs)
+        return cast(
+            "RemoteLease[ResourceT]", self._client.acquire(self.name, req, **kwargs)
+        )
 
     def release(
         self,
@@ -476,12 +481,12 @@ class SyncRemotePool:
         return stats
 
     # -- read-only plane --------------------------------------------------
-    def get(self, rid: str) -> Resource | None:
+    def get(self, rid: str) -> ResourceT | None:
         """Return one resource snapshot, or ``None`` when it does not exist."""
 
         return self._resource(self._call("get", rid))
 
-    def require(self, rid: str) -> Resource:
+    def require(self, rid: str) -> ResourceT:
         """Return one resource snapshot or raise :class:`ResourceNotFound`."""
 
         resource = self._resource(self._call("get", rid))
@@ -489,7 +494,7 @@ class SyncRemotePool:
             raise ResourceNotFound(f"{self.name}:{rid}")
         return resource
 
-    def query(self, **kwargs: Any) -> list[Resource]:
+    def query(self, **kwargs: Any) -> list[ResourceT]:
         """List resources matching ``states``/``tags``/``search`` filters."""
 
         data = self._call("query", **kwargs)
@@ -520,7 +525,7 @@ class SyncRemotePool:
 
         return list(self._call("batches") or [])
 
-    def leases(self, rid: str | None = None) -> list[RemoteLease]:
+    def leases(self, rid: str | None = None) -> list[RemoteLease[ResourceT]]:
         """Live leases known to the scheduler, optionally for one resource."""
 
         data = self._call("leases", rid)
@@ -588,7 +593,7 @@ class SyncRemotePool:
         self,
         req: AcquireRequest | dict[str, Any] | None = None,
         **kwargs: Any,
-    ) -> Iterator[RemoteLease]:
+    ) -> Iterator[RemoteLease[ResourceT]]:
         """Acquire and always release; renewal stays in the scheduler process."""
 
         lease = self.acquire(req, **kwargs)
@@ -609,7 +614,7 @@ class SyncRemotePool:
 
     aclose = close
 
-    def __enter__(self) -> SyncRemotePool:
+    def __enter__(self) -> SyncRemotePool[ResourceT]:
         return self
 
     def __exit__(self, *exc: Any) -> None:

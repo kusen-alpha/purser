@@ -23,7 +23,7 @@ from collections.abc import (
 )
 from dataclasses import fields as dataclass_fields, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Generic, Literal, cast, overload
 from zoneinfo import ZoneInfo
 
 from purser.adapters.base import (
@@ -55,6 +55,7 @@ from purser.core.resource import (
     AcquireRequest,
     Lease,
     Resource,
+    ResourceT,
     UsageOutcome,
 )
 from purser.core.scheduler import PeriodicScheduler
@@ -102,7 +103,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("purser")
 
 
-class ResourcePool:
+class ResourcePool(Generic[ResourceT]):
     """One named pool: a resource adapter, a storage plane and coordination."""
 
     @property
@@ -131,7 +132,7 @@ class ResourcePool:
         self,
         name: str,
         purser: Purser,
-        adapter: ResourceAdapter,
+        adapter: ResourceAdapter[Any],
         cfg: PoolConfig,
         storage: StorageBackend,
         coordination: Coordination,
@@ -469,6 +470,10 @@ class ResourcePool:
     async def _ensure_config_head(self) -> None:
         """Fail closed when this instance's config/adapter identity lags the head."""
 
+        # Runs before every acquire and every serving pass; the cached probe
+        # keeps a v1 pool off the storage plane entirely.
+        if not await self._lease.control_enabled():
+            return
         state = await self.storage.control_pool_state(self.name)
         if int(state.get("protocol_version") or 1) < CONTROL_PROTOCOL_VERSION:
             return
@@ -624,41 +629,46 @@ class ResourcePool:
 
     # -- reads -------------------------------------------------------------
 
-    async def get(self, rid: str) -> Resource | None:
+    async def get(self, rid: str) -> ResourceT | None:
         """Return one resource snapshot, or ``None`` when it does not exist."""
 
         resource = await self.storage.get(self.name, rid)
-        return None if resource is None else self.adapter.hydrate(resource)
+        if resource is None:
+            return None
+        return cast("ResourceT", self.adapter.hydrate(resource))
 
-    async def require(self, rid: str) -> Resource:
+    async def require(self, rid: str) -> ResourceT:
         """Return one resource snapshot or raise :class:`ResourceNotFound`."""
 
         resource = await self.storage.get(self.name, rid)
         if resource is None:
             raise ResourceNotFound(f"{self.name}:{rid}")
-        return self.adapter.hydrate(resource)
+        return cast("ResourceT", self.adapter.hydrate(resource))
 
     async def query(
         self,
         *,
         states: set[ResourceState] | None = None,
-        tags: frozenset[str] | None = None,
+        tags: Iterable[str] | None = None,
         limit: int = 100,
         offset: int = 0,
         search: str | None = None,
         sort: str | None = None,
         order: str | None = None,
-    ) -> list[Resource]:
+    ) -> list[ResourceT]:
         """List resources matching ``states``/``tags``/``search`` filters."""
 
-        return await self._catalog.query(
-            states=states,
-            tags=tags,
-            limit=limit,
-            offset=offset,
-            search=search,
-            sort=sort,
-            order=order,
+        return cast(
+            "list[ResourceT]",
+            await self._catalog.query(
+                states=states,
+                tags=tags,
+                limit=limit,
+                offset=offset,
+                search=search,
+                sort=sort,
+                order=order,
+            ),
         )
 
     def iter_resources(
@@ -668,18 +678,21 @@ class ResourcePool:
         tags: Iterable[str] | None = None,
         search: str | None = None,
         batch_size: int = 100,
-    ) -> AsyncGenerator[Resource, None]:
+    ) -> AsyncGenerator[ResourceT, None]:
         """Stream matching resources in storage-friendly batches."""
 
-        return self._catalog.iter_resources(
-            states=states, tags=tags, search=search, batch_size=batch_size
+        return cast(
+            "AsyncGenerator[ResourceT, None]",
+            self._catalog.iter_resources(
+                states=states, tags=tags, search=search, batch_size=batch_size
+            ),
         )
 
     async def count_matching(
         self,
         *,
         states: set[ResourceState] | None = None,
-        tags: frozenset[str] | None = None,
+        tags: Iterable[str] | None = None,
         search: str | None = None,
     ) -> int:
         """Count resources matching the same filters as :meth:`query`."""
@@ -716,12 +729,12 @@ class ResourcePool:
 
         return self._catalog.describe(resource, secret=secret)
 
-    async def leases(self, rid: str | None = None) -> list[Lease]:
+    async def leases(self, rid: str | None = None) -> list[Lease[ResourceT]]:
         """Live leases, optionally restricted to one resource."""
 
-        return await self._catalog.leases(rid)
+        return cast("list[Lease[ResourceT]]", await self._catalog.leases(rid))
 
-    async def lease_by_token(self, token: str) -> Lease | None:
+    async def lease_by_token(self, token: str) -> Lease[ResourceT] | None:
         """Local live lease first, then the coordination plane.
 
         Returning the local object matters for ``renew``/``release``: they
@@ -731,11 +744,14 @@ class ResourcePool:
 
         lease = self._leases.get(token)
         if lease is not None:
-            return lease
+            return cast("Lease[ResourceT]", lease)
         sampled = self._lease.stateless_lease(token)
         if sampled is not None:
-            return sampled
-        return await self._coordination.get_lease(self.name, token)
+            return cast("Lease[ResourceT]", sampled)
+        return cast(
+            "Lease[ResourceT] | None",
+            await self._coordination.get_lease(self.name, token),
+        )
 
     async def upsert(
         self,
@@ -780,7 +796,9 @@ class ResourcePool:
             records, conflict=conflict, operator=operator
         )
 
-    async def acquire(self, req: AcquireRequest | None = None, **kwargs: Any) -> Lease:
+    async def acquire(
+        self, req: AcquireRequest | None = None, **kwargs: Any
+    ) -> Lease[ResourceT]:
         """Acquire one lease; ``req`` is never mutated.
 
         Keyword arguments build an :class:`AcquireRequest` when ``req`` is
@@ -802,7 +820,7 @@ class ResourcePool:
             raise BadConfig("slots must be a positive integer")
         if request.use_limit is not None and request.use_limit < 0:
             raise BadConfig("use_limit must be >= 0")
-        return await self._lease.acquire(request)
+        return cast("Lease[ResourceT]", await self._lease.acquire(request))
 
     async def enable_control_plane(self, *, backfill: bool = False) -> int:
         """Switch to v2 after writers stop, optionally importing exact legacy leases."""
@@ -847,6 +865,9 @@ class ResourcePool:
         version: int = await self._lease.control.store.enable_control_plane(
             self.name, legacy_leases=leases
         )
+        # The lease path caches "not migrated" for one cutover-poll interval;
+        # this instance has just flipped, so drop the stale probe now.
+        self._lease.invalidate_control_probe()
         if backfill:
             for lease in legacy:
                 self._leases.unregister(lease.token)
@@ -862,7 +883,7 @@ class ResourcePool:
         await self._ensure_config_head()
         return await self._lease.serve_waiters(limit)
 
-    async def _renew(self, lease: Lease, used: int | None = None) -> bool:
+    async def _renew(self, lease: Lease[Any], used: int | None = None) -> bool:
         return await self._lease.renew(lease, used)
 
     # -- lease() context manager ------------------------------------------
@@ -870,7 +891,7 @@ class ResourcePool:
     @contextlib.asynccontextmanager
     async def lease(
         self, req: AcquireRequest | None = None, **kwargs: Any
-    ) -> AsyncIterator[Lease]:
+    ) -> AsyncIterator[Lease[ResourceT]]:
         """Recommended path: acquire now, always release at block exit."""
 
         lease = await self.acquire(req, **kwargs)
@@ -883,7 +904,7 @@ class ResourcePool:
 
     async def release(
         self,
-        lease: Lease,
+        lease: Lease[Any],
         *,
         outcome: UsageOutcome | str | None = None,
         used: int | None = None,
@@ -905,11 +926,14 @@ class ResourcePool:
         *,
         outcome: UsageOutcome | str = UsageOutcome.OK,
         operator: str = "system",
-    ) -> list[Lease]:
+    ) -> list[Lease[ResourceT]]:
         """Release every live lease held by ``consumer``."""
 
-        return await self._lease.release_consumer(
-            consumer, outcome=outcome, operator=operator
+        return cast(
+            "list[Lease[ResourceT]]",
+            await self._lease.release_consumer(
+                consumer, outcome=outcome, operator=operator
+            ),
         )
 
     # -- hooks / callbacks ------------------------------------------------
@@ -948,7 +972,7 @@ class ResourcePool:
         mode: Literal["atomic", "best_effort"] = "atomic",
         n_min: int | None = None,
         timeout: float | None = None,
-    ) -> BatchLease:
+    ) -> BatchLease[ResourceT]:
         """Acquire up to ``n`` leases without mutating ``req``.
 
         ``atomic`` releases everything when a step fails; ``best_effort`` keeps
@@ -973,7 +997,7 @@ class ResourcePool:
             raise BadConfig("slots must be a positive integer")
         if timeout is not None:
             basis = replace(basis, timeout=timeout)
-        leased: list[Lease] = []
+        leased: list[Lease[ResourceT]] = []
         try:
             for _ in range(n):
                 try:
@@ -999,7 +1023,7 @@ class ResourcePool:
                     )
             raise
 
-    async def renew(self, lease: Lease, *, used: int | None = None) -> float:
+    async def renew(self, lease: Lease[Any], *, used: int | None = None) -> float:
         """Extend one lease and return its new ``expires_at``.
 
         ``used`` reports the holder's usage count; the lease keeps the higher

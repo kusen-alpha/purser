@@ -20,7 +20,7 @@ class LocalResource(Resource):
     port: Annotated[int | None, PayloadField(coerce=int, default=80)] = None
 
 
-class LocalAdapter(ResourceAdapter):
+class LocalAdapter(ResourceAdapter[LocalResource]):
     resource_class = LocalResource
     default_slots = 2
 
@@ -34,8 +34,7 @@ class LocalAdapter(ResourceAdapter):
 
 ```python
 ps = Purser(maintenance_enabled=False)
-ps.register_adapter(adapter=LocalAdapter())
-pool = ps.create_pool(name="demo", kind="local")
+pool = ps.create_pool(name="demo", kind=LocalAdapter)
 
 await pool.upsert(
     records=[
@@ -46,6 +45,11 @@ await pool.upsert(
 ```
 
 `host` / `port` 直接写入类型化字段；`r2` 省略 `port`，导入时按声明默认值填 80。
+
+传入适配器类同时完成注册与类型绑定：`create_pool()` 返回 `ResourcePool[LocalResource]`，
+`lease.resource.host` 能被 IDE/类型检查器直接识别，无需额外断言或转换。该 kind 尚未注册时，
+池会按传入的类实例化并注册；需要完全动态的配置（kind 由运行时决定）时仍可传字符串
+`ps.create_pool(name="demo", kind="local")`，此时池类型退化为 `ResourcePool[Any]`。
 
 导入默认 `import_validate="auto"`：这种小批量会在导入时同步验活，`upsert`
 返回即可分配；大批量（>10 条）自动转后台任务。导入、查询等管理面操作始终可以

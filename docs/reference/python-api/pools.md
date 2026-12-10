@@ -152,7 +152,7 @@ async def query(
     self,
     *,
     states: set[ResourceState] | None = None,
-    tags: frozenset[str] | None = None,
+    tags: Iterable[str] | None = None,
     limit: int = 100,
     offset: int = 0,
     search: str | None = None,
@@ -166,7 +166,7 @@ async def query(
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `states` | <code>set[ResourceState] &#124; None</code> | `None` | 状态集合 |
-| `tags` | <code>frozenset[str] &#124; None</code> | `None` | 资源必须包含全部标签 |
+| `tags` | <code>Iterable[str] &#124; None</code> | `None` | 资源必须包含全部标签；任意字符串可迭代均可，内部归一为 `frozenset` |
 | `limit` | `int` | `100` | 返回上限，必须 `>= 0`；`0` 返回空列表 |
 | `offset` | `int` | `0` | 分页偏移，必须 `>= 0` |
 | `search` | <code>str &#124; None</code> | `None` | 匹配 id、kind、标签及 `meta` 中的 `batch_id` / `source` |
@@ -182,7 +182,7 @@ from purser import ResourceState
 
 resources = await pool.query(
     states={ResourceState.IDLE},
-    tags=frozenset({"us"}),
+    tags=["us"],
     limit=100,
     offset=0,
     search="batch-1",
@@ -287,7 +287,7 @@ async def update(
     rid: str,
     *,
     payload: dict[str, Any] | None = None,
-    tags: frozenset[str] | None = None,
+    tags: Iterable[str] | None = None,
     max_slots: int | None = None,
     usage_quota: Any = ...,
     quota_limit: Any = ...,
@@ -322,7 +322,7 @@ async def update(
 updated = await pool.admin.update(
     rid=rid,
     payload={"host": "10.0.0.2"},
-    tags=frozenset({"us"}),
+    tags=["us"],
     max_slots=4,
     usage_quota=1000,
     operator="alice",

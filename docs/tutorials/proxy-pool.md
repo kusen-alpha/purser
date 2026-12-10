@@ -68,7 +68,7 @@ def proxy_url(resource) -> str:
 async def fetch(pool, url: str, consumer: str = "crawler-a") -> str:
     req = AcquireRequest(
         consumer=consumer,
-        tags=frozenset({"http"}),
+        tags=["http"],
         target=url,          # 写入报表与站点失败索引
         timeout=10,
     )

@@ -28,10 +28,11 @@ from typing import Any, cast, overload
 
 from purser.adapters.base import ResourceAdapter
 from purser.core.bundle import BundleLease
-from purser.core.resource import UsageOutcome
+from purser.core.resource import ResourceT, UsageOutcome
 from purser.core.views import UsageReport
 from purser.errors import BadConfig, IsolationConflict, PoolExists
 from purser.facade import Purser, ResourcePool
+from purser.facade.purser import _adapter_kind
 from purser.isolation import PICKLE_MESSAGE
 from purser.protocols import MISSING
 from purser.sync_pool import SyncPool
@@ -74,7 +75,7 @@ class SyncPurser:
         self._calls_cond = threading.Condition(threading.Lock())
         self._active_calls = 0
         self._pending: set[concurrent.futures.Future[Any]] = set()
-        self._wrappers: dict[str, SyncPool] = {}
+        self._wrappers: dict[str, SyncPool[Any]] = {}
         self._wrappers_lock = threading.RLock()
         self._callback_ctx = _CallbackContext()
         self._startup_timeout = startup_timeout
@@ -437,12 +438,12 @@ class SyncPurser:
     async def _create_pool_async(
         self,
         name: str,
-        kind: str,
+        kind: str | type[ResourceAdapter[Any]],
         config: Any,
         overrides: dict[str, Any],
         *,
         profile: Any = None,
-    ) -> ResourcePool:
+    ) -> ResourcePool[Any]:
         pool = self._ps.create_pool(
             name, kind, config=config, profile=profile, **overrides
         )
@@ -452,18 +453,19 @@ class SyncPurser:
     async def _ensure_pool_async(
         self,
         name: str,
-        kind: str,
+        kind: str | type[ResourceAdapter[Any]],
         config: Any,
         overrides: dict[str, Any],
         *,
         profile: Any = None,
-    ) -> ResourcePool:
+    ) -> ResourcePool[Any]:
         ps = self._ps
+        kind_name = _adapter_kind(kind)
         existing = ps._pools.get(name)
         if existing is not None:
-            if existing.kind != kind:
+            if existing.kind != kind_name:
                 raise BadConfig(
-                    f"pool {name!r} serves kind {existing.kind!r}, not {kind!r}"
+                    f"pool {name!r} serves kind {existing.kind!r}, not {kind_name!r}"
                 )
             return existing
         try:
@@ -472,9 +474,9 @@ class SyncPurser:
             )
         except PoolExists:
             existing = ps.get_pool(name)
-            if existing.kind != kind:
+            if existing.kind != kind_name:
                 raise BadConfig(
-                    f"pool {name!r} serves kind {existing.kind!r}, not {kind!r}"
+                    f"pool {name!r} serves kind {existing.kind!r}, not {kind_name!r}"
                 ) from None
             return existing
         await self._await_pool_started(pool)
@@ -501,6 +503,18 @@ class SyncPurser:
                 await pool.close()
             raise
 
+    @overload
+    def create_pool(
+        self,
+        name: str,
+        kind: type[ResourceAdapter[ResourceT]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> SyncPool[ResourceT]: ...
+
+    @overload
     def create_pool(
         self,
         name: str,
@@ -509,7 +523,17 @@ class SyncPurser:
         config: Any = None,
         profile: Any = None,
         **overrides: Any,
-    ) -> SyncPool:
+    ) -> SyncPool[Any]: ...
+
+    def create_pool(
+        self,
+        name: str,
+        kind: str | type[ResourceAdapter[Any]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> SyncPool[Any]:
         copied_config = copy.deepcopy(config)
         copied_profile = copy.deepcopy(profile)
         copied_overrides = {key: copy.deepcopy(value) for key, value in overrides.items()}
@@ -524,6 +548,18 @@ class SyncPurser:
         )
         return self._remember_pool(pool)
 
+    @overload
+    def ensure_pool(
+        self,
+        name: str,
+        kind: type[ResourceAdapter[ResourceT]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> SyncPool[ResourceT]: ...
+
+    @overload
     def ensure_pool(
         self,
         name: str,
@@ -532,7 +568,17 @@ class SyncPurser:
         config: Any = None,
         profile: Any = None,
         **overrides: Any,
-    ) -> SyncPool:
+    ) -> SyncPool[Any]: ...
+
+    def ensure_pool(
+        self,
+        name: str,
+        kind: str | type[ResourceAdapter[Any]],
+        *,
+        config: Any = None,
+        profile: Any = None,
+        **overrides: Any,
+    ) -> SyncPool[Any]:
         """Return pool ``name``, creating it with ``kind`` when absent."""
 
         copied_config = copy.deepcopy(config)
@@ -550,10 +596,10 @@ class SyncPurser:
         return self._remember_pool(pool)
 
     @overload
-    def get_pool(self, name: str, *, default: T) -> SyncPool | T: ...
+    def get_pool(self, name: str, *, default: T) -> SyncPool[Any] | T: ...
 
     @overload
-    def get_pool(self, name: str, *, default: Any = MISSING) -> SyncPool: ...
+    def get_pool(self, name: str, *, default: Any = MISSING) -> SyncPool[Any]: ...
 
     def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
         """Return an existing pool, or ``default`` / raise ``PoolNotFound``."""
@@ -566,8 +612,13 @@ class SyncPurser:
             return result
         return self._remember_pool(result)
 
+    def pool(self, name: str) -> SyncPool[Any]:
+        """Return one registered pool; raises ``PoolNotFound`` when absent."""
+
+        return self.get_pool(name)
+
     @property
-    def pools(self) -> Mapping[str, SyncPool]:
+    def pools(self) -> Mapping[str, SyncPool[Any]]:
         """Snapshot of locally registered pools; later changes are not reflected."""
 
         raw = self._call_sync(lambda: dict(self._ps.pools))
@@ -592,11 +643,11 @@ class SyncPurser:
         self._drop_pool(name)
         return result
 
-    def _cached_pool(self, name: str) -> SyncPool | None:
+    def _cached_pool(self, name: str) -> SyncPool[Any] | None:
         with self._wrappers_lock:
             return self._wrappers.get(name)
 
-    def _remember_pool(self, pool: ResourcePool) -> SyncPool:
+    def _remember_pool(self, pool: ResourcePool[Any]) -> SyncPool[Any]:
         with self._wrappers_lock:
             existing = self._wrappers.get(pool.name)
             if existing is not None and existing._pool is pool:
@@ -609,7 +660,7 @@ class SyncPurser:
         with self._wrappers_lock:
             self._wrappers.pop(name, None)
 
-    def _forget_pool(self, pool: SyncPool) -> None:
+    def _forget_pool(self, pool: SyncPool[Any]) -> None:
         with self._wrappers_lock:
             existing = self._wrappers.get(pool.name)
             if existing is pool:

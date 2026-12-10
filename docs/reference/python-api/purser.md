@@ -98,6 +98,18 @@ async with Purser() as ps:
 **签名**
 
 ```python
+@overload
+def create_pool(
+    self,
+    name: str,
+    kind: type[ResourceAdapter[ResourceT]],
+    *,
+    config: PoolConfig | Mapping[str, Any] | None = None,
+    profile: str | Mapping[str, Any] | None = None,
+    **overrides: Any,
+) -> ResourcePool[ResourceT]: ...
+
+@overload
 def create_pool(
     self,
     name: str,
@@ -106,7 +118,7 @@ def create_pool(
     config: PoolConfig | Mapping[str, Any] | None = None,
     profile: str | Mapping[str, Any] | None = None,
     **overrides: Any,
-) -> ResourcePool: ...
+) -> ResourcePool[Any]: ...
 ```
 
 **参数**
@@ -114,16 +126,20 @@ def create_pool(
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `name` | `str` | 必填 | 池名 |
-| `kind` | `str` | 必填 | 资源类型，必须已注册对应适配器 |
+| `kind` | <code>str &#124; type[ResourceAdapter]</code> | 必填 | 资源类型字符串或适配器类；传类时返回 `ResourcePool[ResourceT]`，未注册的 kind 会按该类实例化并注册 |
 | `config` | <code>PoolConfig &#124; Mapping &#124; None</code> | `None` | 完整配置或配置字典 |
 | `profile` | <code>str &#124; Mapping &#124; None</code> | `None` | 场景预设；不能与 `PoolConfig` 实例同时使用 |
 | `overrides` | `Any` | — | 最后覆盖的池配置字段 |
 
-**返回与异常**：返回 `ResourcePool`。同名池抛 `PoolExists`；未知适配器、非法配置或后端不可用会抛出对应异常。
+**返回与异常**：返回 `ResourcePool`；传适配器类时元素类型为对应的 `Resource` 子类。同名池抛 `PoolExists`；未知适配器、非法配置或后端不可用会抛出对应异常。适配器类与已注册的同 kind 实现不一致时抛 `BadConfig`。
 
 **示例**
 
 ```python
+# 类型锚点形式：pool 为 ResourcePool[LocalResource]，lease.resource 字段可补全
+pool = ps.create_pool(name="local", kind=LocalAdapter)
+
+# kind 字符串形式：完全动态，pool 为 ResourcePool[Any]
 pool = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120)
 pool = ps.create_pool(name="accounts", kind="account", profile="validated")
 ```
@@ -137,20 +153,16 @@ pool = ps.create_pool(name="accounts", kind="account", profile="validated")
 **签名**
 
 ```python
-def ensure_pool(
-    self,
-    name: str,
-    kind: str,
-    *,
-    config: PoolConfig | Mapping[str, Any] | None = None,
-    profile: str | Mapping[str, Any] | None = None,
-    **overrides: Any,
-) -> ResourcePool: ...
+@overload
+def ensure_pool(self, name: str, kind: type[ResourceAdapter[ResourceT]], *, ...) -> ResourcePool[ResourceT]: ...
+
+@overload
+def ensure_pool(self, name: str, kind: str, *, ...) -> ResourcePool[Any]: ...
 ```
 
 **参数**：与 `create_pool()` 相同。
 
-**返回与异常**：返回已有或新建的 `ResourcePool`。已存在时直接返回，忽略本次 `config` / `profile` / `overrides`，也不校验 `kind`；不存在时才按参数创建。
+**返回与异常**：返回已有或新建的 `ResourcePool`。已存在时直接返回，忽略本次 `config` / `profile` / `overrides`，但仍校验 `kind` 一致；不存在时才按参数创建。
 
 **示例**
 
@@ -284,7 +296,7 @@ async with ps.bundle(
     BundleRequest(
         slots=(
             BundleSlot(pool="accounts", rid="a1"),
-            BundleSlot(pool="proxies", req=AcquireRequest(tags=frozenset({"us"}))),
+            BundleSlot(pool="proxies", req=AcquireRequest(tags=["us"])),
         ),
         consumer="worker-1",
         timeout=10.0,

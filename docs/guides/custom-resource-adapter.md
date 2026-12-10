@@ -17,13 +17,21 @@ class SmsResource(Resource):
     kind: str = "sms"
 
 
-class SmsAdapter(ResourceAdapter):
+class SmsAdapter(ResourceAdapter[SmsResource]):
     resource_class = SmsResource
 
 ps = Purser()
-ps.register_adapter(adapter=SmsAdapter())
-pool = ps.create_pool(name="sms", kind="sms")
+pool = ps.create_pool(name="sms", kind=SmsAdapter)
 ```
+
+适配器类同时充当类型锚点：`create_pool()` 传入类时返回 `ResourcePool[SmsResource]`，
+`lease.resource`、`get()` / `require()` / `query()` 返回值上的自定义字段可直接补全；该 kind
+尚未注册时会按传入的类实例化并注册，不必先调 `register_adapter()`。同步、线程与进程门面
+遵循同一约定：`SyncPurser` / `ThreadPurser` 的 `create_pool()` / `ensure_pool()` 返回
+`SyncPool[SmsResource]` / `ThreadPool[SmsResource]`，`ProcessPurser` / `SyncProcessPurser`
+传入类时向调度进程隐式注册该适配器，并返回 `RemotePool[SmsResource]` /
+`SyncRemotePool[SmsResource]`。传 kind 字符串（`ps.create_pool(name="sms", kind="sms")`）
+仍可用于完全动态的场景，代价是池类型退化为 `ResourcePool[Any]`。
 
 `generate` 与 `validate` 都有默认实现：前者按类型化字段把 spec 映射成 `Resource`（kind 取自资源类），后者返回 `HealthReport.ok(latency_ms=1.0)` 视为存活。需要真实验活或特殊构造时再覆盖：
 
@@ -31,7 +39,7 @@ pool = ps.create_pool(name="sms", kind="sms")
 from purser import HealthReport, ResourceAdapter
 
 
-class SmsAdapter(ResourceAdapter):
+class SmsAdapter(ResourceAdapter[SmsResource]):
     resource_class = SmsResource
     default_slots = 3
 
@@ -47,7 +55,7 @@ class SmsAdapter(ResourceAdapter):
 默认 `generate` 只接受 dict 类型的 spec，按声明出的字段表把 spec 键逐一对应为类型化字段，未声明的键进入 `payload`，`id` / `tags` 自动提取，缺 `id` 时生成 uuid4 字符串（32 位 hex），并经过 `adopt` 执行必填校验、类型转换与默认值：
 
 ```python
-class SmsAdapter(ResourceAdapter):
+class SmsAdapter(ResourceAdapter[SmsResource]):
     resource_class = SmsResource  # 声明了 kind / phone / retries 等字段
 
     async def validate(self, resource):
@@ -74,7 +82,7 @@ await pool.upsert(records=[{"id": "sms-001", "phone": "+8613800138000", "retries
 ## 生命周期钩子
 
 ```python
-class SmsAdapter(ResourceAdapter):
+class SmsAdapter(ResourceAdapter[SmsResource]):
     async def on_request_check(self, resource, req) -> CheckVerdict:
         """获取前的请求级校验；默认 PASS。"""
         return CheckVerdict.PASS
@@ -122,7 +130,7 @@ class SmsAdapter(ResourceAdapter):
 from purser import HealthReport, ResourceAdapter, validator
 
 
-class SmsAdapter(ResourceAdapter):
+class SmsAdapter(ResourceAdapter[SmsResource]):
     resource_class = SmsResource
 
     @validator(name="credential", both=True)   # 自动并入验活流程
@@ -201,11 +209,11 @@ class RetrySmsResource(Resource):
 
 
 @register_default_adapter                       # 无参适配器
-class SmsAdapter(ResourceAdapter):
+class SmsAdapter(ResourceAdapter[SmsResource]):
     resource_class = SmsResource
 
 @register_default_adapter(retries=3)            # 带构造配置：参数原样传给适配器构造函数
-class RetrySmsAdapter(ResourceAdapter):
+class RetrySmsAdapter(ResourceAdapter[RetrySmsResource]):
     resource_class = RetrySmsResource
 
     def __init__(self, *, retries: int = 1) -> None:
