@@ -94,9 +94,10 @@ async def test_stateless_renew_still_enforces_use_limit(make_pool):
 
     lease = await pool.acquire(AcquireRequest(consumer="c", use_limit=1))
 
+    assert await pool.renew(lease, used=1) > 0
     with pytest.raises(LeaseLimitReached):
-        await pool.renew(lease, used=1)
-    await pool.release(lease)
+        await pool.renew(lease, used=2)
+    await pool.release(lease, used=1)
 
 
 def test_remote_and_http_leases_read_tracked_flag():
@@ -121,3 +122,18 @@ async def test_stateless_lease_lifecycle_is_bound(make_pool):
 
     assert await _slots(pool, rid) == 0
     assert await lease.release() is True
+
+
+async def test_mark_used_counts_locally_and_enforces_use_limit(make_pool):
+    pool = make_pool(acquire_mode="lease")
+    await seed(pool, n=1)
+    lease = await pool.acquire(AcquireRequest(consumer="c", use_limit=2))
+
+    assert await lease.mark_used() == 1
+    assert await lease.mark_used() == 2
+    with pytest.raises(LeaseLimitReached):
+        await lease.mark_used()
+    assert lease.used == 2
+    with pytest.raises(ValueError):
+        await lease.mark_used(-1)
+    assert await pool.release(lease, used=lease.used) is True

@@ -53,7 +53,9 @@
 | 列出活跃租约 | `await pool.leases(rid=None)` | `GET /pools/{pool}/leases` |
 | 读取一条 | `await pool.lease_by_token(token)` | `GET /pools/{pool}/leases/{token}` |
 | 续约 | `await pool.renew(lease)` | `POST .../leases/{token}/renew` |
+| 用量计数 | `await lease.mark_used(n=1)` | —（本地计数，随归还/续约上报） |
 | 归还 | `await pool.release(lease, outcome=...)` | `DELETE .../leases/{token}` |
+| 归还并封禁资源 | `await lease.ban(reason=...)` | —（REST 用 `POST .../{rid}/ban`） |
 | 按 consumer 归还 | `await pool.release_consumer(name)` | `DELETE /pools/{pool}/leases?consumer=` |
 | 组合归还 | `await ps.release_bundle(bundle)` | `POST /pools/{pool}/bundles/{bundle_id}/release` |
 | Bundle GC | `await ps.gc_bundles()` | `POST /pools/{pool}/bundles/gc` |

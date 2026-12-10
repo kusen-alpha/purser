@@ -49,7 +49,8 @@ def _encode_lease(lease: Lease) -> str:
         {
             item.name: getattr(lease, item.name)
             for item in fields(lease)
-            if item.name not in ("payload", "resource", "_renew_fn", "_release_fn")
+            if item.name
+            not in ("payload", "resource", "_renew_fn", "_release_fn", "_ban_fn")
         }
     )
 

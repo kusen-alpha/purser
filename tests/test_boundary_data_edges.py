@@ -44,16 +44,18 @@ async def test_use_limit_blocks_renewal(make_pool):
     exhausted = await pool.acquire(AcquireRequest(consumer="a", use_limit=0))
     assert exhausted.rid == rid
     with pytest.raises(LeaseLimitReached):
-        await pool.renew(exhausted)  # already at the limit
+        await pool.renew(exhausted)  # zero-use leases never renew
     await pool.release(exhausted)
 
     lease = await pool.acquire(AcquireRequest(consumer="b", use_limit=2))
     lease.used = 1
     assert isinstance(await pool.renew(lease), float)
     lease.used = 2
+    # At the cap the holder has done its two uses and may still renew.
+    assert isinstance(await pool.renew(lease), float)
     with pytest.raises(LeaseLimitReached):
-        await pool.renew(lease)
-    await pool.release(lease)
+        await pool.renew(lease, used=3)
+    await pool.release(lease, used=2)
 
 
 async def test_top_up_rejects_nonpositive(make_pool):

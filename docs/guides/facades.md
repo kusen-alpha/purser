@@ -24,7 +24,7 @@ purser 只有一个内核，但内核可运行在三种本地运行时中：当�
 - `create_pool()` / `ensure_pool()` 的 `kind` 可传 kind 字符串或 `ResourceAdapter` 子类：传类时池对象绑定该资源类型（如 `SyncPool[Account]`），`lease.resource` 与 `get` / `require` / `query` 都保持该类型；进程门面传类时向调度进程隐式注册适配器；
 - `delete_pool()` 是异步的（要关闭池任务与后端连接）：`Purser` / `ThreadPurser` / `ProcessPurser` 用 `await`，`SyncPurser` / `SyncProcessPurser` 为同步调用；
 - 池对象都提供同一套数据方法（`acquire` / `release` / `renew` / `stats` / `upsert` / `generate`、以及 `lease()` 上下文）；运维操作统一放在 `pool.admin` 命名空间（`ResourcePool` 19 项，同步门面 18 项）；
-- 所有租约对象都自带 `release()` / `renew()`：`Lease` 与 `HttpLease` 为 `async`，`SyncLease` 与 `RemoteLease` 阻塞；归还、续约写法在各门面上一致；
+- 所有租约对象都自带完整的生命周期方法（`mark_used` / `expired` / `renew` / `release` / `ban`），语法跟随租约类型：`Lease` / `HttpLease` / `RemoteLease` 为协程（用 `await`），`SyncLease` / `SyncHttpLease` / `SyncRemoteLease` 为阻塞调用。`Purser` 交出 `Lease`，`ProcessPurser` 交出 `RemoteLease`，`SyncProcessPurser` 交出 `SyncRemoteLease`；`ThreadPurser` 与 `SyncPurser` 一样交出 `SyncLease`。调用点只写一种语法，属性读写保持同步；
 - `RemotePool` 经 IPC 在调度进程中执行数据面与只读目录方法（`query` / `counts` / `get` / `require` / `count_matching` / `batches` / `leases` / `describe`），并在 `connect()` 时做一次 `stats` 往返以填充 `kind` / `profile`；
 - 同步 worker 用 `SyncProcessPurser.worker(address)` 取得 `SyncRemotePool`（进程级缓存，可跨任务复用），阻塞数据面与 `SyncPool` 同名同语义，同样提供只读目录与 `admin.ban` / `admin.unban`；
 - `ResourcePool` 提供 `async start()` / `async close()`；门面对象（`Purser` / `ThreadPurser` / `ProcessPurser`）用 `async with`，池对象不经由 `async with`，`ThreadPool` 的生命周期由所属门面托管；`RemotePool` / `SyncRemotePool` 的池生命周期归调度进程，客户端只负责关闭连接（`await pool.aclose()` / `pool.close()`，或 `async with` / `with`）。
@@ -93,7 +93,9 @@ HTTP 门面与本地协议的有意差异：
   并调用 generate，不上传或执行适配器代码。
 - `start()` / `close()` 只管理客户端连接和订阅，不启动或关闭远端池；池生命周期由服务端管理。
 - 资源目录返回 JSON 视图字典，而不是服务端内存中的 `Resource` 实例；租约返回
-  `HttpLease` / `SyncHttpLease`，提供 `renew()`、`release()` 和上下文管理器。
+  `HttpLease` / `SyncHttpLease`，提供 `mark_used()`、`expired()`、`renew()`、`release()`
+  和上下文管理器。HTTP 租约没有租约级封禁（`ban()` 抛 `NotImplementedError`），
+  封禁资源请用 `pool.admin.ban(rid, reason=...)`。
 - HTTP 租约由服务端 `LeaseManager` 续约，客户端不启动第二条心跳。长任务仍需按 TTL
   主动续约，并在退出时归还。
 - 写请求默认不重试；显式 `retry_writes=True` 时，单次调用及内部重试复用同一个

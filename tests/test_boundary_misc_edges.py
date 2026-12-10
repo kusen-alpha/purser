@@ -27,13 +27,13 @@ from purser.errors import LeaseLimitReached
 
 
 async def test_max_lease_duration_caps_renewal(make_pool):
-    pool = make_pool(max_lease_duration=0.3, lease_ttl=10)
+    pool = make_pool(max_lease_duration=5.0, lease_ttl=30)
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     assert lease.rid == rid
     assert isinstance(await pool.renew(lease), float)
-    assert lease.expires_at <= lease.started_at + 0.3 + 0.1  # capped, not ttl-sized
-    await asyncio.sleep(0.5)
+    assert lease.expires_at <= lease.started_at + 5.0 + 0.1  # capped, not ttl-sized
+    lease.started_at -= 10.0  # move the cap into the past instead of waiting it out
     with pytest.raises(LeaseLimitReached):
         await pool.renew(lease)  # total lifetime is over
 

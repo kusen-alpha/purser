@@ -273,7 +273,7 @@ async def test_lost_lease_returns_storage_slots(make_pool):
     pool = make_pool(max_slots=1)
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c", use_limit=1))
-    lease.used = 1  # the heartbeat now refuses to renew
+    lease.used = 1
 
     await pool._lease.on_lost(lease)
 

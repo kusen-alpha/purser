@@ -5,7 +5,48 @@
 
 ## [未发布]
 
+### 变更（不兼容）
+
+- 异步门面的租约生命周期方法统一为协程：`mark_used()` / `expired()` 与 `renew()` / `release()` 一样使用 `await`；同步门面的同名方法保持阻塞，属性读写不受影响。`RemoteLease` 相应改为异步 `expired()` / `mark_used()`；`SyncHttpLease` 显式转发这两个方法，避免经 `__getattr__` 泄漏协程。
+- `LeaseView` 收窄为纯只读属性协议，不再声明 `expired()` / `mark_used()`：生命周期方法签名随门面而异，不应由只读视图约束。
+
 ### 新增
+
+- 租约新增 `ban(reason=..., operator="system")`：以 `UsageOutcome.BANNED` 归还租约、把资源转为 `BANNED`，并撤销该资源上其他仍存活的租约。归还保持幂等，`release()` 之后再 `ban()` 仍会退役资源；资源已经是 `BANNED` / `ARCHIVED` 时返回 `False`。`Lease`、`StatelessLease`、`RemoteLease`、`SyncLease`、`SyncRemoteLease` 与池入口 `pool.ban(lease, ...)` 均提供。HTTP 租约仍不支持租约级封禁（抛 `NotImplementedError`，改用 `pool.admin.ban`）。
+- 本地调度新增 `ban` RPC：`LocalSchedulerClient.ban()`；worker 侧 token 已丢失时按 `rid` 退役资源并保持幂等。
+
+### 修复
+
+- `pool.close()` 与进行中的 `acquire()` 竞态：关闭开始时先把池标记为关闭，入队前的分配/计数阶段计入在途分配，关闭方在拆除存储前等待其结束；未入队就被关闭的调用统一抛 `PoolExhausted`。此前这类调用可能读到已关闭的 SQLite 连接（`sqlite3.ProgrammingError`），或在 `fail_all` 之后才入队而空等到自身超时。指定资源的 `rid=` 获取同样在每轮读取前检查关闭状态。
+
+## [0.9.1] - 2026-12-10
+
+### 变更（不兼容）
+
+- `use_limit` 语义改为「最多成功使用 N 次」：`lease.mark_used(n)` 在自增**之前**检查，
+  会超过上限的调用抛 `LeaseLimitReached` 且不改变 `used`；`n>1` 为全有或全无。调用方
+  无论先计数还是先干活，都能完整完成 N 次使用，边界不再依赖调用顺序。
+- 续约门禁从 `used >= use_limit` 放宽为 `used > use_limit`：用满 N 次的租约仍可续约
+  保活，由第 N+1 次 `mark_used` 触发轮换；`use_limit=0` 保留「获取成功、不可使用、
+  续约直接拒绝」的用尽语义。
+- 资源级 `usage_quota`（跨租约累计、归还达到配额转冷却）不变；两层边界现在一致：
+  第 N 次使用成功，第 N+1 次被拒。
+
+## [0.9.0] - 2026-12-10
+
+### 变更（不兼容）
+
+- `RemoteLease.renew()` / `release()` 改为 `async`，与 `RemotePool` 同范式：异步 worker 直接
+  `await lease.release()`，阻塞 IPC 往返由租约内部转线程，不再由池在归还时代为包装。
+- 新增 `SyncRemoteLease`（`purser.local`）：`SyncRemotePool`、`SyncProcessPurser` 与
+  `LocalSchedulerClient.acquire()` 返回该阻塞租约，`renew()` / `release()` / `with` 均为同步
+  调用。异步门面不再交出阻塞租约，同步门面不再交出可等待租约，调用点无需 `_maybe_await`。
+
+### 新增
+
+- 租约新增本地计数 `mark_used(n=1)`：在所有租约实现上本地累计 `used` 并返回新值；达到
+  `use_limit` 时抛 `LeaseLimitReached`，该次计数保留并随归还上报。`LeaseView` 协议收录该方法，
+  `SyncLease` 在循环线程上写回权威租约。
 
 - `StatelessLease`：`acquire_mode="stateless"` 的 `acquire()` / `lease()` /
   `acquire_many()` 返回该 `Lease` 子类（`tracked=False`），`acquire_mode="lease"`

@@ -485,7 +485,7 @@ def test_renew_lease_errors(make_client):
 
     lease = _acquire(client, "r-0", use_limit=1)
     limited = client.post(
-        f"{url}/{lease['token']}/renew", json={"used": 1}, headers=ADMIN
+        f"{url}/{lease['token']}/renew", json={"used": 2}, headers=ADMIN
     )
     assert limited.status_code == 409
     assert "use_limit" in limited.json()["detail"]

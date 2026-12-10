@@ -39,6 +39,7 @@ class LifecycleService:
     async def start(self) -> None:
         pool = self.pool
         pool._ensure_process()
+        pool._lease.mark_open()
         if pool._started:
             return
         try:
@@ -221,6 +222,7 @@ class LifecycleService:
         pool._ensure_process()
         pool._started = False
         pool._control_ready = False
+        pool._lease.mark_closing()
         self._stop_phase5_runtime()
         start_task, pool._start_task = pool._start_task, None
         if start_task is not None and not start_task.done():
@@ -255,10 +257,11 @@ class LifecycleService:
         pool._wait_queue.fail_all(
             PoolExhausted(f"pool {pool.name} closed while waiting")
         )
-        # A waiter may be mid-poll on shared storage. Let that in-flight check
-        # land before teardown: closing a sqlite connection under a scan thread
+        # A waiter may be mid-poll on shared storage, or a caller may still be
+        # in its pre-queue acquire phase. Let those in-flight checks land
+        # before teardown: closing a sqlite connection under a scan thread
         # crashes the interpreter.
-        if pool._wait_queue.active_polls:
+        if pool._wait_queue.busy:
             try:
                 await asyncio.wait_for(pool._wait_queue.idle.wait(), timeout=5.0)
             except asyncio.TimeoutError:

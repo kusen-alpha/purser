@@ -71,7 +71,11 @@ class ReleaseService:
             # Usage counters only grow; a stale retry must not roll them back.
             if used > lease.used:
                 lease.used = used
-        if lease.use_limit is not None and lease.used >= lease.use_limit:
+        # At the cap the lease may still renew (the holder has done its N
+        # uses); only a report past the cap, or a zero-use lease, is refused.
+        if lease.use_limit is not None and (
+            lease.use_limit == 0 or lease.used > lease.use_limit
+        ):
             raise LeaseLimitReached(
                 f"lease {lease.token} reached use_limit={lease.use_limit}"
             )
@@ -92,7 +96,7 @@ class ReleaseService:
                     f"lease {lease.token} reached max_lease_duration="
                     f"{self.ctx.cfg.max_lease_duration}"
                 )
-        if lease.expired():
+        if lease._expired():
             raise LeaseExpired(f"lease {lease.token} expired at {lease.expires_at}")
         if await self.leases.control_enabled():
             if not await self.leases.control.renew(lease, used):
@@ -511,8 +515,9 @@ class ReleaseService:
             self.ctx.purser.metrics.inc(f"pool.{self.ctx.name}.lease_lost_total")
             await self.serve_waiters()
             return
-        # The heartbeat gave up on this lease (e.g. use_limit reached or the
-        # coordination token vanished).  Stop tracking it in the manager and
+        # The heartbeat gave up on this lease (e.g. max_lease_duration
+        # exhausted or the coordination token vanished).  Stop tracking it in
+        # the manager and
         # return the slots if we still own the token; a token that is already
         # gone may now belong to a fresh holder, so leave those slots to
         # _reconcile_leases() instead of stealing them.

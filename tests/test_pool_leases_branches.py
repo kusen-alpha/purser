@@ -176,8 +176,9 @@ async def test_renew_enforces_use_limit(make_pool):
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c", use_limit=2))
 
+    assert await pool.renew(lease, used=2) > 0
     with pytest.raises(LeaseLimitReached):
-        await pool.renew(lease, used=2)
+        await pool.renew(lease, used=3)
     await pool.release(lease, used=2)
 
 

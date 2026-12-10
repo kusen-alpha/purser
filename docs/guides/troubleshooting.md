@@ -116,7 +116,7 @@ token 不匹配或乐观锁冲突。通常发生在：
 **`LeaseExpired` / `LeaseLimitReached`**
 
 - `LeaseExpired`：租约已过期，续约或重新获取。
-- `LeaseLimitReached`：达到 `use_limit` 或 `max_lease_duration`；归还有关租约后重新获取。心跳续约遇到它会把租约视为终态回收。
+- `LeaseLimitReached`：上报的 `used` 超过 `use_limit`（含 0 额度租约）或 `max_lease_duration` 用尽；归还有关租约后重新获取。心跳续约遇到它会把租约视为终态回收。
 
 ### 归还成功但槽位未释放
 

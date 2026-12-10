@@ -174,6 +174,9 @@ def test_renew_carries_used_and_enforces_use_limit():
         assert sched.client.pool_call("p", "leases")[0]["used"] == 2
 
         lease.used = 3
+        assert lease.renew() == pytest.approx(lease.expires_at)
+
+        lease.used = 4
         with pytest.raises(LeaseLimitReached):
             lease.renew()
         assert lease.release() is True

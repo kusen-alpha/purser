@@ -38,7 +38,7 @@ REST 业务错误返回 `detail` / `code` / `retryable`：`detail` 是错误消�
 | `lease_expired` | `LeaseExpired` | 否 | 409 | 租约已过期 |
 | `lease_revoked` | `LeaseRevoked` | 否 | 409 | 租约被强制撤销 |
 | `lease_lost` | `LeaseLost` | 否 | 409 | 租约在持有期间消失 |
-| `lease_limit` | `LeaseLimitReached` | 否 | 409 | 达到 `use_limit` 或 `max_lease_duration` |
+| `lease_limit` | `LeaseLimitReached` | 否 | 409 | 上报的 `used` 超过 `use_limit`（含 0 额度租约）或 `max_lease_duration` 用尽 |
 | `bad_state` | `BadState` | 否 | 409 | 当前状态不允许该操作 |
 | `invalid_transition` | `InvalidTransition` | 否 | 409 | 状态机拒绝 `(state, event)` |
 | `quota_exceeded` | `QuotaExceeded` | 否 | 409 | 用量/周期/目标配额拒绝 |

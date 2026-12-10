@@ -22,7 +22,7 @@ from typing import Any
 from purser.adapter_spec import load_adapter
 from purser.config import PoolConfig, parse_pool_config
 from purser.core.resource import AcquireRequest, Resource, UsageOutcome
-from purser.errors import BadConfig, LeaseLost, PurserError
+from purser.errors import BadConfig, BadState, LeaseLost, PurserError
 from purser.local.errors import SchedulerProtocolError
 from purser.local.protocol import (
     SchedulerAddress,
@@ -344,6 +344,8 @@ class _Service:
                 result = self._release(request)
             elif op == "renew":
                 result = self._renew(request)
+            elif op == "ban":
+                result = self._ban(request)
             elif op == "pool_call":
                 result = self._pool_call(request)
             else:
@@ -585,6 +587,28 @@ class _Service:
             "expires_at": lease.expires_at,
             "used": lease.used,
         }
+
+    def _ban(self, request: dict[str, Any]) -> dict[str, Any]:
+        pool_name = str(request["pool"])
+        token = str(request["token"])
+        reason = str(request.get("reason") or "")
+        pool = self._purser.get_pool(pool_name)
+        lease = _find_lease(pool, token)
+        if lease is not None:
+            banned = lease.ban(reason=reason)
+        else:
+            # The token is already gone (revoked, expired or released twice);
+            # retire the resource itself and keep the call idempotent.
+            rid = request.get("rid")
+            if not isinstance(rid, str) or not rid:
+                raise BadConfig("ban requires 'rid' when the token is gone")
+            try:
+                pool.admin.ban(rid, reason=reason)
+                banned = True
+            except BadState:
+                banned = False
+        self._untrack_lease(token)
+        return {"ok": True, "token": token, "banned": bool(banned)}
 
     # -- idempotency ------------------------------------------------------
     def _idempotent(

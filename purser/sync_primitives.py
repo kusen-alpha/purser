@@ -157,12 +157,19 @@ class SyncLease(Generic[ResourceT]):
         return self._released
 
     def expired(self, now: float | None = None) -> bool:
-        return self._lease.expired(now)
+        return self._lease._expired(now)
 
     def renew(self, *, used: int | None = None) -> float:
         """Extend this lease through its pool and return ``expires_at``."""
 
         return self._sync_pool.renew(self, used=used)
+
+    def mark_used(self, n: int = 1) -> int:
+        """Count ``n`` uses on the authoritative lease (on its loop thread)."""
+
+        if self._released:
+            raise RuntimeError("lease has already been released")
+        return int(self._owner._call_sync(lambda: self._lease._count_use(n)))
 
     def release(
         self,
@@ -176,6 +183,11 @@ class SyncLease(Generic[ResourceT]):
         return self._sync_pool.release(
             self, outcome=outcome, used=used, latency_ms=latency_ms
         )
+
+    def ban(self, *, reason: str) -> bool:
+        """Report BANNED usage and retire the resource in one step."""
+
+        return self._sync_pool.ban(self, reason=reason)
 
     def _write(self, name: str, value: Any) -> None:
         if self._released:

@@ -515,7 +515,7 @@ Lease {
 - **自动续约**：每个池一个心跳 ticker 统一续约全部租约（默认间隔 = TTL/3）；本地撤销抛 `LeaseRevoked`，限额抛 `LeaseLimitReached`，普通过期抛 `LeaseExpired`，协调端记录消失抛 `LeaseLost`；
 - **看门狗 reaper**：周期性扫描 `expires_at < now` 的租约，强制归还 —— 进程崩溃、忘记 finally、心跳丢失都由 reaper 保底；
 - **硬上限**：单租约最长持有时间（`max_lease_duration`）可配置，防“借了不还”；
-- **租约级限额（X4）**：`use_limit`（次数）+ `max_duration`（时长）双上限，达上限正常到期轮换并通知 `LeaseLimitReached`；
+- **租约级限额（X4）**：`use_limit`（最多成功使用次数，超出的调用被拒绝）+ `max_duration`（时长）双上限，用满后正常轮换，超限使用抛 `LeaseLimitReached`；
 - **续约/回收原子 CAS（F3）**：续约前校验 token 匹配，回收只在 token 一致且确实过期时执行；过期判定基于运行时钟，跨实例部署通过 NTP 同步各主机时钟，避免时钟漂移误回收；
 - **内存实现**：心跳 = 更新字典时间戳，`O(1)`；
 - **Redis 实现**：`lease:token` 键 `PEXPIRE` 续期，reaper 用 `SCAN + Lua` 原子回收。
@@ -671,7 +671,7 @@ return 0
 ### 5.15 使用后冷却与租约级限额（S20 / X4）
 
 - **使用后冷却**：`cooldown_after_release`（按池/适配器配置 TTL），归还后资源写入 `next_available_at`，分配器筛选时排除未到期项（不新增状态）；可配“仅对同一消费者冷却”，与 O14 亲和性叠加（同一消费者不可复用，其他消费者不受影响）；
-- **租约级限额**：租约携带 `use_limit`（次数）与 `max_duration`（时长），`UsageOutcome`/`on_release` 上报次数，达上限触发 `LeaseLimitReached` → 正常到期归还；与资源级 `usage_quota`（跨租约累计）维度不同，二者叠加使用。
+- **租约级限额**：租约携带 `use_limit`（最多成功使用次数）与 `max_duration`（时长），`UsageOutcome`/`on_release` 上报次数，用满后的下一次使用触发 `LeaseLimitReached` → 正常到期归还；与资源级 `usage_quota`（跨租约累计）维度不同，二者叠加使用。
 
 ### 5.16 使用反馈分类（U1）
 

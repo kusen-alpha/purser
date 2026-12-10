@@ -190,17 +190,20 @@ async def test_builtin_pools_satisfy_the_protocol(purser: Purser) -> None:
 def test_lease_objects_expose_native_lifecycle() -> None:
     from purser.core.resource import Lease
     from purser.http.client import HttpLease
-    from purser.local.client import RemoteLease
+    from purser.local.client import RemoteLease, SyncRemoteLease
     from purser.sync_primitives import SyncLease
 
-    # Embedded and REST leases are awaitable; worker-IPC and loop-proxy
-    # leases block so the same business code works through Sync* facades.
+    # Each lease follows the paradigm of the facade that hands it out: async
+    # facades yield awaitable leases, sync facades yield blocking ones, so no
+    # call site ever needs a maybe-await helper.
     assert inspect.iscoroutinefunction(Lease.renew)
     assert inspect.iscoroutinefunction(Lease.release)
     assert inspect.iscoroutinefunction(HttpLease.renew)
     assert inspect.iscoroutinefunction(HttpLease.release)
-    assert not inspect.iscoroutinefunction(RemoteLease.renew)
-    assert not inspect.iscoroutinefunction(RemoteLease.release)
+    assert inspect.iscoroutinefunction(RemoteLease.renew)
+    assert inspect.iscoroutinefunction(RemoteLease.release)
+    assert not inspect.iscoroutinefunction(SyncRemoteLease.renew)
+    assert not inspect.iscoroutinefunction(SyncRemoteLease.release)
     assert not inspect.iscoroutinefunction(SyncLease.renew)
     assert not inspect.iscoroutinefunction(SyncLease.release)
 

@@ -25,6 +25,7 @@ from purser.errors import BadConfig, ResourceNotFound
 from purser.local.client import (
     LocalSchedulerClient,
     RemoteLease,
+    SyncRemoteLease,
     resolve_address,
     resource_from_dict,
 )
@@ -147,7 +148,13 @@ class RemotePool(Generic[ResourceT]):
 
         return cast(
             "RemoteLease[ResourceT]",
-            await asyncio.to_thread(self._client.acquire, self.name, req, **kwargs),
+            await asyncio.to_thread(
+                self._client.acquire,
+                self.name,
+                req,
+                lease_cls=RemoteLease,
+                **kwargs,
+            ),
         )
 
     async def release(
@@ -284,7 +291,7 @@ class RemotePool(Generic[ResourceT]):
         try:
             yield lease
         finally:
-            await asyncio.to_thread(lease.release)
+            await lease.release()
 
     # -- lifecycle --------------------------------------------------------
     async def aclose(self) -> None:
@@ -438,16 +445,17 @@ class SyncRemotePool(Generic[ResourceT]):
         self,
         req: AcquireRequest | dict[str, Any] | None = None,
         **kwargs: Any,
-    ) -> RemoteLease[ResourceT]:
+    ) -> SyncRemoteLease[ResourceT]:
         """Acquire one lease owned by the scheduler process."""
 
         return cast(
-            "RemoteLease[ResourceT]", self._client.acquire(self.name, req, **kwargs)
+            "SyncRemoteLease[ResourceT]",
+            self._client.acquire(self.name, req, **kwargs),
         )
 
     def release(
         self,
-        lease: RemoteLease | str,
+        lease: SyncRemoteLease | str,
         *,
         outcome: UsageOutcome | str | None = None,
         used: int | None = None,
@@ -461,7 +469,7 @@ class SyncRemotePool(Generic[ResourceT]):
         )
 
     def renew(
-        self, lease: RemoteLease | str, *, used: int | None = None
+        self, lease: SyncRemoteLease | str, *, used: int | None = None
     ) -> float:
         """Extend one lease and return its new ``expires_at``."""
 
@@ -525,12 +533,12 @@ class SyncRemotePool(Generic[ResourceT]):
 
         return list(self._call("batches") or [])
 
-    def leases(self, rid: str | None = None) -> list[RemoteLease[ResourceT]]:
+    def leases(self, rid: str | None = None) -> list[SyncRemoteLease[ResourceT]]:
         """Live leases known to the scheduler, optionally for one resource."""
 
         data = self._call("leases", rid)
         return [
-            RemoteLease(
+            SyncRemoteLease(
                 self._client,
                 item,
                 self._client._resource_types.get(
@@ -593,7 +601,7 @@ class SyncRemotePool(Generic[ResourceT]):
         self,
         req: AcquireRequest | dict[str, Any] | None = None,
         **kwargs: Any,
-    ) -> Iterator[RemoteLease[ResourceT]]:
+    ) -> Iterator[SyncRemoteLease[ResourceT]]:
         """Acquire and always release; renewal stays in the scheduler process."""
 
         lease = self.acquire(req, **kwargs)

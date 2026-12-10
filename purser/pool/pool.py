@@ -242,6 +242,7 @@ class ResourcePool(Generic[ResourceT]):
             renew=self._renew,
             revoker=self._admin.force_revoke,
             release=self.release,
+            admin_ban=self._admin.ban,
         )
         self._leases.on_expire = self._lease.on_expired
         self._leases.on_lost = self._lease.on_lost
@@ -539,7 +540,7 @@ class ResourcePool(Generic[ResourceT]):
             live = [
                 lease
                 for lease in await self._coordination.leases_for(self.name, resource.id)
-                if not lease.expired(now)
+                if not lease._expired(now)
             ]
             target = sum(lease.slots for lease in live)
             if target == resource.slots.used_slots and (
@@ -1029,11 +1030,24 @@ class ResourcePool(Generic[ResourceT]):
         ``used`` reports the holder's usage count; the lease keeps the higher
         of the two so retries and out-of-order reports cannot lower it.
 
-        Raises :class:`LeaseLimitReached` when ``use_limit`` or
-        ``max_lease_duration`` is exhausted and :class:`LeaseLost` when the
+        Raises :class:`LeaseLimitReached` when the reported ``used`` exceeds
+        ``use_limit`` (or the lease allows zero uses) or when
+        ``max_lease_duration`` is exhausted, and :class:`LeaseLost` when the
         coordination plane no longer knows the token.
         """
 
         await self._renew(lease, used)
         return float(lease.expires_at)
+
+    async def ban(
+        self, lease: Lease[Any], *, reason: str, operator: str = "system"
+    ) -> bool:
+        """Report BANNED usage and retire the resource in one step.
+
+        Other live leases of the resource are revoked.  A resource that is
+        already banned or archived returns ``False``; releasing the same token
+        twice stays idempotent, so the ban still applies.
+        """
+
+        return await self._lease.ban(lease, reason=reason, operator=operator)
 

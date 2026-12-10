@@ -53,7 +53,7 @@ class V2Adapter(ResourceAdapter):
     protocol_version = 2
     capabilities = ("control_v2", "idempotent_hooks", "fenced_hooks")
     min_kernel = "0.7.0"
-    max_kernel = "0.8.0"
+    max_kernel = "0.9.1"
     control_hooks_idempotent = True
     control_hooks_fenced = True
 

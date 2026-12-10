@@ -212,7 +212,7 @@ class LeaseLost(PurserError):
 
 
 class LeaseLimitReached(PurserError):
-    """Lease reached its use_limit or max_duration."""
+    """Lease exceeded its use_limit or max_duration."""
 
     code = "lease_limit"
 

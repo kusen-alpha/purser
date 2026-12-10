@@ -82,7 +82,7 @@ await ps.close()
         await lease.release(used=1)  # 等价：await pool.release(lease, used=1)
     ```
 
-租约对象自带 `release()` / `renew()`：嵌入式 `Lease` 与 `HttpLease` 为 `async`，`SyncLease` 与 `RemoteLease` 阻塞。切换门面时业务代码无需改写归还方式。
+租约对象自带完整的生命周期方法：`mark_used()` / `expired()` / `renew()` / `release()` / `ban()`。语法跟随租约类型：`Lease`、`HttpLease`、`RemoteLease` 为协程，全部用 `await`；`SyncLease`、`SyncHttpLease`、`SyncRemoteLease` 为阻塞调用。`Purser` 交出 `Lease`，`ProcessPurser` 交出 `RemoteLease`，`SyncProcessPurser` 交出 `SyncRemoteLease`；`ThreadPurser` 与 `SyncPurser` 一样交出 `SyncLease`，即使业务是 async，租约方法也直接调用。只有属性读写始终同步，切换门面时无需 `_maybe_await` 之类的双态辅助。
 
 上下文管理器在退出时自动按 `lease.outcome` 归还。`lease.resource` 是 acquire 时加载的类型化快照；需要最新状态或租约由其他进程重建时，用 `await pool.require(rid=lease.rid)`。
 
@@ -151,8 +151,10 @@ lease = await pool.acquire(req=AcquireRequest(rid="r42", timeout=5))
 
 - 默认 `lease_ttl=60s`，心跳按 TTL/3 自动续约。
 - `await pool.renew(lease)` 用于长任务显式保活；成功返回新的 `expires_at`（`float`）。
-- `use_limit` 在续约时校验租约上的 `used`。跨进程续约会携带 `RemoteLease.used`，调度进程只按最大值更新，因此重试和乱序上报不会把计数改小；要尽早拦截，消费后主动续约一次即可。
-- 续约被拒抛异常：`use_limit` 或 `max_lease_duration` 用尽抛 `LeaseLimitReached`，租约已过期抛 `LeaseExpired`，被管理员强制撤销抛 `LeaseRevoked`，协调端已不认识 token 抛 `LeaseLost`。
+- `await lease.mark_used(n=1)` 在租约上累计用量并返回新值；内嵌与 HTTP 租约是本地计数、不产生 IO，远程租约经调度进程异步转发。`use_limit=N` 表示最多成功使用 N 次，第 N+1 次调用先检查后计数，抛 `LeaseLimitReached` 且 `used` 保持不变，因此无论调用方在干活前还是干活后计数，边界都一致；`n>1` 时整笔计入或整笔拒绝。
+- `use_limit` 在续约时校验租约上的 `used`：`used` 不超过上限即可续约，用满 N 次的租约仍能保活；只有上报超过上限才拒绝。`use_limit=0` 的租约获取成功但不可使用，续约直接拒绝。
+- `use_limit` 与跨进程归还、续约携带的 `used` 快照共同生效：调度进程只按最大值更新，因此重试和乱序上报不会把计数改小。
+- 续约被拒抛异常：上报的 `used` 超过 `use_limit`（含 0 额度租约）或 `max_lease_duration` 用尽抛 `LeaseLimitReached`，租约已过期抛 `LeaseExpired`，被管理员强制撤销抛 `LeaseRevoked`，协调端已不认识 token 抛 `LeaseLost`。
 - 心跳续约遇到同样的拒绝会停止续约并回收槽位，同时触发 `lease_lost` 事件；持有者继续使用会得到 `LeaseLost` / `LeaseExpired`。
 
 ## 强制撤销与失联
@@ -178,6 +180,21 @@ for lease in list(await pool.leases(rid="r42")):
 - 强制撤销写入审计并发布 `lease_revoked` 事件，返回被撤销的 `Lease`；原持有者后续调用会收到 `LeaseRevoked`。
 - 被撤销租约的 `consumer` 在该资源上进入 10 秒消费者级冷却（`meta["cooldown:<consumer>"]`），其他消费者不受影响；匿名租约没有消费者冷却。
 - `lease_lost` 事件（心跳被拒/协调端 token 消失）只回收槽位并发出事件，不会把资源转成 `LOST`。`LOST` 是保留的失联状态，当前没有自动进入路径，见[状态机](../reference/state-machine.md)。
+
+## 封禁租约
+
+资源本身失效（账号被封、凭据泄露）时，用租约上的 `ban()` 一步完成归还与退役：
+
+```python
+banned = await lease.ban(reason="credential leak")
+```
+
+- 依次执行：以 `UsageOutcome.BANNED` 归还租约（用量与健康反馈照常上报）、把资源转为 `BANNED`、撤销该资源上其他仍存活的租约；
+- 归还幂等：token 已归还或已被回收时仍会退役资源，所以 `release()` 之后再 `ban()` 依然生效；资源已经是 `BANNED` / `ARCHIVED` 时返回 `False`；
+- `operator` 默认 `"system"`，会写入审计；同步门面用 `lease.ban(reason=...)`；
+- 手里只有池对象时可用同义入口 `await pool.ban(lease, reason=...)`；
+- HTTP 租约没有租约级封禁，调用会抛 `NotImplementedError`，改用 `await pool.admin.ban(rid, reason=...)`；
+- 只需要记录“这次使用失败”、不退役资源时用 `release(outcome=...)`，不要用 `ban()`。
 
 ## 常见错误
 

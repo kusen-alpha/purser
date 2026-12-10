@@ -88,7 +88,7 @@ async def test_redis_use_limit_expiry_reclaim_on_restart(tmp_path):
         import_validate="on_import",
     )
     lease = await pool.acquire(AcquireRequest(consumer="c", slots=1, use_limit=1))
-    lease.used = 1  # quota reached: the heartbeat would stop renewing
+    lease.used = 1
     pool._leases.unregister(lease.token)  # stop local heartbeats now
     try:
         client = _redis()

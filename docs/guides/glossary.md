@@ -56,7 +56,7 @@
 
 **回收器（reaper）** — 默认协调路径中扫描过期租约并释放槽位的后台任务；控制面由 `Reconciler` 处理过期 holding/intent 并修复 SQL 不变量。
 
-**续约（renew）** — 显式延长租约；达到 `use_limit` 或总寿命时抛 `LeaseLimitReached`。
+**续约（renew）** — 显式延长租约；上报的 `used` 超过 `use_limit` 或总寿命用尽时抛 `LeaseLimitReached`。
 
 **强制撤销（force revoke）** — 管理员提前终止租约；会释放槽位、给消费者写冷却并发布 `lease_revoked`。启用控制面后同样以 SQL holding 与 fence 为准，迟到撤销不会误释放新持有者。
 

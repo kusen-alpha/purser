@@ -301,7 +301,9 @@ class IntentService:
         intent = await self._claim(intent)
         if intent["status"] not in {"prepared", "db_committed", "dispatched"}:
             return False
-        if lease.use_limit is not None and new_used >= lease.use_limit:
+        if lease.use_limit is not None and (
+            lease.use_limit == 0 or new_used > lease.use_limit
+        ):
             from purser.errors import LeaseLimitReached
 
             await self._fail(

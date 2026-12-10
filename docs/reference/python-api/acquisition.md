@@ -26,7 +26,7 @@ AcquireRequest(
 | `timeout` | <code>float &#124; None</code> | `None` | 等待秒数；缺省用池 `wait_timeout` |
 | `probe` | <code>str &#124; None</code> | `None` | 按目标实时验活（opt-in）：以该 URL 为目标，在取得候选前调用 `on_request_check` 实测；结果按 `(consumer, target, rid)` 缓存 `check_cache_ttl` 秒。`None` 时维持默认 `PASS` / 自定义钩子行为 |
 | `trace_id` | <code>str &#124; None</code> | `None` | 缺省按调用生成；不会写回传入对象 |
-| `use_limit` | <code>int &#124; None</code> | `None` | 本租约允许的使用次数，必须 `>= 0`；达到后心跳不再续约 |
+| `use_limit` | <code>int &#124; None</code> | `None` | 本租约最多可成功使用的次数，必须 `>= 0`；`0` 表示用尽（不可使用、不可续约），正整数为上限，用满后仍可续约保活 |
 | `allow_duplicate` | `bool` | `False` | 允许同一 consumer 重复持有同一资源 |
 | `ignore_cooldown` | `bool` | `False` | 忽略资源级/消费者级冷却；隔离与站点失败仍然生效 |
 | `rid` | <code>str &#124; None</code> | `None` | 定向获取；被占用时按 timeout 等待 |
@@ -236,6 +236,8 @@ Lease(
 
 直接构造 `Lease` 适合反序列化或测试；正常运行时应通过 `acquire()` / `lease()` 获取已登记的租约。`acquire_mode="stateless"` 返回 `StatelessLease`：它是 `Lease` 的零字段子类，除 `tracked` 外字段与方法完全一致，`renew()` 只刷新本地时间戳并调用 `on_renew`，`release()` 只上报反馈且幂等。
 
+租约的生命周期方法都是协程：`mark_used()`、`expired()`、`renew()`、`release()`、`ban()`。`Purser` / `ProcessPurser` 交出的租约直接 `await`；`ThreadPurser` / `SyncPurser` / `SyncProcessPurser` 交出阻塞等价物（`SyncLease` / `SyncRemoteLease`），同名方法直接调用；属性读写始终同步。
+
 ## 续约与归还
 
 ### `pool.renew()` {#pool-renew}
@@ -255,7 +257,7 @@ async def renew(lease: Lease, *, used: int | None = None) -> float: ...
 | `lease` | `Lease` | 必填 | 要续约的租约 |
 | `used` | <code>int &#124; None</code> | `None` | 上报当前使用次数；租约保留两次上报中的较大值，重试或乱序上报不会降低计数 |
 
-**返回与异常**：返回新的 `expires_at`。已被撤销抛 `LeaseRevoked`；`use_limit` 或 `max_lease_duration` 用尽抛 `LeaseLimitReached`；已过期抛 `LeaseExpired`；控制面续约失败或协调层已回收 token 抛 `LeaseLost`；默认 fail-closed 下协调层不可用抛 `BackendUnavailable`。
+**返回与异常**：返回新的 `expires_at`。已被撤销抛 `LeaseRevoked`；上报的 `used` 超过 `use_limit`（或租约为 0 额度）或 `max_lease_duration` 用尽抛 `LeaseLimitReached`；已过期抛 `LeaseExpired`；控制面续约失败或协调层已回收 token 抛 `LeaseLost`；默认 fail-closed 下协调层不可用抛 `BackendUnavailable`。
 
 **示例**
 
@@ -311,6 +313,39 @@ await pool.release(
 ```
 
 **注意**：`pool.lease()` 上下文管理器固定传 `used=lease.used`（默认 0），所以该路径默认记 0；要统计真实用量，需在块内设置 `lease.used`。其他门面的差异见[门面族与运行时选择](../../guides/facades.md)。
+
+### `pool.ban()` {#pool-ban}
+
+**用途**：以 `BANNED` 归还租约，并把资源退役；该资源上其他仍存活的租约一并撤销。
+
+**签名**
+
+```python
+async def ban(
+    lease: Lease,
+    *,
+    reason: str,
+    operator: str = "system",
+) -> bool: ...
+```
+
+**参数**
+
+| 参数 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `lease` | `Lease` | 必填 | 要封禁的租约 |
+| `reason` | `str` | 必填 | 封禁原因，写入审计 |
+| `operator` | `str` | `"system"` | 操作者 |
+
+**返回与异常**：本次调用退役了资源时返回 `True`；资源已经是 `BANNED` / `ARCHIVED` 时返回 `False`。归还保持幂等：token 已归还或已被回收后再封禁，仍会退役资源。租约未绑定池时抛 `RuntimeError`。
+
+**示例**
+
+```python
+banned = await lease.ban(reason="credential leak")
+```
+
+**注意**：`lease.ban()` 与 `pool.ban(lease, ...)` 等价；同步门面写 `lease.ban(...)` / `pool.ban(...)`，不加 `await`。
 
 ### `pool.release_consumer()` {#pool-release-consumer}
 

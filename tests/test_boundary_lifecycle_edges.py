@@ -81,6 +81,30 @@ async def test_close_fails_inflight_waiters_promptly(make_pool):
     assert pool._waiters == []
 
 
+async def test_close_fails_acquire_parked_before_enqueue(make_pool, monkeypatch):
+    """An acquire still in its pre-queue checks when close() runs must not
+    resume onto closed storage; it should surface PoolExhausted."""
+
+    pool = make_pool()
+    await seed(pool, n=1)
+    await pool.acquire(AcquireRequest(consumer="holder"))
+
+    real_counts = pool._lease._counts
+
+    async def slow_counts():
+        await asyncio.sleep(0.5)
+        return await real_counts()
+
+    monkeypatch.setattr(pool._lease, "_counts", slow_counts)
+    waiter = asyncio.create_task(
+        pool.acquire(AcquireRequest(consumer="waiter", timeout=30.0))
+    )
+    await asyncio.sleep(0.1)  # the waiter is parked inside the pre-queue counts
+    await asyncio.wait_for(pool.close(), timeout=10.0)
+    with pytest.raises(PoolExhausted):
+        await asyncio.wait_for(waiter, timeout=2.0)
+
+
 async def test_reap_survives_failing_on_expire():
     manager = LeaseManager()
     reported: list[str] = []

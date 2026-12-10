@@ -7,6 +7,7 @@ between processes; only :class:`~purser.local.protocol.SchedulerAddress` is.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import itertools
 import os
@@ -27,6 +28,8 @@ from purser.core.resource import (
     SiteFailure,
     Slots,
     UsageOutcome,
+    _check_usage_step,
+    _check_use_limit,
 )
 from purser.core.state import ResourceState
 from purser.errors import BadConfig
@@ -119,8 +122,8 @@ def resource_from_dict(
     return cls(**kwargs)
 
 
-class RemoteLease(Generic[ResourceT]):
-    """A lease owned by the scheduler process and used by a worker process.
+class _RemoteLeaseSnapshot(Generic[ResourceT]):
+    """State and reads shared by the async and blocking worker-side leases.
 
     The scheduler renews the lease independently; ``expires_at`` here is the
     value returned by the last acquire/renew, so :meth:`expired` is advisory
@@ -186,7 +189,7 @@ class RemoteLease(Generic[ResourceT]):
         data: dict[str, Any],
         *,
         resource_cls: type[Resource] | None = None,
-    ) -> RemoteLease[ResourceT]:
+    ) -> _RemoteLeaseSnapshot[ResourceT]:
         """Build a worker-side lease from its IPC payload."""
 
         return cls(client, dict(data), resource_cls)
@@ -282,17 +285,100 @@ class RemoteLease(Generic[ResourceT]):
     def outcome(self, value: UsageOutcome | str) -> None:
         self._outcome = value if isinstance(value, UsageOutcome) else UsageOutcome(value)
 
-    # -- operations -------------------------------------------------------
+    # -- local bookkeeping ------------------------------------------------
     def expired(self, now: float | None = None) -> bool:
         return (now or time.time()) >= self._expires_at
+
+    def mark_used(self, n: int = 1) -> int:
+        _check_usage_step(n)
+        _check_use_limit(self._used, n, self._use_limit, self._token)
+        self._used += n
+        return self._used
+
+    def __repr__(self) -> str:
+        return (
+            f"{type(self).__name__}(pool={self._pool!r}, rid={self._rid!r}, "
+            f"token={self._token!r}, used={self._used}, outcome={self._outcome.value!r})"
+        )
+
+
+class RemoteLease(_RemoteLeaseSnapshot[ResourceT]):
+    """Worker-side lease for async facades (``RemotePool``).
+
+    Every lifecycle method is a coroutine: the blocking IPC round-trip runs in
+    a worker thread, so the calling event loop is never stalled.  Renewing
+    refreshes the local ``used`` snapshot from the scheduler's reply.
+    """
+
+    __slots__ = ()
+
+    async def expired(self, now: float | None = None) -> bool:
+        return (now or time.time()) >= self._expires_at
+
+    async def mark_used(self, n: int = 1) -> int:
+        return super().mark_used(n)
+
+    async def renew(self, *, used: int | None = None) -> float:
+        expires_at = await asyncio.to_thread(
+            self._client.renew,
+            self._pool,
+            self._token,
+            used=self._used if used is None else used,
+        )
+        self._expires_at = float(expires_at)
+        self._heartbeat_at = time.time()
+        return self._expires_at
+
+    async def release(
+        self,
+        *,
+        outcome: UsageOutcome | None = None,
+        used: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> bool:
+        if self._released:
+            return True
+        result = await asyncio.to_thread(
+            self._client.release,
+            self._pool,
+            self._token,
+            outcome=self._outcome if outcome is None else outcome,
+            used=self._used if used is None else used,
+            idempotency_key=idempotency_key,
+        )
+        self._released = True
+        return bool(result)
+
+    async def ban(self, *, reason: str) -> bool:
+        banned = await asyncio.to_thread(
+            self._client.ban,
+            self._pool,
+            self._token,
+            self._rid,
+            reason=reason,
+        )
+        self._released = True
+        return bool(banned)
+
+    async def __aenter__(self) -> RemoteLease[ResourceT]:
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self.release()
+
+
+class SyncRemoteLease(_RemoteLeaseSnapshot[ResourceT]):
+    """Blocking worker-side lease for ``SyncRemotePool`` and sync workers."""
+
+    __slots__ = ()
 
     def renew(self, *, used: int | None = None) -> float:
         expires_at = self._client.renew(
             self._pool, self._token, used=self._used if used is None else used
         )
-        self._expires_at = expires_at
+        self._expires_at = float(expires_at)
         self._heartbeat_at = time.time()
-        return float(expires_at)
+        return self._expires_at
 
     def release(
         self,
@@ -313,17 +399,18 @@ class RemoteLease(Generic[ResourceT]):
         self._released = True
         return result
 
-    def __enter__(self) -> RemoteLease[ResourceT]:
+    def ban(self, *, reason: str) -> bool:
+        banned = self._client.ban(
+            self._pool, self._token, self._rid, reason=reason
+        )
+        self._released = True
+        return bool(banned)
+
+    def __enter__(self) -> SyncRemoteLease[ResourceT]:
         return self
 
     def __exit__(self, *exc: Any) -> None:
         self.release()
-
-    def __repr__(self) -> str:
-        return (
-            f"RemoteLease(pool={self._pool!r}, rid={self._rid!r}, "
-            f"token={self._token!r}, used={self._used}, outcome={self._outcome.value!r})"
-        )
 
 
 class LocalSchedulerClient:
@@ -462,8 +549,9 @@ class LocalSchedulerClient:
         timeout: float | None = None,
         idempotency_key: str | None = None,
         resource_cls: type[Resource] | None = None,
+        lease_cls: type[_RemoteLeaseSnapshot] = SyncRemoteLease,
         **kwargs: Any,
-    ) -> RemoteLease:
+    ) -> _RemoteLeaseSnapshot:
         request = _request_payload(req)
         request.update(kwargs)
         if timeout is not None:
@@ -483,21 +571,21 @@ class LocalSchedulerClient:
         lease = result.get("lease")
         if not isinstance(lease, dict):
             raise SchedulerProtocolError("scheduler did not return a lease")
-        return RemoteLease(self, lease, self._resource_cls_for(lease, resource_cls))
+        return lease_cls(self, lease, self._resource_cls_for(lease, resource_cls))
 
     def release(
         self,
         pool: str,
-        lease: RemoteLease | str,
+        lease: _RemoteLeaseSnapshot | str,
         *,
         outcome: UsageOutcome | str | None = None,
         used: int | None = None,
         idempotency_key: str | None = None,
     ) -> bool:
-        token = lease.token if isinstance(lease, RemoteLease) else str(lease)
-        if outcome is None and isinstance(lease, RemoteLease):
+        token = lease.token if isinstance(lease, _RemoteLeaseSnapshot) else str(lease)
+        if outcome is None and isinstance(lease, _RemoteLeaseSnapshot):
             outcome = lease.outcome
-        if used is None and isinstance(lease, RemoteLease):
+        if used is None and isinstance(lease, _RemoteLeaseSnapshot):
             used = lease.used
         if outcome is not None and not isinstance(outcome, UsageOutcome):
             try:
@@ -518,17 +606,30 @@ class LocalSchedulerClient:
     def renew(
         self,
         pool: str,
-        lease: RemoteLease | str,
+        lease: _RemoteLeaseSnapshot | str,
         *,
         used: int | None = None,
     ) -> float:
-        token = lease.token if isinstance(lease, RemoteLease) else str(lease)
-        if used is None and isinstance(lease, RemoteLease):
+        token = lease.token if isinstance(lease, _RemoteLeaseSnapshot) else str(lease)
+        if used is None and isinstance(lease, _RemoteLeaseSnapshot):
             used = lease.used
         result = self._request(
             "renew", pool=pool, token=token, used=used, timeout=30.0
         )
         return float(result["expires_at"])
+
+    def ban(self, pool: str, token: str, rid: str, *, reason: str) -> bool:
+        """Release with BANNED feedback and retire the resource in one step."""
+
+        result = self._request(
+            "ban",
+            pool=pool,
+            token=token,
+            rid=rid,
+            reason=reason,
+            timeout=30.0,
+        )
+        return bool(result.get("banned", False))
 
     @contextmanager
     def lease(
@@ -536,8 +637,8 @@ class LocalSchedulerClient:
         pool: str,
         req: AcquireRequest | dict[str, Any] | None = None,
         **kwargs: Any,
-    ) -> Iterator[RemoteLease]:
-        lease = self.acquire(pool, req, **kwargs)
+    ) -> Iterator[SyncRemoteLease]:
+        lease = cast(SyncRemoteLease, self.acquire(pool, req, **kwargs))
         try:
             yield lease
         finally:

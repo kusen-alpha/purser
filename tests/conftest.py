@@ -74,6 +74,12 @@ class FakeChecker(ResourceAdapter):
 
 REAL_REDIS_URL = os.environ.get("PURSER_TEST_REDIS_URL")
 
+# PURSUER_TEST_MATRIX=fast keeps one in-process combination; the default runs
+# the full storage x coordination matrix.
+_FAST_MATRIX = os.environ.get("PURSUER_TEST_MATRIX", "").lower() == "fast"
+STORAGE_KINDS = ["memory"] if _FAST_MATRIX else ["memory", "sqlite"]
+COORDINATION_KINDS = ["memory"] if _FAST_MATRIX else ["memory", "redis"]
+
 
 @pytest.fixture
 def shared_backend_harness(monkeypatch):
@@ -146,12 +152,12 @@ def _lease_mode_for_suite(monkeypatch, request):
     monkeypatch.setattr(facade_module, "resolve_pool_config", resolve)
 
 
-@pytest.fixture(params=["memory", "sqlite"])
+@pytest.fixture(params=STORAGE_KINDS)
 def storage_kind(request: pytest.FixtureRequest) -> str:
     return request.param
 
 
-@pytest.fixture(params=["memory", "redis"])
+@pytest.fixture(params=COORDINATION_KINDS)
 def coordination_kind(request: pytest.FixtureRequest) -> str:
     return request.param
 

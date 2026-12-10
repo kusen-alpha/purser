@@ -30,6 +30,7 @@ else:
 from purser._sentinel import MISSING
 from purser.core.meta import ResourceMeta
 from purser.core.state import ResourceState
+from purser.errors import LeaseLimitReached
 
 ResourceT = TypeVar("ResourceT", bound="Resource", default="Resource")
 
@@ -272,6 +273,26 @@ def _next_reset(now: float, timezone: str | None = None) -> float:
     return nxt.timestamp()
 
 
+def _check_usage_step(n: int) -> None:
+    """Validate one local usage step shared by every lease representation."""
+
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        raise ValueError("n must be a non-negative integer")
+
+
+def _check_use_limit(
+    used: int, n: int, use_limit: int | None, token: str
+) -> None:
+    """Reject a step that would push the total past ``use_limit``.
+
+    Called before the counter moves, so ``use_limit=N`` means at most N
+    successful uses and a rejected step consumes nothing.
+    """
+
+    if use_limit is not None and used + n > use_limit:
+        raise LeaseLimitReached(f"lease {token} reached use_limit={use_limit}")
+
+
 @dataclass(slots=True)
 class Lease(Generic[ResourceT]):
     """A single borrow: the holder's credential and expiry bookkeeping."""
@@ -306,28 +327,34 @@ class Lease(Generic[ResourceT]):
     _release_fn: Callable[..., Awaitable[Any]] | None = field(
         default=None, repr=False, compare=False
     )
+    _ban_fn: Callable[..., Awaitable[Any]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def _bind(
         self,
         *,
         renew: Callable[..., Awaitable[Any]],
         release: Callable[..., Awaitable[Any]],
+        ban: Callable[..., Awaitable[Any]] | None = None,
     ) -> None:
         self._renew_fn = renew
         self._release_fn = release
+        self._ban_fn = ban
 
     def __deepcopy__(self, memo: dict[int, Any]) -> Lease[ResourceT]:
         """Copy the snapshot while keeping the owning-pool bindings shared.
 
-        ``_renew_fn`` / ``_release_fn`` are bound to a pool that intentionally
-        refuses to be copied; a copied lease must keep talking to the same pool.
+        ``_renew_fn`` / ``_release_fn`` / ``_ban_fn`` are bound to a pool that
+        intentionally refuses to be copied; a copied lease must keep talking
+        to the same pool.
         """
 
         clone = self.__class__.__new__(self.__class__)
         memo[id(self)] = clone
         for item in fields(self):
             value = getattr(self, item.name)
-            if item.name in ("_renew_fn", "_release_fn"):
+            if item.name in ("_renew_fn", "_release_fn", "_ban_fn"):
                 setattr(clone, item.name, value)
             else:
                 setattr(clone, item.name, deepcopy(value, memo))
@@ -361,6 +388,21 @@ class Lease(Generic[ResourceT]):
                 self, outcome=outcome, used=used, latency_ms=latency_ms
             )
         )
+
+    async def ban(self, *, reason: str) -> bool:
+        """Release this lease and permanently retire its resource.
+
+        Equivalent to reporting ``BANNED`` on release followed by the pool's
+        ban transition: the usage counter is reported, other live leases of the
+        same resource are revoked, and an already retired resource makes this a
+        no-op returning ``False``.
+        """
+
+        if self._ban_fn is None:
+            raise RuntimeError(
+                "lease is not bound to a pool; call pool.ban(lease) instead"
+            )
+        return bool(await self._ban_fn(self, reason=reason))
 
     @property
     def tracked(self) -> bool:
@@ -397,8 +439,31 @@ class Lease(Generic[ResourceT]):
             trace_id=trace_id,
         )
 
-    def expired(self, now: float | None = None) -> bool:
+    async def expired(self, now: float | None = None) -> bool:
+        return self._expired(now)
+
+    def _expired(self, now: float | None = None) -> bool:
         return (now or _now()) >= self.expires_at
+
+    async def mark_used(self, n: int = 1) -> int:
+        """Count ``n`` uses on the local snapshot and return the new total.
+
+        Awaitable like every state-changing method of an async facade, but the
+        counter itself is local: nothing is sent anywhere until
+        :meth:`release` (or an explicit ``renew(used=...)``) reports it.
+        ``use_limit=N`` allows at most N uses: the call that would exceed it
+        raises :class:`LeaseLimitReached` before touching the counter, so the
+        cap holds whether the caller counts before or after the work, and
+        ``mark_used(n)`` is all-or-nothing.
+        """
+
+        return self._count_use(n)
+
+    def _count_use(self, n: int = 1) -> int:
+        _check_usage_step(n)
+        _check_use_limit(self.used, n, self.use_limit, self.token)
+        self.used += n
+        return self.used
 
 
 class StatelessLease(Lease[ResourceT]):
@@ -972,12 +1037,13 @@ def describe_resource(resource: Resource, *, secret: bool = False) -> dict[str, 
 class LeaseView(Protocol):
     """Read-only surface shared by async, sync and remote lease objects.
 
-    ``Lease`` (embedded), ``SyncLease`` (loop-proxy), ``RemoteLease`` (worker
-    IPC) and ``HttpLease`` (REST) all satisfy this protocol.  Every lease also
-    exposes ``release()`` / ``renew()`` natively: blocking objects return
-    immediately, ``Lease`` and ``HttpLease`` are awaitable.  This protocol
-    intentionally covers only the shared, side-effect-free reads; the
-    lifecycle signatures differ between the blocking and asyncio worlds.
+    ``Lease`` (embedded), ``SyncLease`` (loop-proxy), ``RemoteLease``
+    (worker IPC, asyncio), ``SyncRemoteLease`` (worker IPC, blocking) and
+    ``HttpLease`` (REST) all satisfy this protocol.  The protocol is a
+    read-only surface: lifecycle calls (``mark_used`` / ``expired`` /
+    ``renew`` / ``release`` / ``ban``) follow each facade's paradigm and are
+    deliberately not constrained here, so async callers await them and sync
+    callers are handed blocking equivalents.
     """
 
     token: str
@@ -997,5 +1063,3 @@ class LeaseView(Protocol):
     payload: dict[str, Any] | None
     resource: Resource | None
     outcome: UsageOutcome
-
-    def expired(self, now: float | None = None) -> bool: ...

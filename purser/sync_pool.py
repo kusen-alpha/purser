@@ -369,6 +369,26 @@ class SyncPool(Generic[ResourceT]):
             lambda: self._pool.renew(authoritative, used=used)
         )
 
+    def ban(
+        self,
+        lease: SyncLease[Any] | Lease[Any],
+        *,
+        reason: str,
+        operator: str = "system",
+    ) -> bool:
+        """Report BANNED usage and retire the resource in one step."""
+
+        authoritative = self._resolve(lease)
+        result = self._owner._submit(
+            lambda: self._pool.ban(
+                authoritative, reason=reason, operator=operator
+            ),
+            allow_closing=True,
+        )
+        if isinstance(lease, SyncLease):
+            lease._mark_released()
+        return bool(result)
+
 
 class SyncPoolAdminView:
     """Operator namespace mirroring ``ResourcePool.admin`` for sync callers."""

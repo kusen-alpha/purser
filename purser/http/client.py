@@ -131,6 +131,11 @@ class HttpLease(Lease):
         self.outcome = UsageOutcome(result.get("outcome", "ok"))
         return True
 
+    async def ban(self, *, reason: str) -> bool:
+        raise NotImplementedError(
+            "HTTP leases do not support ban; call pool.admin.ban(rid, reason=...)"
+        )
+
     async def __aenter__(self) -> HttpLease:
         return self
 

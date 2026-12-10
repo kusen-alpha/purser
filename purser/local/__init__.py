@@ -8,6 +8,7 @@ which exists for the UI.
 from purser.local.client import (
     LocalSchedulerClient,
     RemoteLease,
+    SyncRemoteLease,
     close_client,
     get_client,
     init_worker,
@@ -30,6 +31,7 @@ __all__ = [
     "SchedulerProtocolError",
     "SchedulerTimeout",
     "SchedulerUnavailable",
+    "SyncRemoteLease",
     "close_client",
     "get_client",
     "init_worker",

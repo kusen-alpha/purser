@@ -112,4 +112,4 @@ async with pool.lease(req=AcquireRequest(consumer="w1")) as lease:
 | `IsolationConflict`（pickle / 跨进程） | 传递了实例对象 | 每进程独立创建，共享走 `ProcessPurser` / 服务 |
 | 子进程首次调用报错（fork 继承） | fork 继承了实例 | 用 `spawn`，子进程内重新构造或连客户端 |
 | `SchedulerUnavailable` | 连不上调度进程 / 已关闭 | 检查进程存活与传入的地址 |
-| worker 获取的数据不刷新 | `RemoteLease` 是快照 | 需要最新状态时重新 `acquire` / `stats` |
+| worker 获取的数据不刷新 | 租约携带的是快照（`RemoteLease` / `SyncRemoteLease`） | 需要最新状态时重新 `acquire` / `stats` |

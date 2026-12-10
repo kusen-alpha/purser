@@ -114,7 +114,7 @@ class LeaseManager:
 
     def expired(self, now: float | None = None) -> list[Lease]:
         now = time.time() if now is None else now
-        return [lease for lease in self._leases.values() if lease.expired(now)]
+        return [lease for lease in self._leases.values() if lease._expired(now)]
 
     async def reap(self, now: float | None = None) -> list[Lease]:
         """Watchdog: report every exceeded lease to :attr:`on_expire`."""
@@ -138,7 +138,7 @@ class LeaseManager:
                 lease
                 for lease in list(self._leases.values())
                 if lease.token in self._renew
-                and not lease.expired(now)
+                and not lease._expired(now)
                 and now - lease.heartbeat_at >= interval * 0.9
             ]
             if due:

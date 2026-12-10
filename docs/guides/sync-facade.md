@@ -130,6 +130,7 @@ ps.close()                  # 幂等；关闭后调用其他方法抛 RuntimeErr
 | `await pool.release_consumer(...)` | `pool.release_consumer(...)` |
 | `await pool.admin.ban(...)` 等管理操作 | `pool.admin.ban(...)` 等管理操作（`SyncPool.admin` 镜像 `ResourcePool.admin`，方法名不变） |
 | `await pool.renew(lease)` | `pool.renew(lease)` → 新的 `expires_at` |
+| 租约生命周期 | `await lease.mark_used()` / `await lease.expired()` / `await lease.release()` / `await lease.ban()` | `lease.mark_used()` / `lease.expired()` / `lease.release()` / `lease.ban()`（`SyncLease`） |
 | `pool.iter_resources(...)` | `pool.iter_resources(...)` → `SyncResourceIterator` |
 | `ps.bus.subscribe(listener)` | `ps.subscribe(callback)` → `SyncSubscription` |
 | `ps.report_usage(...)` | `ps.report_usage(...)` |

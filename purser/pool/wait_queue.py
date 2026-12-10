@@ -1,4 +1,4 @@
-"""Fair waiter heap plus the in-flight poll counter that guards teardown."""
+"""Fair waiter heap plus the in-flight counters that guard teardown."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ class WaitQueue:
         self.heap: list[_WaitHandle] = []
         self.seq = 0
         self.active_polls = 0
+        self.active_acquires = 0
         self.idle = asyncio.Event()
         self.idle.set()
 
@@ -29,14 +30,28 @@ class WaitQueue:
         self.seq += 1
         return self.seq
 
+    @property
+    def busy(self) -> bool:
+        """True while a serve poll or a caller-side acquire phase is running."""
+
+        return bool(self.active_polls or self.active_acquires)
+
     def begin_poll(self) -> None:
-        if self.active_polls == 0:
-            self.idle.clear()
         self.active_polls += 1
+        self.idle.clear()
 
     def end_poll(self) -> None:
         self.active_polls -= 1
-        if self.active_polls == 0:
+        if not self.busy:
+            self.idle.set()
+
+    def begin_acquire(self) -> None:
+        self.active_acquires += 1
+        self.idle.clear()
+
+    def end_acquire(self) -> None:
+        self.active_acquires -= 1
+        if not self.busy:
             self.idle.set()
 
     def fail_all(self, exc: BaseException) -> None:

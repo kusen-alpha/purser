@@ -27,6 +27,12 @@ class SyncHttpLease:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._lease, name)
 
+    def expired(self, now: float | None = None) -> bool:
+        return cast(bool, self._owner._sync_call(self._lease.expired, now))
+
+    def mark_used(self, n: int = 1) -> int:
+        return cast(int, self._owner._sync_call(self._lease.mark_used, n))
+
     def renew(self, *, used: int | None = None) -> float:
         return cast(float, self._owner._sync_call(self._lease.renew, used=used))
 
@@ -42,6 +48,11 @@ class SyncHttpLease:
             self._owner._sync_call(
                 self._lease.release, outcome=outcome, used=used, latency_ms=latency_ms
             ),
+        )
+
+    def ban(self, *, reason: str) -> bool:
+        raise NotImplementedError(
+            "HTTP leases do not support ban; call pool.admin.ban(rid, reason=...)"
         )
 
     def __enter__(self) -> SyncHttpLease:

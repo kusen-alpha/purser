@@ -8,6 +8,7 @@ import pytest
 from facade_adapters import FacadeAdapter
 
 from purser import (
+    AcquireRequest,
     AdapterSpec,
     EmbeddedPurser,
     Purser,
@@ -15,7 +16,13 @@ from purser import (
     ThreadPool,
     ThreadPurser,
 )
-from purser.errors import BadConfig, IsolationConflict, PoolExists, PoolNotFound
+from purser.errors import (
+    BadConfig,
+    IsolationConflict,
+    LeaseLimitReached,
+    PoolExists,
+    PoolNotFound,
+)
 
 
 def test_embedded_alias_is_purser():
@@ -119,5 +126,24 @@ async def test_thread_facade_attach_leaves_kernel_running():
         await ps.close()
         assert not sync.closed
         assert sync.pool_names() == ["devices"]
+    finally:
+        sync.close()
+
+
+async def test_sync_facade_lease_mark_used_enforces_limit():
+    sync = SyncPurser()
+    sync.start()
+    try:
+        sync.register_adapter(FacadeAdapter())
+        pool = sync.create_pool("devices", "facade")
+        pool.upsert([{"id": "b"}])
+
+        lease = pool.acquire(req=AcquireRequest(consumer="c", use_limit=2))
+        assert lease.mark_used() == 1
+        assert lease.mark_used() == 2
+        with pytest.raises(LeaseLimitReached):
+            lease.mark_used()
+        assert lease.used == 2
+        assert pool.release(lease) is True
     finally:
         sync.close()

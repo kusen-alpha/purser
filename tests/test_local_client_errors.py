@@ -27,6 +27,7 @@ from purser.local import (
     SchedulerProtocolError,
     SchedulerTimeout,
     SchedulerUnavailable,
+    SyncRemoteLease,
     client as client_mod,
     close_client,
     get_client,
@@ -424,7 +425,7 @@ def test_connection_failure_is_reported_as_unavailable():
 
 def test_release_and_renew_accept_a_remote_lease():
     client, conn = _client_with({"ok": True, "expires_at": 12.5})
-    lease = RemoteLease(
+    lease = SyncRemoteLease(
         client,
         {
             "token": "t1",
@@ -555,12 +556,19 @@ def test_worker_helpers_share_one_client_per_address(monkeypatch):
         monkeypatch.setattr(client_mod, "_default_address", None)
 
 
-# -- RemoteLease snapshot -------------------------------------------------
+# -- worker-side lease snapshot -------------------------------------------
 
 
 class FakeLeaseClient:
-    def __init__(self, *, release_ok: bool = True, expires_at: float = 999.0) -> None:
+    def __init__(
+        self,
+        *,
+        release_ok: bool = True,
+        ban_ok: bool = True,
+        expires_at: float = 999.0,
+    ) -> None:
         self.release_ok = release_ok
+        self.ban_ok = ban_ok
         self.expires_at = expires_at
         self.calls: list[tuple] = []
 
@@ -572,9 +580,13 @@ class FakeLeaseClient:
         self.calls.append(("renew", pool, token, used))
         return self.expires_at
 
+    def ban(self, pool, token, rid, *, reason):
+        self.calls.append(("ban", pool, token, rid, reason))
+        return self.ban_ok
 
-def _lease(client=None) -> RemoteLease:
-    return RemoteLease(
+
+def _lease(client=None) -> SyncRemoteLease:
+    return SyncRemoteLease(
         client or FakeLeaseClient(),
         {
             "token": "t1",
@@ -640,3 +652,70 @@ def test_remote_lease_context_manager_releases():
     with _lease(client) as lease:
         assert lease.token == "t1"
     assert lease.released and client.calls[0][0] == "release"
+
+
+def test_sync_remote_lease_ban_forwards_and_marks_released():
+    client = FakeLeaseClient()
+    lease = _lease(client)
+    assert lease.ban(reason="hard failure") is True
+    assert lease.released
+    assert client.calls == [("ban", "p", "t1", "r1", "hard failure")]
+    assert lease.release() is True
+    assert client.calls == [("ban", "p", "t1", "r1", "hard failure")]
+
+
+# -- async RemoteLease ----------------------------------------------------
+
+
+async def test_async_remote_lease_renews_and_releases_off_loop():
+    client = FakeLeaseClient(expires_at=4242.0)
+    lease = RemoteLease(
+        client,
+        {"token": "t1", "pool": "p", "rid": "r1", "used": 1},
+    )
+    assert await lease.renew() == pytest.approx(4242.0)
+    assert lease.expires_at == pytest.approx(4242.0)
+    assert await lease.release(outcome=UsageOutcome.CAPTCHA, used=2) is True
+    assert lease.released
+    assert client.calls == [
+        ("renew", "p", "t1", 1),
+        ("release", "p", "t1", UsageOutcome.CAPTCHA, 2, None),
+    ]
+
+
+async def test_async_remote_lease_context_manager_releases():
+    client = FakeLeaseClient()
+    async with RemoteLease(
+        client, {"token": "t1", "pool": "p", "rid": "r1"}
+    ) as lease:
+        assert lease.token == "t1"
+    assert lease.released and client.calls[0][0] == "release"
+
+
+async def test_async_remote_lease_bookkeeping_is_awaitable_then_ban():
+    client = FakeLeaseClient()
+    lease = RemoteLease(
+        client,
+        {"token": "t1", "pool": "p", "rid": "r1", "expires_at": 1000.0},
+    )
+    assert await lease.mark_used() == 1
+    assert await lease.expired(now=1001.0) is True
+    assert await lease.ban(reason="hard failure") is True
+    assert lease.released
+    assert client.calls == [("ban", "p", "t1", "r1", "hard failure")]
+
+
+def test_remote_leases_mark_used_locally_and_enforce_use_limit():
+    from purser import LeaseLimitReached
+
+    lease = SyncRemoteLease(
+        FakeLeaseClient(),
+        {"token": "t1", "pool": "p", "rid": "r1", "use_limit": 2},
+    )
+    assert lease.mark_used() == 1
+    assert lease.mark_used() == 2
+    with pytest.raises(LeaseLimitReached):
+        lease.mark_used()
+    assert lease.used == 2
+    with pytest.raises(ValueError):
+        lease.mark_used(-1)

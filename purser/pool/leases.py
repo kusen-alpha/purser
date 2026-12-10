@@ -33,6 +33,7 @@ from purser.errors import (
     BackendUnavailable,
     BadConfig,
     BadState,
+    LeaseConflict,
     NoSuitableResource,
     PoolEmpty,
     PoolExhausted,
@@ -57,6 +58,7 @@ logger = logging.getLogger("purser")
 RenewFn = Callable[[Lease, int | None], Awaitable[Any]]
 RevokeFn = Callable[..., Awaitable[Any]]
 ReleaseFn = Callable[..., Awaitable[Any]]
+BanFn = Callable[..., Awaitable[Any]]
 
 
 class LeaseService:
@@ -90,6 +92,7 @@ class LeaseService:
         self._renew_cb: RenewFn | None = None
         self._revoker: RevokeFn | None = None
         self._release_cb: ReleaseFn | None = None
+        self._admin_ban: BanFn | None = None
         # One serving pass at a time.  The tick and the inline release path
         # both drain the heap; without this lock a release could hand the heap
         # head's slot to a later waiter while the head is mid-allocation.
@@ -97,12 +100,25 @@ class LeaseService:
         self.releases = ReleaseService(self)
         self._control: IntentService | None = None
         self._control_probe: tuple[float, bool] | None = None
+        # Set at the top of LifecycleService.close() so acquires that are
+        # between awaits stop before touching torn-down storage.
+        self._closing = False
 
     @property
     def control(self) -> IntentService:
         if self._control is None:
             self._control = IntentService(self.ctx)
         return self._control
+
+    def mark_open(self) -> None:
+        self._closing = False
+
+    def mark_closing(self) -> None:
+        self._closing = True
+
+    def _ensure_open(self) -> None:
+        if self._closing:
+            raise PoolExhausted(f"pool {self.ctx.name} closed while waiting")
 
     # Probing the pool binding on every acquire/release dominated the storage
     # round-trip budget.  A v1 binding may be migrated by another instance, so
@@ -130,15 +146,25 @@ class LeaseService:
         self._control_probe = None
 
     def bind(
-        self, *, renew: RenewFn, revoker: RevokeFn, release: ReleaseFn
+        self,
+        *,
+        renew: RenewFn,
+        revoker: RevokeFn,
+        release: ReleaseFn,
+        admin_ban: BanFn,
     ) -> None:
         self._renew_cb = renew
         self._revoker = revoker
         self._release_cb = release
+        self._admin_ban = admin_ban
 
     def _attach(self, lease: Lease) -> Lease:
         assert self._release_cb is not None
-        lease._bind(renew=self._renew_cb or self.control.renew, release=self._release_cb)
+        lease._bind(
+            renew=self._renew_cb or self.control.renew,
+            release=self._release_cb,
+            ban=self.ban,
+        )
         return lease
 
     def is_degraded(self, token: str) -> bool:
@@ -331,7 +357,7 @@ class LeaseService:
             if local is not None and local.consumer:
                 self.consumer_holds.get(local.consumer, set()).discard(local.rid)
             return None
-        if replayed.expired():
+        if replayed._expired():
             return None
         self._attach(replayed)
         if replayed.resource is None:
@@ -396,48 +422,59 @@ class LeaseService:
         if request.rid is not None:
             return await self._acquire_directed(request, timeout)
 
+        self._ensure_open()
         # A fresh caller may allocate inline only when nobody is waiting.  With
         # waiters queued (or a serve poll in flight), inline allocation lets a
         # stream of newcomers keep stealing the slot the serve loop is about to
         # grant to the oldest waiter, starving it until its own timeout.  When
         # the queue is non-empty, enqueue and let the FIFO serve loop decide.
-        if not self.wait_queue.heap and not self.wait_queue.active_polls:
-            lease = await self._try_allocate(request)
-            if lease is not None:
-                return lease
-
-            if await self._try_preempt(request):
+        inline = not self.wait_queue.heap and not self.wait_queue.active_polls
+        # close() must not tear down storage under a caller still reading it:
+        # count this pre-queue phase so teardown waits for it, and re-check the
+        # closed state before enqueueing so a waiter fail_all() already missed
+        # never parks for its full timeout.
+        self.wait_queue.begin_acquire()
+        try:
+            if inline:
                 lease = await self._try_allocate(request)
                 if lease is not None:
                     return lease
 
-        counts = await self._counts()
-        total = sum(counts.values())
-        if total == 0:
-            raise PoolEmpty(f"pool {self.ctx.name} has no allocatable resources")
-        quota_exhausted = counts.get(ResourceState.QUOTA_EXHAUSTED, 0)
-        if quota_exhausted and quota_exhausted == total:
-            raise QuotaExceeded(
-                f"pool {self.ctx.name} has {quota_exhausted} resource(s) "
-                "with exhausted quota"
-            )
-        new = counts.get(ResourceState.NEW, 0)
-        validating = counts.get(ResourceState.VALIDATING, 0)
-        if new + validating == total:
-            job = self._active_validate_job()
-            if validating == 0 and job is None:
-                raise PoolExhausted(
-                    f"pool {self.ctx.name} has {total} resource(s) but none is validated "
-                    "(all in NEW); the pool was imported with import_validate='none'. "
-                    "Call await pool.admin.validate(<id>) per resource, or re-import "
-                    "with import_validate='batch'."
-                )
-            if timeout <= 0:
-                raise PoolExhausted(self._validation_wait_message(counts, job))
-            # Validation is in progress; _on_validation_ok() wakes waiters.
-        elif timeout <= 0:
-            raise PoolExhausted(await self._exhausted_message(request, 0.0))
+                if await self._try_preempt(request):
+                    lease = await self._try_allocate(request)
+                    if lease is not None:
+                        return lease
 
+            counts = await self._counts()
+            total = sum(counts.values())
+            if total == 0:
+                raise PoolEmpty(f"pool {self.ctx.name} has no allocatable resources")
+            quota_exhausted = counts.get(ResourceState.QUOTA_EXHAUSTED, 0)
+            if quota_exhausted and quota_exhausted == total:
+                raise QuotaExceeded(
+                    f"pool {self.ctx.name} has {quota_exhausted} resource(s) "
+                    "with exhausted quota"
+                )
+            new = counts.get(ResourceState.NEW, 0)
+            validating = counts.get(ResourceState.VALIDATING, 0)
+            if new + validating == total:
+                job = self._active_validate_job()
+                if validating == 0 and job is None:
+                    raise PoolExhausted(
+                        f"pool {self.ctx.name} has {total} resource(s) but none is validated "
+                        "(all in NEW); the pool was imported with import_validate='none'. "
+                        "Call await pool.admin.validate(<id>) per resource, or re-import "
+                        "with import_validate='batch'."
+                    )
+                if timeout <= 0:
+                    raise PoolExhausted(self._validation_wait_message(counts, job))
+                # Validation is in progress; _on_validation_ok() wakes waiters.
+            elif timeout <= 0:
+                raise PoolExhausted(await self._exhausted_message(request, 0.0))
+        finally:
+            self.wait_queue.end_acquire()
+
+        self._ensure_open()
         handle = self._enqueue_waiter(request)
         current = asyncio.current_task()
         if current is not None:
@@ -648,7 +685,7 @@ class LeaseService:
         served = 0
         pending: list[_WaitHandle] = []
         current: _WaitHandle | None = None
-        self.wait_queue.begin_poll()  # close() waits for in-flight allocations
+        self.wait_queue.begin_poll()  # close() waits for in-flight serve polls
         now = asyncio.get_running_loop().time()
         batch: list[_WaitHandle] = []
         while self.wait_queue.heap and len(batch) < limit:
@@ -740,63 +777,68 @@ class LeaseService:
         stateless = self.ctx.cfg.acquire_mode == "stateless"
         control: bool | None = None
         while True:
-            resource = await self.ctx.storage.get(self.ctx.name, rid)
-            if resource is None:
-                raise ResourceNotFound(f"{self.ctx.name}:{rid}")
-            if (
-                resource.state is ResourceState.QUOTA_EXHAUSTED
-                or (resource.quota is not None and resource.quota.exhausted)
-                or (
-                    resource.usage_quota is not None
-                    and resource.used_count >= resource.usage_quota
-                )
-            ):
-                raise QuotaExceeded(f"resource {rid} has exhausted quota")
-            if (
-                not stateless
-                and req.consumer
-                and not req.allow_duplicate
-            ):
-                held = await self._consumer_hold(rid, req.consumer)
-                if held is not None:
-                    held.payload = deepcopy(resource._payload_view())
-                    held.resource = resource
-                    return held
-            available = stateless or resource.slots.available >= req.slots
-            if (
-                available
-                and resource.allocatable
-                and await self._candidate_passes(
-                    resource, req, _now(), stateless, control=control
-                )
-            ):
-                verdict = await self._request_check(resource, req)
-                if verdict is CheckVerdict.BAN:
-                    await self.on_ban_verdict(resource, req)
-                    raise BadState(f"resource {rid} was banned by request check")
-                if verdict is CheckVerdict.FAIL:
-                    raise NoSuitableResource(req.target, checked=1)
-                lease = await self._commit(req, rid, resource)
-                if lease is not None:
-                    return lease
-            elif resource.state in (ResourceState.NEW, ResourceState.VALIDATING):
-                job = self._active_validate_job()
-                if resource.state is ResourceState.NEW and job is None:
-                    raise PoolExhausted(
-                        f"resource {rid} is NEW (never validated); call "
-                        f"await pool.admin.validate({rid!r}) or re-import with "
-                        "import_validate='batch'"
+            self._ensure_open()
+            self.wait_queue.begin_acquire()
+            try:
+                resource = await self.ctx.storage.get(self.ctx.name, rid)
+                if resource is None:
+                    raise ResourceNotFound(f"{self.ctx.name}:{rid}")
+                if (
+                    resource.state is ResourceState.QUOTA_EXHAUSTED
+                    or (resource.quota is not None and resource.quota.exhausted)
+                    or (
+                        resource.usage_quota is not None
+                        and resource.used_count >= resource.usage_quota
                     )
-                if deadline - time.monotonic() <= 0:
-                    raise PoolExhausted(
-                        f"resource {rid} is still {resource.state.value} after"
-                        f" {timeout:.1f}s; validation is in progress"
+                ):
+                    raise QuotaExceeded(f"resource {rid} has exhausted quota")
+                if (
+                    not stateless
+                    and req.consumer
+                    and not req.allow_duplicate
+                ):
+                    held = await self._consumer_hold(rid, req.consumer)
+                    if held is not None:
+                        held.payload = deepcopy(resource._payload_view())
+                        held.resource = resource
+                        return held
+                available = stateless or resource.slots.available >= req.slots
+                if (
+                    available
+                    and resource.allocatable
+                    and await self._candidate_passes(
+                        resource, req, _now(), stateless, control=control
                     )
-            elif resource.state not in (ResourceState.ACTIVE, ResourceState.FULL, ResourceState.IDLE):
-                raise BadState(f"resource {rid} is {resource.state.value}")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ResourceBusy(f"resource {rid} busy after {timeout:.1f}s")
+                ):
+                    verdict = await self._request_check(resource, req)
+                    if verdict is CheckVerdict.BAN:
+                        await self.on_ban_verdict(resource, req)
+                        raise BadState(f"resource {rid} was banned by request check")
+                    if verdict is CheckVerdict.FAIL:
+                        raise NoSuitableResource(req.target, checked=1)
+                    lease = await self._commit(req, rid, resource)
+                    if lease is not None:
+                        return lease
+                elif resource.state in (ResourceState.NEW, ResourceState.VALIDATING):
+                    job = self._active_validate_job()
+                    if resource.state is ResourceState.NEW and job is None:
+                        raise PoolExhausted(
+                            f"resource {rid} is NEW (never validated); call "
+                            f"await pool.admin.validate({rid!r}) or re-import with "
+                            "import_validate='batch'"
+                        )
+                    if deadline - time.monotonic() <= 0:
+                        raise PoolExhausted(
+                            f"resource {rid} is still {resource.state.value} after"
+                            f" {timeout:.1f}s; validation is in progress"
+                        )
+                elif resource.state not in (ResourceState.ACTIVE, ResourceState.FULL, ResourceState.IDLE):
+                    raise BadState(f"resource {rid} is {resource.state.value}")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ResourceBusy(f"resource {rid} busy after {timeout:.1f}s")
+            finally:
+                self.wait_queue.end_acquire()
             await asyncio.sleep(min(0.1, remaining))
 
     async def _consumer_hold(self, rid: str, consumer: str) -> Lease | None:
@@ -1360,6 +1402,57 @@ class LeaseService:
 
     async def renew(self, lease: Lease, used: int | None = None) -> bool:
         return await self.releases.renew(lease, used)
+
+    async def ban(
+        self, lease: Lease, *, reason: str, operator: str = "system"
+    ) -> bool:
+        """Report BANNED usage, then retire the resource in one step.
+
+        The release keeps its usual idempotency, so banning an already
+        released token still retires the resource; a resource that is already
+        banned or archived returns ``False``.
+        """
+
+        if self._admin_ban is None:
+            raise RuntimeError("pool ban callback is not bound")
+        before = await self.ctx.storage.get(self.ctx.name, lease.rid)
+        retired = before is not None and before.state in (
+            ResourceState.BANNED,
+            ResourceState.ARCHIVED,
+        )
+        await self.releases.release(
+            lease, outcome=UsageOutcome.BANNED, used=lease.used
+        )
+        try:
+            await self._admin_ban(lease.rid, reason=reason, operator=operator)
+        except BadState:
+            # The BANNED release outcome already escalated to a ban (or the
+            # resource was archived meanwhile); the end state is what matters,
+            # but admin.ban never ran its revoke sweep.
+            await self._revoke_leftovers(lease.rid, reason=reason, operator=operator)
+        if retired:
+            return False
+        self.ctx.purser.metrics.inc(f"pool.{self.ctx.name}.lease_banned_total")
+        return True
+
+    async def _revoke_leftovers(
+        self, rid: str, *, reason: str, operator: str
+    ) -> None:
+        """Best-effort revoke of leases still live on a retired resource."""
+
+        if await self.control_enabled():
+            tokens = [str(item["token"]) for item in await self.control.holdings(rid)]
+        else:
+            tokens = [
+                active.token
+                for active in await self.ctx.coordination.active(self.ctx.name)
+                if active.rid == rid
+            ]
+        for token in tokens:
+            try:
+                await self._revoke(rid, operator=operator, reason=reason, token=token)
+            except (BadState, LeaseConflict):
+                continue
 
     async def release(
         self,

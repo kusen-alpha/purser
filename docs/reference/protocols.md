@@ -25,11 +25,9 @@ class LeaseView(Protocol):
     payload: dict | None
     resource: Resource | None
     outcome: UsageOutcome
-
-    def expired(self, now: float | None = None) -> bool: ...
 ```
 
-续约与归还**不在**协议里：异步是 `await pool.renew()`，同步是 `pool.renew()`，签名不同。只读逻辑可以写成一份：
+`LeaseView` 只描述只读字段。生命周期方法（`mark_used` / `expired` / `renew` / `release` / `ban`）刻意不放进协议：异步门面的租约方法是协程，同步门面是阻塞调用，签名不同。调用点按门面决定是否 `await`，只读逻辑可以写成一份：
 
 ```python
 def summarize(lease: LeaseView) -> dict:
@@ -40,7 +38,7 @@ def summarize(lease: LeaseView) -> dict:
     }
 ```
 
-`Lease`（嵌入式）、`StatelessLease`（无占用取样）、`SyncLease`（同步门面）、`RemoteLease`（IPC）都满足它。`HttpLease` 也提供同一组只读字段，`SyncHttpLease` 通过委托暴露这些字段。注意 `resource` 在跨进程与 HTTP 租约上可能为 `None`。
+`Lease`（嵌入式）、`StatelessLease`（无占用取样）、`SyncLease`（同步门面）、`RemoteLease`（异步 IPC）与 `SyncRemoteLease`（阻塞 IPC）都满足它。`HttpLease` 也提供同一组只读字段，`SyncHttpLease` 通过委托暴露这些字段。注意 `resource` 在跨进程与 HTTP 租约上可能为 `None`。
 
 ## `PoolProtocol`
 
