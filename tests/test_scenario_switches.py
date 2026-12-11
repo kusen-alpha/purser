@@ -23,7 +23,7 @@ async def _wait_queued(pool, count: int, *, timeout: float = 2.0) -> None:
 
 
 async def test_stateless_mode_does_not_occupy(make_pool):
-    pool = make_pool(acquire_mode="stateless", allocator="random")
+    pool = (await make_pool(acquire_mode="stateless", allocator="random"))
     await seed(pool, 1)
     leases = [await pool.acquire(timeout=0) for _ in range(3)]
     assert len({lease.token for lease in leases}) == 3
@@ -37,7 +37,7 @@ async def test_stateless_mode_does_not_occupy(make_pool):
 
 
 async def test_random_allocator_spreads_picks(make_pool):
-    pool = make_pool(allocator="random")
+    pool = (await make_pool(allocator="random"))
     await seed(pool, 3)
     picked = set()
     for _ in range(12):
@@ -69,7 +69,7 @@ def test_allocator_registry_round_trip():
 
 
 async def test_consumer_cap(make_pool):
-    pool = make_pool(max_leases_per_consumer=1)
+    pool = (await make_pool(max_leases_per_consumer=1))
     await seed(pool, 2)
     await pool.acquire(consumer="alice", timeout=0)
     with pytest.raises(PoolExhausted):
@@ -78,7 +78,7 @@ async def test_consumer_cap(make_pool):
 
 
 async def test_idempotent_acquire_replays_live_lease(make_pool):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     await seed(pool, 1)
     first = await pool.acquire(consumer="c", idempotency_key="once")
     second = await pool.acquire(consumer="c", idempotency_key="once")
@@ -91,7 +91,7 @@ async def test_fifo_scheduler_keeps_arrival_order(make_pool, monkeypatch):
     # later waiter from a fresher read, breaking arrival order under load.
     # Releases serve inline, so the tick adds nothing but nondeterminism.
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 3600.0)
-    pool = make_pool(scheduler="fifo")
+    pool = (await make_pool(scheduler="fifo"))
     await seed(pool, 1)
     held = await pool.acquire(timeout=0)
     order: list[str] = []
@@ -114,7 +114,7 @@ async def test_fifo_scheduler_keeps_arrival_order(make_pool, monkeypatch):
 
 async def test_priority_quota_scheduler_honours_priority(make_pool, monkeypatch):
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 3600.0)
-    pool = make_pool(scheduler="priority_quota")
+    pool = (await make_pool(scheduler="priority_quota"))
     await seed(pool, 1)
     held = await pool.acquire(timeout=0)
     order: list[str] = []
@@ -135,7 +135,7 @@ async def test_priority_quota_scheduler_honours_priority(make_pool, monkeypatch)
 
 
 async def test_token_bucket_paces_acquires(make_pool):
-    pool = make_pool(scheduler="token_bucket", rate_limit=50, rate_burst=1)
+    pool = (await make_pool(scheduler="token_bucket", rate_limit=50, rate_burst=1))
     await seed(pool, 2)
     started = time.monotonic()
     for _ in range(3):
@@ -151,7 +151,7 @@ def test_token_bucket_requires_rate_limit():
 
 
 async def test_preemption_kicks_low_priority_holder(make_pool):
-    pool = make_pool(preemptible=True, preempt_threshold=5)
+    pool = (await make_pool(preemptible=True, preempt_threshold=5))
     await seed(pool, 1)
     victim = await pool.acquire(consumer="low", priority=0, timeout=0)
     taken = await pool.acquire(consumer="high", priority=10, timeout=0)
@@ -160,7 +160,7 @@ async def test_preemption_kicks_low_priority_holder(make_pool):
 
 
 async def test_preemption_respects_threshold(make_pool):
-    pool = make_pool(preemptible=True, preempt_threshold=50)
+    pool = (await make_pool(preemptible=True, preempt_threshold=50))
     await seed(pool, 1)
     await pool.acquire(consumer="low", priority=0, timeout=0)
     with pytest.raises(PoolExhausted):
@@ -168,7 +168,7 @@ async def test_preemption_respects_threshold(make_pool):
 
 
 async def test_fail_open_absorbs_coordination_outage(make_pool):
-    pool = make_pool(fail_open=True)
+    pool = (await make_pool(fail_open=True))
     await seed(pool, 1)
 
     async def boom(*args, **kwargs):
@@ -182,7 +182,7 @@ async def test_fail_open_absorbs_coordination_outage(make_pool):
 
 
 async def test_drain_timeout_force_revokes(make_pool):
-    pool = make_pool(drain_timeout=0.2)
+    pool = (await make_pool(drain_timeout=0.2))
     await seed(pool, 1)
     await pool.acquire(timeout=0)
     started = time.monotonic()
@@ -192,7 +192,7 @@ async def test_drain_timeout_force_revokes(make_pool):
 
 
 async def test_request_affinity_key_is_shared(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, 2)
     lease = await pool.acquire(consumer="c", affinity="team", timeout=0)
     assert pool._lease.affinity["team"][lease.rid] == 1.0

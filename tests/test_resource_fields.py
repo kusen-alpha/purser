@@ -115,7 +115,7 @@ async def test_proxy_generate_keeps_custom_payload():
 
 
 async def test_import_enforces_required_fields(purser):
-    pool = purser.create_pool("proxy-required", "proxy")
+    pool = (await purser.create_pool("proxy-required", "proxy"))
     report = await pool.upsert(
         [Resource(id="bad", kind="proxy", payload={"host": "1.1.1.1"})]
     )
@@ -303,7 +303,7 @@ async def test_proxy_password_is_encrypted_at_rest(tmp_path):
         sqlite_path=db,
     )
     try:
-        pool = ps.create_pool("proxies", "proxy")
+        pool = (await ps.create_pool("proxies", "proxy"))
         await pool.upsert(
             [{"id": "p-1", "host": "h", "port": 8080, "password": "hunter2"}]
         )
@@ -438,8 +438,8 @@ async def test_default_generate_imports_through_pool():
 
     ps = Purser(maintenance_enabled=False)
     try:
-        ps.register_adapter(CardAdapter())
-        pool = ps.create_pool("cards", "card")
+        (await ps.register_adapter(CardAdapter()))
+        pool = (await ps.create_pool("cards", "card"))
         report = await pool.upsert(
             [{"id": "c1", "number": "4111", "attempts": "2"}],
             import_validate="on_import",
@@ -555,8 +555,8 @@ async def test_annotated_fields_end_to_end_import(tmp_path):
         sqlite_path=db,
     )
     try:
-        ps.register_adapter(TokenCardAdapter())
-        pool = ps.create_pool("cards", "tcard")
+        (await ps.register_adapter(TokenCardAdapter()))
+        pool = (await ps.create_pool("cards", "tcard"))
         report = await pool.upsert(
             [{"id": "t1", "token": "hunter2", "note": "extra"}],
             import_validate="on_import",
@@ -597,8 +597,8 @@ async def test_minimal_type_without_hooks_works_end_to_end():
 
     ps = Purser(maintenance_enabled=False)
     try:
-        ps.register_adapter(BareAdapter())
-        pool = ps.create_pool("bare", "bare")
+        (await ps.register_adapter(BareAdapter()))
+        pool = (await ps.create_pool("bare", "bare"))
         report = await pool.upsert(
             [{"id": "b1", "host": "1.2.3.4"}],
             import_validate="on_import",

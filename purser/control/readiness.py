@@ -53,7 +53,7 @@ class ReadinessChecker:
                     else "ready"
                 ),
                 "checks": checks,
-                "pools": list(self.purser.pool_names()),
+                "pools": list(await self.purser.pool_names()),
                 "checked_at": time.time(),
                 "watermark": time.time(),
             }
@@ -72,7 +72,8 @@ class ReadinessChecker:
 
     async def _run(self, checks: list[ReadinessCheck]) -> None:
         self._add(checks, "process", "ok", pid_ready=True)
-        pools = [self.purser.get_pool(name) for name in self.purser.pool_names()]
+        names = await self.purser.pool_names()
+        pools = [await self.purser.get_pool(name) for name in names]
         storages: dict[int, Any] = {}
         coordinations: dict[int, Any] = {}
         for pool in pools:

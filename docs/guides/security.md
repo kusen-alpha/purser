@@ -64,7 +64,7 @@ curl -H "Authorization: Bearer $PURSER_READONLY_KEY" \
 适配器通过 `PayloadField(secret=True)` 声明，或建池时显式指定：
 
 ```python
-pool = ps.create_pool(
+pool = await ps.create_pool(
     name="accounts",
     kind="account",
     secret_fields=("password", "cookie"),

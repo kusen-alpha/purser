@@ -16,7 +16,7 @@ from purser.metrics import Metrics
 
 
 async def test_lease_lost_unregisters_from_manager(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     assert pool._leases.active_count() == 1
@@ -29,7 +29,7 @@ async def test_lease_lost_unregisters_from_manager(make_pool):
 
 
 async def test_force_revoke_draining_archives(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool.acquire(AcquireRequest(consumer="victim"))
     await pool.admin.drain(rid, operator="ops", reason="retiring")
@@ -40,7 +40,7 @@ async def test_force_revoke_draining_archives(make_pool):
 
 
 async def test_query_empty_tags_equals_all(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=2)
     assert [r.id for r in await pool.query(tags=frozenset())] == [
         r.id for r in await pool.query()
@@ -117,8 +117,8 @@ async def test_same_purser_restart_cycle():
     from purser import Purser
 
     ps = Purser(maintenance_enabled=True)
-    ps.register_adapter(FakeChecker())
-    pool = ps.create_pool("px", "fakecheck")
+    (await ps.register_adapter(FakeChecker()))
+    pool = (await ps.create_pool("px", "fakecheck"))
     await ps.start()
     [rid] = await seed(pool, n=1)
     await pool.acquire(AcquireRequest(consumer="c"))

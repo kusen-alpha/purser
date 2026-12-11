@@ -37,7 +37,7 @@ def test_pid_mismatch_rejected(monkeypatch):
     ps = Purser(maintenance_enabled=False)
     monkeypatch.setattr(isolation, "os", _OtherPid(ps._isolation._pid + 1))
     with pytest.raises(IsolationConflict, match="created in process"):
-        ps.create_pool("p", "proxy", max_slots=1)
+        ps._create_pool("p", "proxy", max_slots=1)
     with pytest.raises(IsolationConflict, match="created in process"):
         asyncio.run(ps.start())
 
@@ -50,7 +50,7 @@ def test_purser_not_picklable():
 
 def test_pool_not_picklable():
     ps = Purser(maintenance_enabled=False)
-    pool = ps.create_pool("p", "proxy", max_slots=1)
+    pool = ps._create_pool("p", "proxy", max_slots=1)
     with pytest.raises(IsolationConflict):
         pickle.dumps(pool)
 
@@ -66,7 +66,7 @@ def test_sync_facade_not_picklable():
 
 def _inherit_create_pool(conn, ps):
     try:
-        ps.create_pool("child", "proxy", max_slots=1)
+        ps._create_pool("child", "proxy", max_slots=1)
     except BaseException as exc:
         conn.send((type(exc).__name__, str(exc)))
     else:
@@ -89,7 +89,7 @@ def _inherit_start_pool(conn, pool):
 def _own_instance(conn):
     try:
         ps = Purser(maintenance_enabled=False)
-        pool = ps.create_pool("child", "proxy", max_slots=1)
+        pool = ps._create_pool("child", "proxy", max_slots=1)
         conn.send(("ok", pool.name))
     except BaseException as exc:
         conn.send((type(exc).__name__, str(exc)))
@@ -120,7 +120,7 @@ def test_fork_inherited_purser_rejected():
 @pytest.mark.skipif(sys.platform == "win32", reason="fork is POSIX-only")
 def test_fork_inherited_pool_rejected():
     ps = Purser(maintenance_enabled=False)
-    pool = ps.create_pool("shared", "proxy", max_slots=1)
+    pool = ps._create_pool("shared", "proxy", max_slots=1)
     ctx = mp.get_context("fork")
     receiver, sender = ctx.Pipe(duplex=False)
     proc = ctx.Process(target=_inherit_start_pool, args=(sender, pool))
@@ -140,7 +140,7 @@ def test_fork_inherited_pool_rejected():
 @pytest.mark.skipif(sys.platform == "win32", reason="fork is POSIX-only")
 def test_fork_child_can_create_own_purser():
     ps = Purser(maintenance_enabled=False)
-    ps.create_pool("parent", "proxy", max_slots=1)
+    ps._create_pool("parent", "proxy", max_slots=1)
     ctx = mp.get_context("fork")
     receiver, sender = ctx.Pipe(duplex=False)
     proc = ctx.Process(target=_own_instance, args=(sender,))

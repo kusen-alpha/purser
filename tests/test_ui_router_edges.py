@@ -251,7 +251,7 @@ def test_delete_drain_failure_maps_to_conflict(make_client):
     async def refuse(*args, **kwargs):
         raise BadState("cannot drain right now")
 
-    ps.get_pool("p").admin.drain = refuse
+    ps._get_pool("p").admin.drain = refuse
     resp = client.delete("/pools/p/resources/r-1", headers=ADMIN)
     assert resp.status_code == 409
     assert resp.json()["detail"] == "cannot drain right now"
@@ -470,7 +470,7 @@ def test_release_consumer_validation_and_mapping(make_client):
     async def refuse(*args, **kwargs):
         raise BadState("coordination down")
 
-    ps.get_pool("p").release_consumer = refuse
+    ps._get_pool("p").release_consumer = refuse
     failed = client.delete(url, params={"consumer": "c-1"}, headers=ADMIN)
     assert failed.status_code == 409
     assert failed.json()["detail"] == "coordination down"
@@ -517,7 +517,7 @@ def test_release_lease_errors(make_client):
         raise BadState("release refused")
 
     held = _acquire(client, "r-1")
-    ps.get_pool("p").release = refuse
+    ps._get_pool("p").release = refuse
     failed = client.request(
         "DELETE", f"{url}/{held['token']}", headers=ADMIN
     )
@@ -530,8 +530,8 @@ def test_release_lease_errors(make_client):
 
 def test_events_stream_stops_when_client_disconnects(make_client):
     client, ps = _setup(make_client, pools=("p", "q"))
-    ps.get_pool("q").bus.publish("pool_note", "q", data={"note": "other"})
-    ps.get_pool("p").bus.publish("pool_note", "p", data={"note": "mine"})
+    ps._get_pool("q").bus.publish("pool_note", "q", data={"note": "other"})
+    ps._get_pool("p").bus.publish("pool_note", "p", data={"note": "mine"})
 
     endpoint = next(
         route.endpoint
@@ -607,7 +607,7 @@ def test_drain_pool_defaults_and_state_validation(make_client):
 
 def test_drain_pool_collects_per_resource_errors(make_client):
     client, ps = _setup(make_client)
-    pool = ps.get_pool("p")
+    pool = ps._get_pool("p")
     original = pool.admin.drain
 
     async def flaky(rid, *, operator="system", reason=""):

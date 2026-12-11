@@ -54,9 +54,9 @@ async def _harness(
         bundle_fairness=bundle_fairness,
         **kwargs,
     )
-    ps.register_adapter(SimpleAdapter())
-    accounts = ps.create_pool("accounts", "sim")
-    proxies = ps.create_pool("proxies", "sim")
+    (await ps.register_adapter(SimpleAdapter()))
+    accounts = (await ps.create_pool("accounts", "sim"))
+    proxies = (await ps.create_pool("proxies", "sim"))
     await accounts.upsert(
         accounts_rows or ACCOUNTS, import_validate="on_import"
     )

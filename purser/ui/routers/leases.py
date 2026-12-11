@@ -31,7 +31,7 @@ def build(ctx: UiContext) -> APIRouter:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         _, trace_id = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         role = ctx.role(request) or "public"
         admin = role == "admin"
         key = f"lease:{pool.name}:{role}:{idempotency_key}" if idempotency_key else None
@@ -134,7 +134,7 @@ def build(ctx: UiContext) -> APIRouter:
         rid: str | None = None,
     ) -> dict[str, Any]:
         ctx.require(request, write=False)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         role = ctx.role(request) or "public"
         admin = role == "admin"
         # Read through the coordination plane so leases issued by other
@@ -152,7 +152,7 @@ def build(ctx: UiContext) -> APIRouter:
         request: Request, pool_name: str, token: str
     ) -> dict[str, Any]:
         ctx.require(request, write=False)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         lease = await pool.lease_by_token(token)
         if lease is None:
             raise HTTPException(status_code=404, detail="lease not found on this pool")
@@ -168,7 +168,7 @@ def build(ctx: UiContext) -> APIRouter:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         name = consumer.strip()
         if not name:
             raise HTTPException(status_code=422, detail="consumer is required")
@@ -204,7 +204,7 @@ def build(ctx: UiContext) -> APIRouter:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         key = f"renew:{pool_name}:{token}:{idempotency_key}" if idempotency_key else None
         if key:
             cached = await ps.idempotency.aget(key)
@@ -238,7 +238,7 @@ def build(ctx: UiContext) -> APIRouter:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         key = f"release:{pool_name}:{token}:{idempotency_key}" if idempotency_key else None
         if key:
             cached = await ps.idempotency.aget(key)
@@ -269,7 +269,7 @@ def build(ctx: UiContext) -> APIRouter:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        ctx.pool_of(pool_name)
+        await ctx.pool_of(pool_name)
         key = f"bundle-release:{pool_name}:{bundle_id}:{idempotency_key}" if idempotency_key else None
         if key:
             cached = await ps.idempotency.aget(key)
@@ -309,7 +309,7 @@ def build(ctx: UiContext) -> APIRouter:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        ctx.pool_of(pool_name)
+        await ctx.pool_of(pool_name)
         key = f"bundle-gc:{pool_name}:{idempotency_key}" if idempotency_key else None
         if key:
             cached = await ps.idempotency.aget(key)

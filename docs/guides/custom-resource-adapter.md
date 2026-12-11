@@ -21,16 +21,16 @@ class SmsAdapter(ResourceAdapter[SmsResource]):
     resource_class = SmsResource
 
 ps = Purser()
-pool = ps.create_pool(name="sms", kind=SmsAdapter)
+pool = await ps.create_pool(name="sms", kind=SmsAdapter)
 ```
 
 适配器类同时充当类型锚点：`create_pool()` 传入类时返回 `ResourcePool[SmsResource]`，
 `lease.resource`、`get()` / `require()` / `query()` 返回值上的自定义字段可直接补全；该 kind
 尚未注册时会按传入的类实例化并注册，不必先调 `register_adapter()`。同步、线程与进程门面
-遵循同一约定：`SyncPurser` / `ThreadPurser` 的 `create_pool()` / `ensure_pool()` 返回
-`SyncPool[SmsResource]` / `ThreadPool[SmsResource]`，`ProcessPurser` / `SyncProcessPurser`
+遵循同一约定：`ThreadPurser` 的 `create_pool()` / `ensure_pool()` 返回
+`ThreadPool[SmsResource]`，`SyncPurser` 返回 `SyncPool[SmsResource]`，`ProcessPurser` / `SyncProcessPurser`
 传入类时向调度进程隐式注册该适配器，并返回 `RemotePool[SmsResource]` /
-`SyncRemotePool[SmsResource]`。传 kind 字符串（`ps.create_pool(name="sms", kind="sms")`）
+`SyncRemotePool[SmsResource]`。传 kind 字符串（`await ps.create_pool(name="sms", kind="sms")`）
 仍可用于完全动态的场景，代价是池类型退化为 `ResourcePool[Any]`。
 
 `generate` 与 `validate` 都有默认实现：前者按类型化字段把 spec 映射成 `Resource`（kind 取自资源类），后者返回 `HealthReport.ok(latency_ms=1.0)` 视为存活。需要真实验活或特殊构造时再覆盖：
@@ -225,7 +225,7 @@ class RetrySmsAdapter(ResourceAdapter[RetrySmsResource]):
 
 ```python
 ps = Purser()                  # 自动装载默认目录：内置 proxy/account + @register_default_adapter 条目
-pool = ps.create_pool(name="sms", kind="sms", acquire_mode="lease", config={"max_slots": 2})
+pool = await ps.create_pool(name="sms", kind="sms", acquire_mode="lease", config={"max_slots": 2})
 ```
 
 `kind` 在默认目录里重复（包括与内置 `proxy` / `account` 冲突）时，`@register_default_adapter` 装饰阶段就会报错；同一注册表内同 kind 指向不同资源类同样在注册时拒绝。测试/多实例隔离用 `Purser(default_adapters="builtin")`（只装内置）、`Purser(default_adapters="none")`（空注册表）或 `clear_default_adapters()`（清掉 `@register_default_adapter` 条目，保留内置）。
@@ -236,14 +236,14 @@ pool = ps.create_pool(name="sms", kind="sms", acquire_mode="lease", config={"max
 from purser import ProxyAdapter
 
 ps = Purser()
-ps.register_adapter(adapter=ProxyAdapter(probe_targets=["http://example.com:80"]))
+await ps.register_adapter(adapter=ProxyAdapter(probe_targets=["http://example.com:80"]))
 ```
 
 手动注册（精确控制，优先于默认目录）：
 
 ```python
-ps.register_adapter(adapter=SmsAdapter())
-pool = ps.create_pool(name="sms", kind="sms", acquire_mode="lease", config={"max_slots": 2})
+await ps.register_adapter(adapter=SmsAdapter())
+pool = await ps.create_pool(name="sms", kind="sms", acquire_mode="lease", config={"max_slots": 2})
 ```
 
 服务模式下自定义适配器需要自行组装：
@@ -252,7 +252,7 @@ pool = ps.create_pool(name="sms", kind="sms", acquire_mode="lease", config={"max
 from purser.ui.server import create_app
 
 ps = Purser()
-ps.register_adapter(adapter=SmsAdapter())
+await ps.register_adapter(adapter=SmsAdapter())
 app = create_app(ps)
 ```
 

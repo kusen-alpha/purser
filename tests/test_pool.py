@@ -34,7 +34,7 @@ from purser.errors import (
 
 
 async def test_lifecycle_roundtrip(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     res = await pool.get(rid)
     assert res.state is ResourceState.IDLE
@@ -49,7 +49,7 @@ async def test_lifecycle_roundtrip(make_pool):
 
 
 async def test_acquire_uses_rid_keyword_and_rejects_old_name(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
 
     lease = await pool.acquire(rid=rid)
@@ -61,7 +61,7 @@ async def test_acquire_uses_rid_keyword_and_rejects_old_name(make_pool):
 
 
 async def test_lease_context_manager_auto_release(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     rid = (await seed(pool, n=1))[0]
     async with pool.lease(AcquireRequest(consumer="ctx")) as lease:
         assert lease.rid == rid
@@ -74,7 +74,7 @@ async def test_lease_context_manager_auto_release(make_pool):
 
 
 async def test_counts_by_name_matches_stats(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=2)
     enum_counts = await pool.counts()
     named = await pool.counts(by_name=True)
@@ -83,7 +83,7 @@ async def test_counts_by_name_matches_stats(make_pool):
 
 
 async def test_iter_resources_streams_filters_and_hydrates(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=2, tags=["http"])
     await pool.upsert(
         [{"id": "eu-1", "host": "9.9.9.9", "port": 1, "tags": ["https"]}],
@@ -118,7 +118,7 @@ async def test_iter_resources_streams_filters_and_hydrates(make_pool):
 
 
 async def test_admin_methods_default_operator_but_require_reason(purser, make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
 
     await pool.admin.suspend(rid, reason="maintenance")
@@ -135,7 +135,7 @@ async def test_admin_methods_default_operator_but_require_reason(purser, make_po
 
 
 async def test_leases_query_lists_active_leases(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     rids = await seed(pool, n=2)
     assert await pool.leases() == []
 
@@ -157,7 +157,7 @@ async def test_leases_query_lists_active_leases(make_pool):
 
 
 async def test_tags_filter(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=2, tags=["US", "http"])
     await pool.upsert(
         [{"id": "eu-0", "host": "9.9.9.9", "port": 1, "tags": ["EU", "http"]}],
@@ -170,7 +170,7 @@ async def test_tags_filter(make_pool):
 
 
 async def test_waiter_is_woken_by_release(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     first = await pool.acquire(AcquireRequest(consumer="a"))
     acquired: list[Lease] = []
@@ -188,7 +188,7 @@ async def test_waiter_is_woken_by_release(make_pool):
 
 
 async def test_wait_timeout_raises_pool_exhausted(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     await pool.acquire(AcquireRequest(consumer="a"))
     with pytest.raises(PoolExhausted):
@@ -196,13 +196,13 @@ async def test_wait_timeout_raises_pool_exhausted(make_pool):
 
 
 async def test_empty_pool_raises_immediately(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     with pytest.raises(PoolEmpty):
         await pool.acquire(AcquireRequest(timeout=5.0))
 
 
 async def test_directed_acquire_and_busy_timeout(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(rid=rid, consumer="a"))
     assert lease.rid == rid
@@ -214,7 +214,7 @@ async def test_directed_acquire_and_busy_timeout(make_pool):
 
 
 async def test_directed_acquire_honors_tags_cooldown_and_expiration(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     now = time.time()
     await pool.upsert(
         [
@@ -236,7 +236,7 @@ async def test_directed_acquire_honors_tags_cooldown_and_expiration(make_pool):
 
 
 async def test_directed_acquire_honors_schedule_window(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     closed_at = (datetime.now(ZoneInfo("Asia/Shanghai")) + timedelta(minutes=5)).strftime("%H:%M")
     await pool.admin.update(
@@ -247,7 +247,7 @@ async def test_directed_acquire_honors_schedule_window(make_pool):
 
 
 async def test_duplicate_hold_returns_existing_lease(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     first = await pool.acquire(AcquireRequest(consumer="dup", rid=rid))
     second = await pool.acquire(AcquireRequest(consumer="dup", rid=rid))
@@ -258,7 +258,7 @@ async def test_duplicate_hold_returns_existing_lease(make_pool):
 
 
 async def test_shared_slots(make_pool):
-    pool = make_pool(max_slots=3)
+    pool = (await make_pool(max_slots=3))
     [rid] = await seed(pool, n=1)
     l1 = await pool.acquire(AcquireRequest())
     l2 = await pool.acquire(AcquireRequest())
@@ -278,7 +278,7 @@ async def test_shared_slots(make_pool):
 
 
 async def test_acquire_many_atomic_and_best_effort(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=2)
     batch = await pool.acquire_many(2, mode="atomic")
     assert len(batch) == 2
@@ -298,7 +298,7 @@ async def test_acquire_many_atomic_and_best_effort(make_pool):
 
 
 async def test_acquire_many_never_mutates_the_request(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=2)
     req = AcquireRequest(timeout=30.0)
     batch = await pool.acquire_many(2, req=req, timeout=0.1)
@@ -307,7 +307,7 @@ async def test_acquire_many_never_mutates_the_request(make_pool):
 
 
 async def test_acquire_many_rejects_unknown_mode_and_bad_n_min(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     with pytest.raises(BadConfig, match="acquire mode"):
         await pool.acquire_many(1, mode="sometimes")  # type: ignore[arg-type]
     with pytest.raises(BadConfig, match="n_min"):
@@ -315,7 +315,7 @@ async def test_acquire_many_rejects_unknown_mode_and_bad_n_min(make_pool):
 
 
 async def test_import_validate_rejects_unknown_mode(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     with pytest.raises(BadConfig, match="import_validate"):
         await pool.upsert(
             [{"id": "x", "host": "h"}], import_validate="on-import"
@@ -323,7 +323,7 @@ async def test_import_validate_rejects_unknown_mode(make_pool):
 
 
 async def test_cooldown_after_release(make_pool):
-    pool = make_pool(cooldown_after_release=60.0)
+    pool = (await make_pool(cooldown_after_release=60.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.release(lease)
@@ -336,7 +336,7 @@ async def test_cooldown_after_release(make_pool):
 
 
 async def test_usage_quota_metering(make_pool):
-    pool = make_pool(usage_quota=2)
+    pool = (await make_pool(usage_quota=2))
     [rid] = await seed(pool, n=1)
     for _ in range(2):
         lease = await pool.acquire(AcquireRequest(consumer="c"))
@@ -355,7 +355,7 @@ async def test_usage_quota_metering(make_pool):
 
 
 async def test_ban_unban_cycle(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool.admin.ban(rid, operator="ops", reason="bad behaviour")
     assert (await pool.get(rid)).state is ResourceState.BANNED
@@ -368,7 +368,7 @@ async def test_ban_unban_cycle(make_pool):
 
 
 async def test_suspend_resume(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool.admin.suspend(rid, operator="ops", reason="maintenance")
     assert (await pool.get(rid)).state is ResourceState.SUSPENDED
@@ -379,7 +379,7 @@ async def test_suspend_resume(make_pool):
 
 
 async def test_drain_archives_after_release(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire()
     await pool.admin.drain(rid, operator="ops", reason="retiring")
@@ -393,7 +393,7 @@ async def test_drain_archives_after_release(make_pool):
 
 
 async def test_force_revoke(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="victim"))
     revoked = await pool.admin.force_revoke(
@@ -410,7 +410,7 @@ async def test_force_revoke(make_pool):
 
 
 async def test_import_dedup_report(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     first = await pool.upsert([{"id": "x", "host": "1.1.1.1", "port": 1}])
     assert first.imported == 1
     second = await pool.upsert([{"id": "x", "host": "2.2.2.2", "port": 2}])
@@ -421,7 +421,7 @@ async def test_import_dedup_report(make_pool):
 
 
 async def test_import_on_import_records_validation(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     report = await pool.upsert(
         [
             {"id": "v-1", "host": "127.0.0.1", "port": 1},
@@ -441,7 +441,7 @@ async def test_import_on_import_records_validation(make_pool):
 
 
 async def test_import_auto_default_switches_to_background_by_batch_size(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     small = await pool.upsert(
         [{"id": f"s-{i}", "host": "127.0.0.1", "port": 1} for i in range(10)]
     )
@@ -458,7 +458,7 @@ async def test_import_auto_default_switches_to_background_by_batch_size(make_poo
 
 
 async def test_quarantine_gc_releases_after_cooloff(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool._validation.on_failure(rid, "flaky", operator="system")
     res = await pool.get(rid)
@@ -477,7 +477,7 @@ async def test_quarantine_gc_releases_after_cooloff(make_pool):
 
 
 async def test_periodic_unban_and_quota_reset(make_pool):
-    pool = make_pool(unban_mode="auto_after_ttl", unban_after=0.0)
+    pool = (await make_pool(unban_mode="auto_after_ttl", unban_after=0.0))
     [rid] = await seed(pool, n=1)
     for _ in range(3):
         await pool._validation.on_failure(rid, "bad", operator="system")
@@ -485,7 +485,7 @@ async def test_periodic_unban_and_quota_reset(make_pool):
     await pool.admin.maintain("periodic_unban")
     assert (await pool.get(rid)).state is ResourceState.IDLE
 
-    qpool = make_pool("q", usage_quota=1)
+    qpool = (await make_pool("q", usage_quota=1))
     rid2 = (await seed(qpool, n=1))[0]
     lease = await qpool.acquire()
     await qpool.release(lease, used=1)
@@ -495,7 +495,7 @@ async def test_periodic_unban_and_quota_reset(make_pool):
 
 
 async def test_validating_gc_times_out(make_pool):
-    pool = make_pool(validate_timeout=0.01)
+    pool = (await make_pool(validate_timeout=0.01))
     [rid] = await seed(pool, n=1)
     res = await pool.get(rid)
     await pool.storage.set_state(
@@ -516,7 +516,7 @@ async def test_events_are_delivered(make_pool, purser):
     await purser.start()
     seen: list[str] = []
     purser.bus.subscribe(lambda event: seen.append(event.type))
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="e"))
     await pool.release(lease)
@@ -527,7 +527,7 @@ async def test_events_are_delivered(make_pool, purser):
 
 
 async def test_audit_hash_chain(make_pool, purser):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.admin.ban((await seed(pool, n=1))[0], operator="alice", reason="x")
     entries = purser.audit.entries()
     assert len(entries) >= 2  # create_pool + ban
@@ -549,8 +549,8 @@ async def test_request_level_check_rejection(make_pool, purser):
                 return CheckVerdict.FAIL
             return CheckVerdict.PASS
 
-    purser.register_adapter(Guarded())
-    pool = purser.ensure_pool("guarded", "guarded", max_slots=2)
+    (await purser.register_adapter(Guarded()))
+    pool = (await purser.ensure_pool("guarded", "guarded", max_slots=2))
     records = [{"id": f"g-{i}", "host": "1.1.1.1", "port": i} for i in range(3)]
     await pool.upsert(records, import_validate="on_import")
     with pytest.raises(NoSuitableResource):
@@ -562,7 +562,7 @@ async def test_request_level_check_rejection(make_pool, purser):
 
 
 async def test_site_failure_index_excludes_candidates(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     res = await pool.get(rid)
     pool._state.record_site_failure(res.site_failures, "hot-site", time.time())
@@ -579,7 +579,7 @@ async def test_site_failure_index_excludes_candidates(make_pool):
 
 
 async def test_mutex_group_blocks_same_group(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [
             {"id": "g-a", "host": "1.1.1.1", "port": 1, "mutex_group": "g"},
@@ -602,7 +602,7 @@ async def test_mutex_group_blocks_same_group(make_pool):
 
 
 async def test_reconfigure_rebuilds_runtime_knobs(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     old_allocator = pool._allocator
     cfg = pool.reconfigure(allocator="rotate", background_interval=5.0)
     assert pool.cfg.allocator == "rotate"
@@ -613,14 +613,14 @@ async def test_reconfigure_rebuilds_runtime_knobs(make_pool):
 
 
 async def test_acquire_rejects_unknown_kwargs(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     with pytest.raises(TypeError):
         await pool.acquire(AcquireRequest(), bogus_arg=1)
 
 
 async def test_proxy_location_fields_are_optional_payload(purser):
-    pool = purser.create_pool("proxy-locations", "proxy")
+    pool = (await purser.create_pool("proxy-locations", "proxy"))
     report = await pool.upsert(
         [
             {
@@ -649,7 +649,7 @@ async def test_proxy_location_fields_are_optional_payload(purser):
 
 
 async def test_import_accepts_resource_objects(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     built = Resource(
         id="built-1",
         kind="fakecheck",
@@ -668,7 +668,7 @@ async def test_import_accepts_resource_objects(make_pool):
 
 
 async def test_import_rejects_resource_kind_mismatch(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     report = await pool.upsert(
         [Resource(id="wrong", kind="proxy", payload={"host": "1.1.1.1", "port": 1})]
     )
@@ -678,7 +678,7 @@ async def test_import_rejects_resource_kind_mismatch(make_pool):
 
 
 async def test_import_proxy_resource_is_adopted_without_mutating_input(purser):
-    pool = purser.create_pool("proxy-adopt", "proxy")
+    pool = (await purser.create_pool("proxy-adopt", "proxy"))
     source = Resource(
         id="rp-1",
         kind="proxy",
@@ -702,7 +702,7 @@ async def test_import_proxy_resource_is_adopted_without_mutating_input(purser):
 
 
 async def test_import_resource_uses_dedup_key_from_payload(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     report = await pool.upsert(
         [Resource(id="ignored", kind="fakecheck", payload={"host": "h1", "port": 1})],
         dedup_key="host",
@@ -713,7 +713,7 @@ async def test_import_resource_uses_dedup_key_from_payload(make_pool):
 
 
 async def test_generate_accepts_resource_objects(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     report = await pool.generate(
         [Resource(id="gen-1", kind="fakecheck", payload={"host": "1.1.1.1", "port": 1})]
     )
@@ -722,7 +722,7 @@ async def test_generate_accepts_resource_objects(make_pool):
 
 
 async def test_import_accepts_proxy_resource_array(purser):
-    pool = purser.create_pool("proxy-typed", "proxy")
+    pool = (await purser.create_pool("proxy-typed", "proxy"))
     typed = ProxyResource(
         id="typed-1",
         payload={"host": "1.2.3.4", "port": "8080"},
@@ -763,7 +763,7 @@ async def test_import_accepts_proxy_resource_array(purser):
 
 
 async def test_proxy_resource_location_syncs_on_adopt(purser):
-    pool = purser.create_pool("proxy-typed-mutation", "proxy")
+    pool = (await purser.create_pool("proxy-typed-mutation", "proxy"))
     typed = ProxyResource(id="typed-3", payload={"host": "1.2.3.4", "port": 8080})
     typed.country = "JP"
     typed.city = "Osaka"
@@ -776,7 +776,7 @@ async def test_proxy_resource_location_syncs_on_adopt(purser):
 
 
 async def test_proxy_generate_returns_typed_resource(purser):
-    pool = purser.create_pool("proxy-generate-typed", "proxy")
+    pool = (await purser.create_pool("proxy-generate-typed", "proxy"))
     resource = await pool.adapter.generate(
         {
             "host": "1.2.3.4",
@@ -796,7 +796,7 @@ async def test_proxy_generate_returns_typed_resource(purser):
 
 
 async def test_proxy_resource_typed_fields_mirror_payload(purser):
-    pool = purser.create_pool("proxy-typed-fields", "proxy")
+    pool = (await purser.create_pool("proxy-typed-fields", "proxy"))
     report = await pool.upsert(
         [
             {
@@ -825,7 +825,7 @@ async def test_proxy_resource_typed_fields_mirror_payload(purser):
 
 
 async def test_reads_hydrate_generic_proxy_resource(purser):
-    pool = purser.create_pool("proxy-hydrate", "proxy")
+    pool = (await purser.create_pool("proxy-hydrate", "proxy"))
     report = await pool.upsert(
         [
             Resource(
@@ -849,7 +849,7 @@ async def test_reads_hydrate_generic_proxy_resource(purser):
 
 
 async def test_account_resource_typed_fields_and_hydrate(purser):
-    pool = purser.create_pool("account-typed-fields", "account")
+    pool = (await purser.create_pool("account-typed-fields", "account"))
     report = await pool.upsert(
         [
             {
@@ -913,7 +913,7 @@ def test_payload_defaults_to_empty_when_omitted():
 
 
 async def test_acquire_does_not_mutate_reused_request(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=2)
     req = AcquireRequest(consumer="c")
     first = await pool.acquire(req)
@@ -925,7 +925,7 @@ async def test_acquire_does_not_mutate_reused_request(make_pool):
 
 
 async def test_acquire_kwargs_stay_per_call(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     req = AcquireRequest(consumer="c")
     lease = await pool.acquire(req, timeout=5.0)
@@ -935,7 +935,7 @@ async def test_acquire_kwargs_stay_per_call(make_pool):
 
 
 async def test_import_none_leaves_new_and_acquire_explains(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "new-1", "host": "127.0.0.1", "port": 1}],
         import_validate="none",
@@ -949,7 +949,7 @@ async def test_import_none_leaves_new_and_acquire_explains(make_pool):
 
 
 async def test_import_default_validates_and_acquire_waits(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert([{"id": "new-1", "host": "127.0.0.1", "port": 1}])
 
     lease = await pool.acquire(AcquireRequest(consumer="c", timeout=5))
@@ -958,7 +958,7 @@ async def test_import_default_validates_and_acquire_waits(make_pool):
 
 
 async def test_directed_acquire_waits_for_validation(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert([{"id": "new-1", "host": "127.0.0.1", "port": 1}])
 
     lease = await pool.acquire(
@@ -969,7 +969,7 @@ async def test_directed_acquire_waits_for_validation(make_pool):
 
 
 async def test_directed_acquire_new_without_job_is_actionable(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "new-1", "host": "127.0.0.1", "port": 1}],
         import_validate="none",
@@ -982,7 +982,7 @@ async def test_directed_acquire_new_without_job_is_actionable(make_pool):
 
 
 async def test_acquire_kwargs_validate_like_request_fields(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "r1", "host": "127.0.0.1", "port": 1, "tags": ["US"]}]
     )
@@ -992,7 +992,7 @@ async def test_acquire_kwargs_validate_like_request_fields(make_pool):
 
 
 async def test_exhausted_message_reports_skipped_filters(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "r1", "host": "127.0.0.1", "port": 1, "tags": ["US"]}],
         import_validate="on_import",
@@ -1005,7 +1005,7 @@ async def test_exhausted_message_reports_skipped_filters(make_pool):
 
 
 async def test_stats_health_ignores_query_pagination(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=3)
 
     async def forbidden(*args, **kwargs):
@@ -1017,7 +1017,7 @@ async def test_stats_health_ignores_query_pagination(make_pool, monkeypatch):
 
 
 async def test_update_payload_updates_typed_fields(purser):
-    pool = purser.create_pool("proxy-payload-update", "proxy")
+    pool = (await purser.create_pool("proxy-payload-update", "proxy"))
     await pool.upsert(
         [{"id": "pu-1", "host": "1.1.1.1", "port": 8080, "note": "old"}]
     )

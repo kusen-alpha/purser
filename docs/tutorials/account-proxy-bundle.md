@@ -20,8 +20,8 @@ from purser import Purser
 async def main() -> None:
     ps = Purser()
 
-    accounts = ps.create_pool(name="accounts", kind="account", acquire_mode="lease", lease_ttl=300)
-    proxies = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=300)
+    accounts = await ps.create_pool(name="accounts", kind="account", acquire_mode="lease", lease_ttl=300)
+    proxies = await ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=300)
 
     await accounts.upsert(
         records=[

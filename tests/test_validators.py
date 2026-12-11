@@ -107,8 +107,8 @@ def test_sync_validator_rejected():
 
 async def test_both_true_failure_quarantines_and_short_circuits(purser):
     checker = CheckedAdapter()
-    purser.register_adapter(checker)
-    pool = purser.create_pool("checked-pool", "checked")
+    (await purser.register_adapter(checker))
+    pool = (await purser.create_pool("checked-pool", "checked"))
     await pool.upsert([{"id": "r1"}], import_validate="on_import")
 
     res = await pool.get("r1")
@@ -118,8 +118,8 @@ async def test_both_true_failure_quarantines_and_short_circuits(purser):
 
 async def test_both_true_passes_and_runs_in_order(purser):
     checker = CheckedAdapter()
-    purser.register_adapter(checker)
-    pool = purser.create_pool("checked-pool", "checked")
+    (await purser.register_adapter(checker))
+    pool = (await purser.create_pool("checked-pool", "checked"))
     await pool.upsert(
         [{"id": "r1", "token": "abc"}], import_validate="on_import"
     )
@@ -131,8 +131,8 @@ async def test_both_true_passes_and_runs_in_order(purser):
 
 async def test_manual_check_runs_only_that_check_and_skips_state(purser):
     checker = CheckedAdapter()
-    purser.register_adapter(checker)
-    pool = purser.create_pool("checked-pool", "checked")
+    (await purser.register_adapter(checker))
+    pool = (await purser.create_pool("checked-pool", "checked"))
     await pool.upsert(
         [{"id": "r1", "token": "abc"}], import_validate="on_import"
     )
@@ -149,8 +149,8 @@ async def test_manual_check_runs_only_that_check_and_skips_state(purser):
 
 
 async def test_unknown_validator_raises(purser):
-    purser.register_adapter(CheckedAdapter())
-    pool = purser.create_pool("checked-pool", "checked")
+    (await purser.register_adapter(CheckedAdapter()))
+    pool = (await purser.create_pool("checked-pool", "checked"))
     await pool.upsert(
         [{"id": "r1", "token": "abc"}], import_validate="on_import"
     )
@@ -162,7 +162,7 @@ async def test_unknown_validator_raises(purser):
 def test_ui_lists_and_runs_validators():
     checker = CheckedAdapter()
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(checker)
+    ps._register_adapter(checker)
     with TestClient(create_app(ps), client=("127.0.0.1", 12345)) as client:
         adapters = {item["kind"]: item for item in client.get("/adapters").json()["adapters"]}
         checks = {v["name"]: v["both"] for v in adapters["checked"]["validators"]}

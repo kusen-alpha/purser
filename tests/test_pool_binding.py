@@ -159,7 +159,7 @@ async def test_mysql_pin_rejects_coordination_change(tmp_path):
 
     ps = _build("mysql", "redis", redis_url=REDIS_URL, mysql_url=MYSQL_URL)
     try:
-        ps.create_pool(pool_name, "fakecheck")
+        await ps.create_pool(pool_name, "fakecheck")
         await ps.start()
         await ps.delete_pool(pool_name, force=True)
     finally:
@@ -200,12 +200,12 @@ async def test_sqlite_pool_pins_are_per_pool(tmp_path):
         sqlite_path=db,
         redis_client=client,
     )
-    ps.register_adapter(FakeChecker())
+    (await ps.register_adapter(FakeChecker()))
     try:
-        memory_pool = ps.create_pool("memory-pool", "fakecheck")
-        redis_pool = ps.create_pool(
+        memory_pool = (await ps.create_pool("memory-pool", "fakecheck"))
+        redis_pool = (await ps.create_pool(
             "redis-pool", "fakecheck", config={"coordination": "redis"}
-        )
+        ))
         await ps.start()
         assert memory_pool.started and redis_pool.started
         assert sorted(_rows(db)) == sorted(
@@ -233,19 +233,19 @@ async def test_delete_pool_allows_rebinding(tmp_path):
             sqlite_path=db,
             redis_client=client,
         )
-        ps.register_adapter(FakeChecker())
+        ps._register_adapter(FakeChecker())
         return ps
 
     first = build("memory")
     try:
-        first.create_pool("p", "fakecheck")
+        await first.create_pool("p", "fakecheck")
         await first.start()
     finally:
         await first.close()
 
     blocked = build("redis")
     try:
-        blocked.create_pool("p", "fakecheck")
+        await blocked.create_pool("p", "fakecheck")
         with pytest.raises(IsolationConflict, match="bound to process-local"):
             await blocked.start()
     finally:
@@ -253,7 +253,7 @@ async def test_delete_pool_allows_rebinding(tmp_path):
 
     owner = build("memory")
     try:
-        owner.create_pool("p", "fakecheck")
+        await owner.create_pool("p", "fakecheck")
         await owner.start()
         await owner.delete_pool("p", force=True)
     finally:
@@ -261,7 +261,7 @@ async def test_delete_pool_allows_rebinding(tmp_path):
 
     rebound = build("redis")
     try:
-        pool = rebound.create_pool("p", "fakecheck")
+        pool = await rebound.create_pool("p", "fakecheck")
         await rebound.start()
         assert pool.started
     finally:
@@ -281,7 +281,7 @@ async def test_redis_namespace_rejects_other_sqlite_file(tmp_path):
     db_a = str(tmp_path / "a.db")
     db_b = str(tmp_path / "b.db")
     owner = _build("sqlite", "redis", sqlite_path=db_a, redis_url=REDIS_URL)
-    owner.create_pool(pool_name, "fakecheck")
+    await owner.create_pool(pool_name, "fakecheck")
     await owner.start()
     try:
         code, out = _child(
@@ -331,7 +331,7 @@ async def test_redis_namespace_rejects_memory_storage(tmp_path):
     pool_name = f"rev-mixed-{uuid.uuid4().hex[:8]}"
     db = str(tmp_path / "mixed.db")
     owner = _build("sqlite", "redis", sqlite_path=db, redis_url=REDIS_URL)
-    owner.create_pool(pool_name, "fakecheck")
+    await owner.create_pool(pool_name, "fakecheck")
     await owner.start()
     try:
         code, out = _child(
@@ -366,7 +366,7 @@ async def test_redis_namespace_rejects_durable_against_memory(tmp_path):
     pool_name = f"rev-memown-{uuid.uuid4().hex[:8]}"
     db = str(tmp_path / "durable.db")
     owner = _build("memory", "redis", redis_url=REDIS_URL)
-    owner.create_pool(pool_name, "fakecheck")
+    await owner.create_pool(pool_name, "fakecheck")
     await owner.start()
     try:
         code, out = _child(
@@ -404,7 +404,7 @@ async def test_sqlite_memory_path_with_redis_rejected_cross_process(tmp_path):
     # same half-share as ``memory`` storage; it now takes the Redis guard.
     pool_name = f"rev-inmem-{uuid.uuid4().hex[:8]}"
     owner = _build("sqlite", "redis", sqlite_path=":memory:", redis_url=REDIS_URL)
-    owner.create_pool(pool_name, "fakecheck")
+    await owner.create_pool(pool_name, "fakecheck")
     await owner.start()
     try:
         code, out = _child(
@@ -529,11 +529,11 @@ async def test_close_releases_redis_storage_marker(tmp_path):
             sqlite_path=path,
             redis_client=client,
         )
-        ps.register_adapter(FakeChecker())
+        ps._register_adapter(FakeChecker())
         return ps
 
     owner = build(db_a)
-    owner.create_pool("p", "fakecheck")
+    await owner.create_pool("p", "fakecheck")
     await owner.start()
     try:
         assert await client.exists(_marker_key("p")) == 1
@@ -542,7 +542,7 @@ async def test_close_releases_redis_storage_marker(tmp_path):
     assert await client.exists(_marker_key("p")) == 0
 
     retry = build(db_b)
-    retry.create_pool("p", "fakecheck")
+    await retry.create_pool("p", "fakecheck")
     try:
         await retry.start()  # marker was released, not left to the TTL
     finally:
@@ -559,8 +559,8 @@ async def test_failed_start_rolls_back_new_pin(tmp_path):
         coordination="memory",
         sqlite_path=db,
     )
-    first.register_adapter(FakeChecker())
-    pool = first.create_pool("p", "fakecheck")
+    (await first.register_adapter(FakeChecker()))
+    pool = (await first.create_pool("p", "fakecheck"))
 
     async def boom() -> None:
         raise RuntimeError("reconcile failed")
@@ -580,9 +580,9 @@ async def test_failed_start_rolls_back_new_pin(tmp_path):
         sqlite_path=db,
         redis_client=client,
     )
-    second.register_adapter(FakeChecker())
+    (await second.register_adapter(FakeChecker()))
     try:
-        second.create_pool("p", "fakecheck")
+        (await second.create_pool("p", "fakecheck"))
         await second.start()
     finally:
         await second.close()

@@ -22,7 +22,7 @@ from purser import AcquireRequest, Purser, UsageOutcome
 
 async def main() -> None:
     ps = Purser(storage="sqlite", sqlite_path="purser.db")
-    pool = ps.ensure_pool(name="proxies", kind="proxy", lease_ttl=120)
+    pool = await ps.ensure_pool(name="proxies", kind="proxy", lease_ttl=120)
 
     async with pool.lease(req=AcquireRequest(consumer="worker-1")) as lease:
         try:
@@ -58,7 +58,7 @@ async def serve() -> None:
         sqlite_path="purser.db",
         adapters=[ProxyAdapter(probe_targets=["https://example.com"])],
     ) as ps:
-        pool = ps.create_pool(
+        pool = await ps.create_pool(
             name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120
         )
         await pool.upsert(records=[
@@ -83,7 +83,7 @@ from purser import AcquireRequest, ProcessPurser, UsageOutcome
 
 async def main(address) -> None:
     ps = ProcessPurser.worker(address)      # 进程级缓存；同一进程可反复调用
-    pool = ps.ensure_pool(name="proxies", kind="proxy")
+    pool = await ps.ensure_pool(name="proxies", kind="proxy")
     try:
         async with pool.lease(req=AcquireRequest(consumer="worker-1")) as lease:
             try:

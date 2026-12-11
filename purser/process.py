@@ -410,7 +410,7 @@ class ProcessPurser:
             self._uninstall_env()
 
     # -- adapters ---------------------------------------------------------
-    def register_adapter(self, adapter: Any) -> None:
+    async def register_adapter(self, adapter: Any) -> None:
         """Register an adapter in the scheduler process.
 
         Only importable descriptions cross the IPC boundary: an
@@ -420,11 +420,14 @@ class ProcessPurser:
         needing live state belong in ``adapters=`` at construction time.
         """
 
-        _register_remote_adapter(self.client, self._resource_types, adapter)
+        def run() -> None:
+            _register_remote_adapter(self.client, self._resource_types, adapter)
+
+        await asyncio.to_thread(run)
 
     # -- pools ------------------------------------------------------------
     @overload
-    def create_pool(
+    async def create_pool(
         self,
         name: str,
         kind: type[ResourceAdapter[ResourceT]],
@@ -435,7 +438,7 @@ class ProcessPurser:
     ) -> RemotePool[ResourceT]: ...
 
     @overload
-    def create_pool(
+    async def create_pool(
         self,
         name: str,
         kind: str,
@@ -445,7 +448,7 @@ class ProcessPurser:
         **overrides: Any,
     ) -> RemotePool[Any]: ...
 
-    def create_pool(
+    async def create_pool(
         self,
         name: str,
         kind: str | type[ResourceAdapter[Any]],
@@ -455,13 +458,19 @@ class ProcessPurser:
         **overrides: Any,
     ) -> RemotePool[Any]:
         kind_name = kind if isinstance(kind, str) else kind._kind
-        if not isinstance(kind, str):
-            _register_remote_adapter(self.client, self._resource_types, kind)
-        self.client.create_pool(
-            name, kind_name, config=config, profile=profile, **overrides
-        )
+
+        def run() -> LocalSchedulerClient:
+            client = self.client
+            if not isinstance(kind, str):
+                _register_remote_adapter(client, self._resource_types, kind)
+            client.create_pool(
+                name, kind_name, config=config, profile=profile, **overrides
+            )
+            return client
+
+        client = await asyncio.to_thread(run)
         pool = RemotePool(
-            self.client,
+            client,
             name,
             resource_types=self._resource_types,
             kind=kind_name,
@@ -471,7 +480,7 @@ class ProcessPurser:
         return pool
 
     @overload
-    def ensure_pool(
+    async def ensure_pool(
         self,
         name: str,
         kind: type[ResourceAdapter[ResourceT]],
@@ -482,7 +491,7 @@ class ProcessPurser:
     ) -> RemotePool[ResourceT]: ...
 
     @overload
-    def ensure_pool(
+    async def ensure_pool(
         self,
         name: str,
         kind: str,
@@ -492,7 +501,7 @@ class ProcessPurser:
         **overrides: Any,
     ) -> RemotePool[Any]: ...
 
-    def ensure_pool(
+    async def ensure_pool(
         self,
         name: str,
         kind: str | type[ResourceAdapter[Any]],
@@ -507,23 +516,22 @@ class ProcessPurser:
         existing = self._pools.get(name)
         if existing is not None:
             return existing
-        if not isinstance(kind, str):
-            _register_remote_adapter(self.client, self._resource_types, kind)
         try:
-            return self.create_pool(
+            return await self.create_pool(
                 name, kind_name, config=config, profile=profile, **overrides
             )
         except PoolExists:
             # Attach mode frequently reaches a scheduler that already owns the
             # pool; track a handle instead of failing, but the kind must agree.
-            info = self.client.stats(name)
+            client = await asyncio.to_thread(lambda: self.client)
+            info = await asyncio.to_thread(client.stats, name)
             if info.get("kind") is not None and info.get("kind") != kind_name:
                 raise BadConfig(
                     f"pool {name!r} serves kind {info.get('kind')!r}, "
                     f"not {kind_name!r}"
                 ) from None
             pool = RemotePool(
-                self.client,
+                client,
                 name,
                 resource_types=self._resource_types,
                 kind=info.get("kind"),
@@ -533,12 +541,12 @@ class ProcessPurser:
             return pool
 
     @overload
-    def get_pool(self, name: str, *, default: _T) -> RemotePool[Any] | _T: ...
+    async def get_pool(self, name: str, *, default: _T) -> RemotePool[Any] | _T: ...
 
     @overload
-    def get_pool(self, name: str, *, default: Any = MISSING) -> RemotePool[Any]: ...
+    async def get_pool(self, name: str, *, default: Any = MISSING) -> RemotePool[Any]: ...
 
-    def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
+    async def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
         """Return a tracked pool, or ``default`` / raise ``PoolNotFound``."""
 
         existing = self._pools.get(name)
@@ -551,10 +559,10 @@ class ProcessPurser:
             )
         return default
 
-    def pool(self, name: str) -> RemotePool[Any]:
+    async def pool(self, name: str) -> RemotePool[Any]:
         """Return a tracked pool; raises ``PoolNotFound`` when not tracked."""
 
-        return self.get_pool(name)
+        return await self.get_pool(name)
 
     @property
     def pools(self) -> Mapping[str, RemotePool[Any]]:
@@ -562,18 +570,20 @@ class ProcessPurser:
 
         return dict(self._pools)
 
-    def pool_names(self) -> list[str]:
+    async def pool_names(self) -> list[str]:
         """Names registered in the scheduler process (queried over IPC)."""
 
-        return [str(name) for name in self.client.pool_names()]
+        names = await asyncio.to_thread(lambda: self.client.pool_names())
+        return [str(name) for name in names]
 
     async def delete_pool(
         self, name: str, *, force: bool = False, operator: str = "system"
     ) -> dict[str, Any]:
         """Delete a pool in the scheduler process and drop the local handle."""
 
+        client = await asyncio.to_thread(lambda: self.client)
         result = await asyncio.to_thread(
-            self.client.delete_pool, name, force=force, operator=operator
+            client.delete_pool, name, force=force, operator=operator
         )
         self._pools.pop(name, None)
         return dict(result)

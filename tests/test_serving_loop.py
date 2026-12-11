@@ -22,7 +22,7 @@ from purser.pool.leases import LeaseService
 
 async def test_single_loop_serves_every_waiter(make_pool, monkeypatch):
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 0.02)
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}], import_validate="on_import"
     )
@@ -50,7 +50,7 @@ async def test_serving_tick_grants_when_release_cannot_serve(
     """The tick alone must deliver: the release path is muted here."""
 
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 0.02)
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}], import_validate="on_import"
     )
@@ -84,13 +84,13 @@ async def test_tick_picks_up_a_foreign_release(tmp_path, shared_backend_harness,
             coordination="redis",
             redis_client=fakeredis.aioredis.FakeRedis(server=server),
         )
-        ps.register_adapter(FakeChecker())
+        ps._register_adapter(FakeChecker())
         return ps
 
     ps1, ps2 = build(), build()
     try:
-        p1 = ps1.create_pool("shared", "fakecheck")
-        p2 = ps2.create_pool("shared", "fakecheck")
+        p1 = await ps1.create_pool("shared", "fakecheck")
+        p2 = await ps2.create_pool("shared", "fakecheck")
         await ps1.start()
         await ps2.start()
         await p1.upsert(
@@ -117,7 +117,7 @@ async def test_tick_picks_up_a_foreign_release(tmp_path, shared_backend_harness,
 
 async def test_serve_loop_stops_on_cancel(make_pool, monkeypatch):
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 0.02)
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.start()
     task = asyncio.create_task(pool._lease.serve_loop())
     await asyncio.sleep(0.05)

@@ -388,9 +388,15 @@ async def test_v2_rest_global_history_410_and_async_validation_routes(
         validate_job=lambda job_id: None,
         cancel_validate_job=lambda job_id: None,
     )
+    async def _get_pool(name, default=None):
+        return pool if name == "p" else default
+
+    async def _pool_names():
+        return ["p"]
+
     ps = SimpleNamespace(
-        get_pool=lambda name, default=None: pool if name == "p" else default,
-        pool_names=lambda: ["p"],
+        get_pool=_get_pool,
+        pool_names=_pool_names,
         audit=SimpleNamespace(record=lambda **kwargs: None),
     )
     ctx = UiContext(ps, api_key="admin-key", readonly_key="ro-key")

@@ -169,8 +169,8 @@ class SwitchAdapter(ResourceAdapter):
 
 async def test_plugin_hooks_fire(make_pool, purser):
     checker = HookAdapter()
-    purser.register_adapter(checker)
-    pool = purser.ensure_pool("hookpool", "hooks")
+    (await purser.register_adapter(checker))
+    pool = (await purser.ensure_pool("hookpool", "hooks"))
     await pool.upsert([{"id": "r1"}], import_validate="on_import")
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.release(lease, outcome=UsageOutcome.RATE_LIMITED)
@@ -187,8 +187,8 @@ async def test_plugin_hooks_fire(make_pool, purser):
 
 async def test_plugin_hook_exception_is_contained_and_reported(make_pool, purser):
     checker = BrokenHookAdapter()
-    purser.register_adapter(checker)
-    pool = purser.ensure_pool("brokenpool", "broken")
+    (await purser.register_adapter(checker))
+    pool = (await purser.ensure_pool("brokenpool", "broken"))
     await pool.upsert([{"id": "r1"}], import_validate="on_import")
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     assert await pool.release(lease) is True  # hook failure must not break release
@@ -201,8 +201,8 @@ async def test_plugin_hook_exception_is_contained_and_reported(make_pool, purser
 
 async def test_lease_lifecycle_hooks_fire(make_pool, purser):
     checker = HookAdapter()
-    purser.register_adapter(checker)
-    pool = purser.ensure_pool("lifecycle", "hooks")
+    (await purser.register_adapter(checker))
+    pool = (await purser.ensure_pool("lifecycle", "hooks"))
     await pool.upsert([{"id": "r1"}], import_validate="on_import")
 
     lease = await pool.acquire(AcquireRequest(consumer="c"))
@@ -226,8 +226,8 @@ async def test_lease_lifecycle_hooks_fire(make_pool, purser):
 
 async def test_switch_declines_and_leaves_resource_untouched(purser):
     checker = SwitchAdapter()
-    purser.register_adapter(checker)
-    pool = purser.ensure_pool("switch-decline", "switchkind")
+    (await purser.register_adapter(checker))
+    pool = (await purser.ensure_pool("switch-decline", "switchkind"))
     await pool.upsert([{"id": "r1"}], import_validate="on_import")
     assert await pool.admin.switch("r1") is None
     assert (await pool.get("r1")).payload["host"] == "old"
@@ -236,8 +236,8 @@ async def test_switch_declines_and_leaves_resource_untouched(purser):
 async def test_switch_mutates_old_resource_in_place(purser):
     checker = SwitchAdapter()
     checker.mode = "inplace"
-    purser.register_adapter(checker)
-    pool = purser.ensure_pool("switch-inplace", "switchkind")
+    (await purser.register_adapter(checker))
+    pool = (await purser.ensure_pool("switch-inplace", "switchkind"))
     await pool.upsert([{"id": "r1"}], import_validate="on_import")
 
     switched = await pool.admin.switch("r1")
@@ -253,8 +253,8 @@ async def test_switch_mutates_old_resource_in_place(purser):
 async def test_switch_replaces_with_new_resource(purser):
     checker = SwitchAdapter()
     checker.mode = "replace"
-    purser.register_adapter(checker)
-    pool = purser.ensure_pool("switch-replace", "switchkind")
+    (await purser.register_adapter(checker))
+    pool = (await purser.ensure_pool("switch-replace", "switchkind"))
     await pool.upsert([{"id": "r1"}], import_validate="on_import")
 
     switched = await pool.admin.switch("r1")
@@ -265,8 +265,8 @@ async def test_switch_replaces_with_new_resource(purser):
 
 async def test_switch_rejects_busy_resource(purser):
     checker = SwitchAdapter()
-    purser.register_adapter(checker)
-    pool = purser.ensure_pool("switch-busy", "switchkind")
+    (await purser.register_adapter(checker))
+    pool = (await purser.ensure_pool("switch-busy", "switchkind"))
     await pool.upsert([{"id": "r1"}], import_validate="on_import")
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     try:
@@ -372,7 +372,7 @@ async def test_default_adapters_none_starts_empty():
     try:
         assert ps.adapters.names() == []
         with pytest.raises(BadConfig):
-            ps.create_pool("px", "proxy")
+            (await ps.create_pool("px", "proxy"))
     finally:
         await ps.close()
 

@@ -21,7 +21,7 @@ async def _orphan(pool, lease) -> None:
 
 async def test_sweep_resets_orphaned_slots(make_pool, monkeypatch):
     monkeypatch.setattr(ResourcePool, "_RECONCILE_GRACE", 0.05)
-    pool = make_pool(lease_ttl=30.0)
+    pool = (await make_pool(lease_ttl=30.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await _orphan(pool, lease)
@@ -38,7 +38,7 @@ async def test_sweep_resets_orphaned_slots(make_pool, monkeypatch):
 
 async def test_sweep_skips_recent_activity(make_pool):
     # Default grace (30s) covers the bump-slots-then-register window.
-    pool = make_pool(lease_ttl=30.0)
+    pool = (await make_pool(lease_ttl=30.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await _orphan(pool, lease)
@@ -49,7 +49,7 @@ async def test_sweep_skips_recent_activity(make_pool):
 
 async def test_sweep_keeps_live_leases(make_pool, monkeypatch):
     monkeypatch.setattr(ResourcePool, "_RECONCILE_GRACE", 0.0)
-    pool = make_pool(lease_ttl=30.0)
+    pool = (await make_pool(lease_ttl=30.0))
     [rid] = await seed(pool, n=1)
     await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -59,7 +59,7 @@ async def test_sweep_keeps_live_leases(make_pool, monkeypatch):
 
 async def test_sweep_is_leader_gated(make_pool, monkeypatch):
     monkeypatch.setattr(ResourcePool, "_RECONCILE_GRACE", 0.0)
-    pool = make_pool(lease_ttl=30.0)
+    pool = (await make_pool(lease_ttl=30.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await _orphan(pool, lease)
@@ -73,13 +73,13 @@ async def test_sweep_is_leader_gated(make_pool, monkeypatch):
 
 
 async def test_reconcile_interval_is_configurable(purser):
-    pool = purser.ensure_pool("cfg-reconcile", "fakecheck", scheduler_intervals={"reconcile": 5.0})
+    pool = (await purser.ensure_pool("cfg-reconcile", "fakecheck", scheduler_intervals={"reconcile": 5.0}))
     task = pool._scheduler.get("reconcile")
     assert task is not None and task.interval == 5.0
 
 
 async def test_reconcile_sweep_registered_on_start(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.start()
     task = pool._scheduler.get("reconcile")
     assert task is not None and task.interval == 60.0

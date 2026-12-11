@@ -10,7 +10,7 @@ Purser 把状态拆成两个独立平面：**存储层（storage）** 保存资�
 from purser import Purser
 
 ps = Purser()                     # 默认 storage="memory", coordination="memory"
-pool = ps.create_pool(name="proxies", kind="proxy")
+pool = await ps.create_pool(name="proxies", kind="proxy")
 ```
 
 服务方式：
@@ -81,7 +81,7 @@ ps = Purser(
     mysql_url="mysql://purser:secret@mysql.example:3306/purser",
     redis_url="redis://:password@redis.example:6379/2",
 )
-pool = ps.create_pool(name="proxies", kind="proxy")
+pool = await ps.create_pool(name="proxies", kind="proxy")
 ```
 
 准备与注意：
@@ -99,8 +99,8 @@ pool = ps.create_pool(name="proxies", kind="proxy")
 
 ```python
 ps = Purser(storage="sqlite", sqlite_path="purser.db", coordination="redis", redis_url="redis://...")
-pool = ps.create_pool(name="proxies", kind="proxy")  # 继承默认
-pool2 = ps.create_pool(name="accounts", kind="account", storage="memory")  # 单池改存储
+pool = await ps.create_pool(name="proxies", kind="proxy")  # 继承默认
+pool2 = await ps.create_pool(name="accounts", kind="account", storage="memory")  # 单池改存储
 ```
 
 ## 密钥、审计与检查

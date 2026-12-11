@@ -42,7 +42,7 @@ def _purser(db: str, server) -> Purser:
         redis_client=fakeredis.aioredis.FakeRedis(server=server),
         default_adapters="none",
     )
-    ps.register_adapter(RuntimeAdapter())
+    ps._register_adapter(RuntimeAdapter())
     return ps
 
 
@@ -65,7 +65,7 @@ async def instances(tmp_path, monkeypatch):
     try:
         for ps in (first, second):
             pools.append(
-                ps.ensure_pool("shared", "runtime-config", max_slots=2, lease_ttl=60)
+                await ps.ensure_pool("shared", "runtime-config", max_slots=2, lease_ttl=60)
             )
         monkeypatch.delenv("PURSER_ALLOW_SHARED_BACKENDS")
         await asyncio.gather(first.start(), second.start())
@@ -87,7 +87,7 @@ async def test_publish_applies_to_peer_from_redis_hint(instances):
     assert right.cfg.max_slots == 5
     assert right.cfg.lease_ttl == 90
     assert right._adapter_manifest_id == snapshot.manifest.manifest_id
-    assert second.config_store("shared") is right.config_store
+    assert await second.config_store("shared") is right.config_store
 
 
 async def test_polling_fallback_applies_without_pubsub(instances):
@@ -124,7 +124,7 @@ async def test_startup_loads_head_before_control_readiness(instances):
 
     restarted = _purser(db, server)
     try:
-        pool = restarted.ensure_pool("shared", "runtime-config", max_slots=2)
+        pool = await restarted.ensure_pool("shared", "runtime-config", max_slots=2)
         await restarted.start()
         assert pool._control_ready
         assert pool._config_version == 1

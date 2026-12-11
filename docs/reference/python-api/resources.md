@@ -238,8 +238,8 @@ HealthReport(alive, latency_ms=None, error=None, action=Action.OK)
 ## 注册与存储关系
 
 ```python
-ps.register_adapter(adapter=MyAdapter())
-pool = ps.create_pool(name="demo", kind="my-kind")
+await ps.register_adapter(adapter=MyAdapter())
+pool = await ps.create_pool(name="demo", kind="my-kind")
 ```
 
 同一 `kind` 重复注册会覆盖旧适配器实例，但仅当该 kind 还没有池：已存在使用该 kind 的池时 `register_adapter` 抛 `BadConfig` 并列出池名，需先删除这些池。注册表内同 kind 指向不同 `resource_class` 会直接拒绝。

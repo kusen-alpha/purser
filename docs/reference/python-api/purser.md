@@ -2,7 +2,7 @@
 
 `Purser` 是进程级入口：持有池注册表、资源适配器注册表、事件总线、审计、指标与用量账本。一个进程通常只创建一个实例；需要同机多进程共享时使用 [`ProcessPurser`](../../guides/facades.md#processpurser)。
 
-本页签名以嵌入式异步 `Purser` 为准。同步、线程和远程门面的能力差异见[同步 Purser](../../guides/sync-facade.md)。连接 `purser serve` 时使用 [HTTP 门面](../../guides/facades.md#http-facades)：`HttpPurser` 的池管理方法为 async，`SyncHttpPurser` 为阻塞方法；两者均不提供本地 `pools` 属性或 `register_adapter()`。
+本页签名以嵌入式异步 `Purser` 为准。同步、跨线程与远程门面的能力差异见[同步 Purser](../../guides/sync-facade.md)。连接 `purser serve` 时使用 [HTTP 门面](../../guides/facades.md#http-facades)：`HttpPurser` 的池管理方法为 async，`SyncHttpPurser` 为阻塞方法；两者均不提供本地 `pools` 属性或 `register_adapter()`。
 
 ## 构造
 
@@ -86,7 +86,7 @@ await ps.close()
 
 ```python
 async with Purser() as ps:
-    pool = ps.create_pool(name="demo", kind="proxy")
+    pool = await ps.create_pool(name="demo", kind="proxy")
 ```
 
 ## 池注册表
@@ -99,7 +99,7 @@ async with Purser() as ps:
 
 ```python
 @overload
-def create_pool(
+async def create_pool(
     self,
     name: str,
     kind: type[ResourceAdapter[ResourceT]],
@@ -110,7 +110,7 @@ def create_pool(
 ) -> ResourcePool[ResourceT]: ...
 
 @overload
-def create_pool(
+async def create_pool(
     self,
     name: str,
     kind: str,
@@ -137,11 +137,11 @@ def create_pool(
 
 ```python
 # 类型锚点形式：pool 为 ResourcePool[LocalResource]，lease.resource 字段可补全
-pool = ps.create_pool(name="local", kind=LocalAdapter)
+pool = await ps.create_pool(name="local", kind=LocalAdapter)
 
 # kind 字符串形式：完全动态，pool 为 ResourcePool[Any]
-pool = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120)
-pool = ps.create_pool(name="accounts", kind="account", profile="validated")
+pool = await ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120)
+pool = await ps.create_pool(name="accounts", kind="account", profile="validated")
 ```
 
 **注意**：`max_slots` 未指定时取适配器的 `default_slots`；`secret_fields` 为空时继承适配器声明。两者都经 `adapter.defaults()` 合并。
@@ -154,10 +154,10 @@ pool = ps.create_pool(name="accounts", kind="account", profile="validated")
 
 ```python
 @overload
-def ensure_pool(self, name: str, kind: type[ResourceAdapter[ResourceT]], *, ...) -> ResourcePool[ResourceT]: ...
+async def ensure_pool(self, name: str, kind: type[ResourceAdapter[ResourceT]], *, ...) -> ResourcePool[ResourceT]: ...
 
 @overload
-def ensure_pool(self, name: str, kind: str, *, ...) -> ResourcePool[Any]: ...
+async def ensure_pool(self, name: str, kind: str, *, ...) -> ResourcePool[Any]: ...
 ```
 
 **参数**：与 `create_pool()` 相同。
@@ -167,7 +167,7 @@ def ensure_pool(self, name: str, kind: str, *, ...) -> ResourcePool[Any]: ...
 **示例**
 
 ```python
-pool = ps.ensure_pool(name="proxies", kind="proxy", lease_ttl=120)
+pool = await ps.ensure_pool(name="proxies", kind="proxy", lease_ttl=120)
 ```
 
 ### `get_pool()` {#get-pool}
@@ -177,7 +177,7 @@ pool = ps.ensure_pool(name="proxies", kind="proxy", lease_ttl=120)
 **签名**
 
 ```python
-def get_pool(
+async def get_pool(
     self, name: str, *, default: Any = ...
 ) -> ResourcePool | Any: ...
 ```
@@ -194,8 +194,8 @@ def get_pool(
 **示例**
 
 ```python
-pool = ps.get_pool("proxies")
-maybe_pool = ps.get_pool("missing", default=None)
+pool = await ps.get_pool("proxies")
+maybe_pool = await ps.get_pool("missing", default=None)
 ```
 
 ### `delete_pool()` {#delete-pool}
@@ -227,7 +227,7 @@ async def delete_pool(
 | 成员 | 签名 | 说明 |
 | --- | --- | --- |
 | `pools` | `@property -> Mapping[str, ResourcePool]` | 本地已注册池的只读映射快照；之后的增删不会反映到已取得的对象上 |
-| `pool_names()` | `def pool_names() -> list[str]` | 返回已注册池名列表 |
+| `pool_names()` | `async def pool_names() -> list[str]` | 返回已注册池名列表 |
 
 ## 注册资源适配器
 
@@ -238,7 +238,7 @@ async def delete_pool(
 **签名**
 
 ```python
-def register_adapter(self, adapter: ResourceAdapter) -> None: ...
+async def register_adapter(self, adapter: ResourceAdapter) -> None: ...
 ```
 
 **参数**：`adapter` 为实现了 `ResourceAdapter` 契约的实例。
@@ -262,7 +262,7 @@ class MyAdapter(ResourceAdapter[MyResource]):
     resource_class = MyResource
 
 
-ps.register_adapter(MyAdapter())
+await ps.register_adapter(MyAdapter())
 ```
 
 **注意**：内置 `proxy` / `account` 已在构造时注册。已存在的池继续持有创建时的适配器实例，不会被后续同 `kind` 注册替换。插件契约见[Resource / ResourceAdapter](resources.md)。

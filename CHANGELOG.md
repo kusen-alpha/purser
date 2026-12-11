@@ -7,6 +7,10 @@
 
 ### 变更（不兼容）
 
+- 门面语法统一由前缀决定：不带 `Sync` 的门面（`Purser` / `ThreadPurser` / `ProcessPurser` / `HttpPurser`）的管理方法 `register_adapter`、`create_pool`、`ensure_pool`、`get_pool`、`pool_names` 现在全部是协程，调用处必须 `await`；`SyncPurser` / `SyncProcessPurser` / `SyncHttpPurser` 保持阻塞。只读属性（`pools`、`started` 等）不受影响。
+- `ThreadPurser` 不再交出阻塞的 `SyncLease`，改为新导出的 `ThreadLease`：生命周期方法（`mark_used` / `expired` / `renew` / `release` / `ban`）与数据面一样为协程，内部经 `asyncio.to_thread` 落到内核线程。`ThreadPurser` 的管理面也同步改为协程。
+- 删除 `EmbeddedPurser` 别名：顶层只导出 `Purser`，它本身就是运行在当前事件循环的内嵌异步门面。
+- 新增 `SyncThreadPurser`（`SyncPurser` 的子类，`ThreadPurser` 的阻塞视图，行为一致），用于门面命名成对：`Purser`↔`SyncPurser`、`ThreadPurser`↔`SyncThreadPurser`、`ProcessPurser`↔`SyncProcessPurser`、`HttpPurser`↔`SyncHttpPurser`。`ThreadPurser` 默认拥有的内核改为 `SyncThreadPurser`。
 - 异步门面的租约生命周期方法统一为协程：`mark_used()` / `expired()` 与 `renew()` / `release()` 一样使用 `await`；同步门面的同名方法保持阻塞，属性读写不受影响。`RemoteLease` 相应改为异步 `expired()` / `mark_used()`；`SyncHttpLease` 显式转发这两个方法，避免经 `__getattr__` 泄漏协程。
 - `LeaseView` 收窄为纯只读属性协议，不再声明 `expired()` / `mark_used()`：生命周期方法签名随门面而异，不应由只读视图约束。
 

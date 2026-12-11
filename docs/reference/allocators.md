@@ -70,7 +70,7 @@ class LatencyFirst(Allocator):
 然后在建池时使用：
 
 ```python
-pool = ps.create_pool(name="proxies", kind="proxy", allocator="latency_first")
+pool = await ps.create_pool(name="proxies", kind="proxy", allocator="latency_first")
 ```
 
 契约：

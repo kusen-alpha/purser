@@ -36,8 +36,8 @@ warning，该密钥不跨重启。
 最基础的接入不需要先构造 `PoolConfig`，也不需要学习预设：
 
 ```python
-pool = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120, max_slots=4)
-pool = ps.create_pool(name="accounts", kind="account", config={"acquire_mode": "lease", "lease_ttl": 120})
+pool = await ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120, max_slots=4)
+pool = await ps.create_pool(name="accounts", kind="account", config={"acquire_mode": "lease", "lease_ttl": 120})
 ```
 
 `max_slots`、`lease_ttl`、`max_leases_per_consumer`、`mutex_group` 等容量/互斥相关参数只在 `acquire_mode="lease"` 下生效；默认 `stateless` 是抽样模式。
@@ -45,7 +45,7 @@ pool = ps.create_pool(name="accounts", kind="account", config={"acquire_mode": "
 需要一套常见默认值时，再按名称选择预设；预设只是起点，显式 `config` 与关键字参数始终覆盖它：
 
 ```python
-pool = ps.create_pool(name="proxies", kind="proxy", profile="basic", lease_ttl=120)
+pool = await ps.create_pool(name="proxies", kind="proxy", profile="basic", lease_ttl=120)
 ```
 
 合并顺序固定为：实例默认值（`storage` / `coordination`）→ `profile` → `config` → 关键字参数。

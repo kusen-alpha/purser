@@ -14,7 +14,7 @@ from purser.isolation import ALLOW_SHARED_ENV, redis_identity, sqlite_file_key
 
 def make_purser(**kwargs) -> Purser:
     ps = Purser(maintenance_enabled=False, **kwargs)
-    ps.register_adapter(FakeChecker())
+    ps._register_adapter(FakeChecker())
     return ps
 
 
@@ -28,9 +28,9 @@ async def test_same_sqlite_file_conflicts(tmp_path):
     ps1 = make_purser(storage="sqlite", sqlite_path=db)
     ps2 = make_purser(storage="sqlite", sqlite_path=db)
     try:
-        ps1.create_pool("a", "fakecheck")
+        await ps1.create_pool("a", "fakecheck")
         with pytest.raises(IsolationConflict, match="SQLite file"):
-            ps2.create_pool("b", "fakecheck")
+            await ps2.create_pool("b", "fakecheck")
     finally:
         await ps1.close()
         await ps2.close()
@@ -38,7 +38,7 @@ async def test_same_sqlite_file_conflicts(tmp_path):
     # Once the first owner closes, the file is claimable again.
     ps3 = make_purser(storage="sqlite", sqlite_path=db)
     try:
-        ps3.create_pool("c", "fakecheck")
+        await ps3.create_pool("c", "fakecheck")
     finally:
         await ps3.close()
 
@@ -46,8 +46,8 @@ async def test_same_sqlite_file_conflicts(tmp_path):
 async def test_same_owner_may_use_one_file_twice(tmp_path):
     ps = make_purser(storage="sqlite", sqlite_path=str(tmp_path / "own.db"))
     try:
-        ps.create_pool("a", "fakecheck")
-        ps.create_pool("b", "fakecheck")
+        await ps.create_pool("a", "fakecheck")
+        await ps.create_pool("b", "fakecheck")
     finally:
         await ps.close()
 
@@ -56,8 +56,8 @@ async def test_sqlite_memory_is_private_per_instance():
     ps1 = make_purser(storage="sqlite", sqlite_path=":memory:")
     ps2 = make_purser(storage="sqlite", sqlite_path=":memory:")
     try:
-        ps1.create_pool("a", "fakecheck")
-        ps2.create_pool("b", "fakecheck")
+        await ps1.create_pool("a", "fakecheck")
+        await ps2.create_pool("b", "fakecheck")
     finally:
         await ps1.close()
         await ps2.close()
@@ -123,9 +123,9 @@ async def test_shared_mysql_connection_conflicts():
     ps1 = make_purser(storage="mysql", mysql_connection=connection)
     ps2 = make_purser(storage="mysql", mysql_connection=connection)
     try:
-        ps1.create_pool("a", "fakecheck")
+        await ps1.create_pool("a", "fakecheck")
         with pytest.raises(IsolationConflict, match="mysql_connection"):
-            ps2.create_pool("b", "fakecheck")
+            await ps2.create_pool("b", "fakecheck")
     finally:
         await ps1.close()
         await ps2.close()
@@ -137,9 +137,9 @@ async def test_same_mysql_url_conflicts():
     ps1 = make_purser(storage="mysql", mysql_url=first)
     ps2 = make_purser(storage="mysql", mysql_url=second)
     try:
-        ps1.create_pool("a", "fakecheck")
+        await ps1.create_pool("a", "fakecheck")
         with pytest.raises(IsolationConflict, match="MySQL database"):
-            ps2.create_pool("b", "fakecheck")
+            await ps2.create_pool("b", "fakecheck")
     finally:
         await ps1.close()
         await ps2.close()
@@ -149,8 +149,8 @@ async def test_independent_files_are_allowed(tmp_path):
     ps1 = make_purser(storage="sqlite", sqlite_path=str(tmp_path / "one.db"))
     ps2 = make_purser(storage="sqlite", sqlite_path=str(tmp_path / "two.db"))
     try:
-        ps1.create_pool("a", "fakecheck")
-        ps2.create_pool("b", "fakecheck")
+        await ps1.create_pool("a", "fakecheck")
+        await ps2.create_pool("b", "fakecheck")
     finally:
         await ps1.close()
         await ps2.close()
@@ -161,13 +161,13 @@ async def test_shared_resource_adapter_conflicts():
     ps1 = Purser(maintenance_enabled=False)
     ps2 = Purser(maintenance_enabled=False)
     try:
-        ps1.register_adapter(adapter)
+        (await ps1.register_adapter(adapter))
         with pytest.raises(IsolationConflict, match="ResourceAdapter"):
-            ps2.register_adapter(adapter)
+            (await ps2.register_adapter(adapter))
         # Registering through the raw registry must not dodge the guard.
         ps2.adapters.register(adapter)
         with pytest.raises(IsolationConflict, match="ResourceAdapter"):
-            ps2.create_pool("b", "fakecheck")
+            (await ps2.create_pool("b", "fakecheck"))
     finally:
         await ps1.close()
         await ps2.close()
@@ -178,9 +178,9 @@ async def test_delete_pool_releases_backend_claim(tmp_path):
     ps1 = make_purser(storage="sqlite", sqlite_path=db)
     ps2 = make_purser(storage="sqlite", sqlite_path=db)
     try:
-        ps1.create_pool("a", "fakecheck")
+        await ps1.create_pool("a", "fakecheck")
         await ps1.delete_pool("a", force=True)
-        ps2.create_pool("b", "fakecheck")
+        await ps2.create_pool("b", "fakecheck")
     finally:
         await ps1.close()
         await ps2.close()
@@ -191,11 +191,11 @@ async def test_failed_pool_creation_releases_claims(tmp_path):
     broken = make_purser(storage="sqlite", coordination="redis", sqlite_path=db)
     try:
         with pytest.raises(BadConfig):
-            broken.create_pool("a", "fakecheck")
+            await broken.create_pool("a", "fakecheck")
         # The abandoned sqlite claim must not block a fresh owner.
         healthy = make_purser(storage="sqlite", sqlite_path=db)
         try:
-            healthy.create_pool("b", "fakecheck")
+            await healthy.create_pool("b", "fakecheck")
         finally:
             await healthy.close()
     finally:
@@ -208,8 +208,8 @@ async def test_escape_hatch_allows_shared_backends(tmp_path, monkeypatch):
     ps1 = make_purser(storage="sqlite", sqlite_path=db)
     ps2 = make_purser(storage="sqlite", sqlite_path=db)
     try:
-        ps1.create_pool("a", "fakecheck")
-        ps2.create_pool("b", "fakecheck")
+        await ps1.create_pool("a", "fakecheck")
+        await ps2.create_pool("b", "fakecheck")
     finally:
         await ps1.close()
         await ps2.close()

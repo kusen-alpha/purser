@@ -404,7 +404,7 @@ class SyncPurser:
 
     # -- adapters / pools ----------------------------------------------------
     def register_adapter(self, adapter: ResourceAdapter) -> None:
-        self._call_sync(lambda: self._ps.register_adapter(adapter))
+        self._submit(lambda: self._ps.register_adapter(adapter))
 
     def acquire_bundle(self, request: Any, **overrides: Any) -> BundleLease:
         """Synchronous cross-pool bundle acquire."""
@@ -444,7 +444,7 @@ class SyncPurser:
         *,
         profile: Any = None,
     ) -> ResourcePool[Any]:
-        pool = self._ps.create_pool(
+        pool = await self._ps.create_pool(
             name, kind, config=config, profile=profile, **overrides
         )
         await self._await_pool_started(pool)
@@ -469,11 +469,11 @@ class SyncPurser:
                 )
             return existing
         try:
-            pool = ps.create_pool(
+            pool = await ps.create_pool(
                 name, kind, config=config, profile=profile, **overrides
             )
         except PoolExists:
-            existing = ps.get_pool(name)
+            existing = await ps.get_pool(name)
             if existing.kind != kind_name:
                 raise BadConfig(
                     f"pool {name!r} serves kind {existing.kind!r}, not {kind_name!r}"
@@ -483,7 +483,7 @@ class SyncPurser:
         return pool
 
     async def _get_pool_async(self, name: str, default: Any) -> Any:
-        return self._ps.get_pool(name, default=default)
+        return await self._ps.get_pool(name, default=default)
 
     async def _await_pool_started(self, pool: ResourcePool) -> None:
         if not self._ps.started:
@@ -625,7 +625,7 @@ class SyncPurser:
         return {name: self._remember_pool(pool) for name, pool in raw.items()}
 
     def pool_names(self) -> list[str]:
-        return self._call_sync(lambda: list(self._ps.pool_names()))
+        return self._submit(lambda: self._ps.pool_names())
 
     def delete_pool(
         self, name: str, *, force: bool = False, operator: str = "system"

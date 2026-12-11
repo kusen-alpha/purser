@@ -62,8 +62,8 @@ class ProbeAdapter(ResourceAdapter):
 
 async def _pool(adapter: ResourceAdapter):
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(adapter)
-    pool = ps.create_pool("px", adapter.kind)
+    (await ps.register_adapter(adapter))
+    pool = (await ps.create_pool("px", adapter.kind))
     await pool.upsert(
         [{"id": "r1"}], import_validate="on_import"
     )
@@ -156,8 +156,8 @@ async def test_proxy_probe_on_acquire_wiring(monkeypatch):
 
     adapter = StubProxy(probe_targets=[], timeout=1.0)
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(adapter)
-    pool = ps.create_pool("px", "sproxy")
+    (await ps.register_adapter(adapter))
+    pool = (await ps.create_pool("px", "sproxy"))
     await pool.upsert(
         [
             {
@@ -200,8 +200,8 @@ async def test_proxy_probe_on_acquire_wiring(monkeypatch):
 async def test_rest_acquire_probe_passthrough():
     adapter = ProbeAdapter()
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(adapter)
-    pool = ps.create_pool("px", "prob")
+    (await ps.register_adapter(adapter))
+    pool = (await ps.create_pool("px", "prob"))
     await pool.upsert(
         [{"id": "r1"}], import_validate="on_import"
     )

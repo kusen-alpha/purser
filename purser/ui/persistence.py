@@ -66,7 +66,7 @@ def save_pools(ps: Purser) -> None:
         logger.exception("failed to persist pool registry to %s", path)
 
 
-def load_pools(ps: Purser) -> None:
+async def load_pools(ps: Purser) -> None:
     path = _pools_file()
     if path is None or not path.exists():
         return
@@ -84,7 +84,7 @@ def load_pools(ps: Purser) -> None:
             continue
         name = spec.get("name")
         kind = spec.get("kind")
-        if not name or not kind or ps.get_pool(name, default=None) is not None:
+        if not name or not kind or await ps.get_pool(name, default=None) is not None:
             continue
         try:
             raw_config = parse_pool_config(spec.get("config") or {}, mode="create")
@@ -105,7 +105,7 @@ def load_pools(ps: Purser) -> None:
                 resolved = apply_adapter_defaults(resolved, ps.adapters.get(kind))
                 if pool_config_hash(resolved) != expected_hash:
                     raise ValueError("registry config hash does not match its content")
-            ps.create_pool(
+            await ps.create_pool(
                 name,
                 kind,
                 config=raw_config,

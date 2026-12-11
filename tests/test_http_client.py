@@ -27,7 +27,7 @@ from purser.ui.server import create_app
 
 def app_and_purser():
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(FakeChecker())
+    ps._register_adapter(FakeChecker())
     return create_app(ps, api_key="admin-key"), ps
 
 
@@ -374,7 +374,7 @@ def test_global_sse_id_matches_emitted_event_cursor():
     # Starlette's TestClient buffers response bodies, so an endless SSE stream
     # must run through a real uvicorn server.
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(FakeChecker())
+    ps._register_adapter(FakeChecker())
     config = uvicorn.Config(
         create_app(ps, api_key="admin-key"), host="127.0.0.1", port=0, log_level="error"
     )

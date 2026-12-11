@@ -236,7 +236,7 @@ Lease(
 
 直接构造 `Lease` 适合反序列化或测试；正常运行时应通过 `acquire()` / `lease()` 获取已登记的租约。`acquire_mode="stateless"` 返回 `StatelessLease`：它是 `Lease` 的零字段子类，除 `tracked` 外字段与方法完全一致，`renew()` 只刷新本地时间戳并调用 `on_renew`，`release()` 只上报反馈且幂等。
 
-租约的生命周期方法都是协程：`mark_used()`、`expired()`、`renew()`、`release()`、`ban()`。`Purser` / `ProcessPurser` 交出的租约直接 `await`；`ThreadPurser` / `SyncPurser` / `SyncProcessPurser` 交出阻塞等价物（`SyncLease` / `SyncRemoteLease`），同名方法直接调用；属性读写始终同步。
+租约的生命周期方法都是协程：`mark_used()`、`expired()`、`renew()`、`release()`、`ban()`。`Purser` / `ThreadPurser` / `ProcessPurser` 交出的租约直接 `await`（`Lease` / `ThreadLease` / `RemoteLease`）；`SyncPurser` / `SyncProcessPurser` 交出阻塞等价物（`SyncLease` / `SyncRemoteLease`），同名方法直接调用；属性读写始终同步。
 
 ## 续约与归还
 

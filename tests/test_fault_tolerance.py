@@ -43,12 +43,12 @@ def _make_sqlite_purser(path: str, coordination_kind: str, audit_path: str | Non
         audit_path=audit_path,
         redis_client=fakeredis.aioredis.FakeRedis() if coordination_kind == "redis" else None,
     )
-    ps.register_adapter(FakeChecker())
+    ps._register_adapter(FakeChecker())
     return ps
 
 
 async def test_acquire_rolls_back_slot_on_coordination_failure(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
 
     async def boom(*args, **kwargs):
@@ -73,7 +73,7 @@ async def test_acquire_rolls_back_slot_on_coordination_failure(make_pool):
 
 
 async def test_release_after_coordination_loss_waits_for_reconcile(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool._coordination.flush(pool.name)  # simulated wipe
@@ -92,7 +92,7 @@ async def test_release_after_coordination_loss_waits_for_reconcile(make_pool):
 
 
 async def test_concurrent_acquire_release_no_conflicts(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
 
     async def worker(i: int) -> bool:
@@ -109,7 +109,7 @@ async def test_concurrent_acquire_release_no_conflicts(make_pool):
 
 
 async def test_force_revoke_races_release(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="victim"))
 
@@ -134,7 +134,7 @@ async def test_force_revoke_races_release(make_pool):
 
 
 async def test_acquire_many_atomic_rollback_no_leak(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=2)
     with pytest.raises(PoolExhausted):
         await pool.acquire_many(3, mode="atomic", timeout=0.1)
@@ -144,7 +144,7 @@ async def test_acquire_many_atomic_rollback_no_leak(make_pool):
 
 
 async def test_waiters_never_double_issue(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     holder = await pool.acquire(AcquireRequest(consumer="holder"))
     held: list = []
@@ -176,7 +176,7 @@ async def test_waiters_never_double_issue(make_pool):
 
 
 async def test_acquire_zero_slots_rejected(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     with pytest.raises(BadConfig):
         await pool.acquire(AcquireRequest(slots=0))
@@ -185,7 +185,7 @@ async def test_acquire_zero_slots_rejected(make_pool):
 
 
 async def test_import_fail_fast_stops_cleanly(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     records = [
         {"id": "ok-1", "host": "1.1.1.1", "port": 1},
         {"id": "bad-1", "host": "1.1.1.2", "port": "not-a-port"},
@@ -206,7 +206,7 @@ async def test_restart_held_lease_reconciled(tmp_path, storage_kind, coordinatio
     _skip_unless_sqlite(storage_kind)
     path = str(tmp_path / "restart.db")
     ps1 = _make_sqlite_purser(path, coordination_kind)
-    pool = ps1.create_pool("px", "fakecheck")
+    pool = await ps1.create_pool("px", "fakecheck")
     await ps1.start()
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
@@ -215,7 +215,7 @@ async def test_restart_held_lease_reconciled(tmp_path, storage_kind, coordinatio
 
     ps2 = _make_sqlite_purser(path, coordination_kind)
     try:
-        pool2 = ps2.create_pool("px", "fakecheck")
+        pool2 = await ps2.create_pool("px", "fakecheck")
         await pool2.start()  # reconciliation
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.IDLE
@@ -232,14 +232,14 @@ async def test_restart_preserves_banned_state_and_meta(tmp_path, storage_kind, c
     _skip_unless_sqlite(storage_kind)
     path = str(tmp_path / "banned.db")
     ps1 = _make_sqlite_purser(path, coordination_kind)
-    pool = ps1.create_pool("px", "fakecheck")
+    pool = await ps1.create_pool("px", "fakecheck")
     [rid] = await seed(pool, n=1)
     await pool.admin.ban(rid, operator="ops", reason="abuse")
     await ps1.close()
 
     ps2 = _make_sqlite_purser(path, coordination_kind)
     try:
-        pool2 = ps2.create_pool("px", "fakecheck")
+        pool2 = await ps2.create_pool("px", "fakecheck")
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.BANNED
         assert res.meta["banned_reason"] == "abuse"
@@ -254,7 +254,7 @@ async def test_restart_preserves_quota_and_usage(tmp_path, storage_kind, coordin
     _skip_unless_sqlite(storage_kind)
     path = str(tmp_path / "quota.db")
     ps1 = _make_sqlite_purser(path, coordination_kind)
-    pool = ps1.create_pool("px", "fakecheck", usage_quota=2)
+    pool = await ps1.create_pool("px", "fakecheck", usage_quota=2)
     await ps1.start()
     [rid] = await seed(pool, n=1)
     for _ in range(2):
@@ -267,7 +267,7 @@ async def test_restart_preserves_quota_and_usage(tmp_path, storage_kind, coordin
 
     ps2 = _make_sqlite_purser(path, coordination_kind)
     try:
-        pool2 = ps2.create_pool("px", "fakecheck", usage_quota=2)
+        pool2 = await ps2.create_pool("px", "fakecheck", usage_quota=2)
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.QUOTA_EXHAUSTED
         assert res.used_count == 2 and res.usage_quota == 2
@@ -283,7 +283,7 @@ async def test_restart_draining_lost_lease_archives(tmp_path, storage_kind, coor
     _skip_unless_sqlite(storage_kind)
     path = str(tmp_path / "draining.db")
     ps1 = _make_sqlite_purser(path, coordination_kind)
-    pool = ps1.create_pool("px", "fakecheck")
+    pool = await ps1.create_pool("px", "fakecheck")
     await ps1.start()
     [rid] = await seed(pool, n=1)
     await pool.acquire(AcquireRequest(consumer="c"))
@@ -292,7 +292,7 @@ async def test_restart_draining_lost_lease_archives(tmp_path, storage_kind, coor
 
     ps2 = _make_sqlite_purser(path, coordination_kind)
     try:
-        pool2 = ps2.create_pool("px", "fakecheck")
+        pool2 = await ps2.create_pool("px", "fakecheck")
         await pool2.start()  # reconciliation must archive the orphaned drain
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.ARCHIVED
@@ -305,14 +305,14 @@ async def test_restart_idle_drained_archives(tmp_path, storage_kind, coordinatio
     _skip_unless_sqlite(storage_kind)
     path = str(tmp_path / "drained-idle.db")
     ps1 = _make_sqlite_purser(path, coordination_kind)
-    pool = ps1.create_pool("px", "fakecheck")
+    pool = await ps1.create_pool("px", "fakecheck")
     [rid] = await seed(pool, n=1)
     await pool.admin.drain(rid, operator="ops", reason="retiring-idle")
     await ps1.close()
 
     ps2 = _make_sqlite_purser(path, coordination_kind)
     try:
-        pool2 = ps2.create_pool("px", "fakecheck")
+        pool2 = await ps2.create_pool("px", "fakecheck")
         await pool2.start()
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.ARCHIVED
@@ -324,7 +324,7 @@ async def test_restart_quarantine_preserved(tmp_path, storage_kind, coordination
     _skip_unless_sqlite(storage_kind)
     path = str(tmp_path / "quarantine.db")
     ps1 = _make_sqlite_purser(path, coordination_kind)
-    pool = ps1.create_pool("px", "fakecheck")
+    pool = await ps1.create_pool("px", "fakecheck")
     [rid] = await seed(pool, n=1)
     await pool._validation.on_failure(rid, "flaky", operator="system")
     res = await pool.get(rid)
@@ -334,7 +334,7 @@ async def test_restart_quarantine_preserved(tmp_path, storage_kind, coordination
 
     ps2 = _make_sqlite_purser(path, coordination_kind)
     try:
-        pool2 = ps2.create_pool("px", "fakecheck")
+        pool2 = await ps2.create_pool("px", "fakecheck")
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.QUARANTINED
         assert res.meta["quarantine_until"] == until
@@ -360,7 +360,7 @@ async def test_restart_secrets_decrypt(tmp_path, storage_kind):
         sqlite_path=path,
         audit_path=path,
     )
-    pool = ps1.create_pool("px", "account")
+    pool = (await ps1.create_pool("px", "account"))
     await pool.upsert(
         [{"id": "r1", "username": "u", "password": "hunter2"}]
     )
@@ -384,7 +384,7 @@ async def test_restart_secrets_decrypt(tmp_path, storage_kind):
         audit_path=path,
     )
     try:
-        pool2 = ps2.create_pool("px", "account")
+        pool2 = (await ps2.create_pool("px", "account"))
         res = await pool2.get("r1")
         assert res is not None
         assert res is not None and res.payload["password"] == "hunter2"
@@ -396,7 +396,7 @@ async def test_repeat_import_across_restart_idempotent(tmp_path, storage_kind, c
     _skip_unless_sqlite(storage_kind)
     path = str(tmp_path / "import.db")
     ps1 = _make_sqlite_purser(path, coordination_kind)
-    pool = ps1.create_pool("px", "fakecheck")
+    pool = await ps1.create_pool("px", "fakecheck")
     records = [{"id": f"r{i}", "host": "1.1.1.1", "port": i} for i in range(3)]
     first = await pool.upsert(records)
     assert first.imported == 3
@@ -404,7 +404,7 @@ async def test_repeat_import_across_restart_idempotent(tmp_path, storage_kind, c
 
     ps2 = _make_sqlite_purser(path, coordination_kind)
     try:
-        pool2 = ps2.create_pool("px", "fakecheck")
+        pool2 = await ps2.create_pool("px", "fakecheck")
         second = await pool2.upsert(records)
         assert second.imported == 0 and second.updated == 3
         resources = await pool2.query()

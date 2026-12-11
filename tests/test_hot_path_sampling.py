@@ -189,7 +189,7 @@ async def test_acquire_uses_sampling_not_scan(purser, make_pool, storage_kind, m
     if storage_kind != "memory":
         pytest.skip("memory-only hot path")
 
-    pool = make_pool()
+    pool = (await make_pool())
     names = [f"r-{i}" for i in range(5)]
     await pool.upsert(
         [{"id": rid, "host": "127.0.0.1", "port": 8000} for rid in names],

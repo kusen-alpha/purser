@@ -71,7 +71,7 @@ def _resource(**kwargs) -> Resource:
 
 
 async def test_renew_keeps_peak_usage_and_extends_deadline(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     before = lease.expires_at
@@ -86,7 +86,7 @@ async def test_renew_keeps_peak_usage_and_extends_deadline(make_pool):
 
 
 async def test_stateless_borrow_renews_and_releases_via_token(make_pool):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -99,7 +99,7 @@ async def test_stateless_borrow_renews_and_releases_via_token(make_pool):
 
 
 async def test_renew_and_release_reject_negative_used(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -111,7 +111,7 @@ async def test_renew_and_release_reject_negative_used(make_pool):
 
 
 async def test_renew_after_release_reports_lease_lost(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.release(lease)
@@ -121,7 +121,7 @@ async def test_renew_after_release_reports_lease_lost(make_pool):
 
 
 async def test_renew_after_force_revoke_reports_lease_revoked(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.admin.force_revoke(rid, reason="ops")
@@ -131,7 +131,7 @@ async def test_renew_after_force_revoke_reports_lease_revoked(make_pool):
 
 
 async def test_renew_expired_lease_reports_lease_expired(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     lease.expires_at = time.time() - 1.0
@@ -141,7 +141,7 @@ async def test_renew_expired_lease_reports_lease_expired(make_pool):
 
 
 async def test_renew_fail_closed_propagates_backend_error(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -156,7 +156,7 @@ async def test_renew_fail_closed_propagates_backend_error(make_pool, monkeypatch
 
 
 async def test_renew_fail_open_absorbs_backend_error(make_pool, monkeypatch):
-    pool = make_pool(fail_open=True)
+    pool = (await make_pool(fail_open=True))
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     seq = _seq(pool)
@@ -172,7 +172,7 @@ async def test_renew_fail_open_absorbs_backend_error(make_pool, monkeypatch):
 
 
 async def test_renew_enforces_use_limit(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c", use_limit=2))
 
@@ -183,7 +183,7 @@ async def test_renew_enforces_use_limit(make_pool):
 
 
 async def test_renew_enforces_max_lease_duration(make_pool):
-    pool = make_pool(max_lease_duration=120.0)
+    pool = (await make_pool(max_lease_duration=120.0))
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -197,7 +197,7 @@ async def test_renew_enforces_max_lease_duration(make_pool):
 
 
 async def test_renew_hook_errors_are_guarded(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -214,7 +214,7 @@ async def test_renew_hook_errors_are_guarded(make_pool, monkeypatch):
 
 
 async def test_release_twice_is_idempotent(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     seq = _seq(pool)
@@ -226,7 +226,7 @@ async def test_release_twice_is_idempotent(make_pool):
 
 
 async def test_release_with_stale_token_does_not_return_slots(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     stale = Lease.new(pool.name, rid, consumer="c")
@@ -238,7 +238,7 @@ async def test_release_with_stale_token_does_not_return_slots(make_pool):
 
 
 async def test_release_after_force_revoke_is_accepted(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.admin.force_revoke(rid, reason="ops")
@@ -248,7 +248,7 @@ async def test_release_after_force_revoke_is_accepted(make_pool):
 
 
 async def test_release_with_missing_slots_raises_conflict(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     assert await pool.storage.reset_usage(pool.name, rid, 0)
@@ -258,7 +258,7 @@ async def test_release_with_missing_slots_raises_conflict(make_pool):
 
 
 async def test_release_storage_error_restores_claim(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     real = pool.storage.transition_release
@@ -280,7 +280,7 @@ async def test_release_storage_error_restores_claim(make_pool, monkeypatch):
 
 
 async def test_release_restore_failure_is_logged(make_pool, monkeypatch, caplog):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -301,7 +301,7 @@ async def test_release_restore_failure_is_logged(make_pool, monkeypatch, caplog)
 
 
 async def test_restore_claim_keeps_token_when_storage_unknown(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool._coordination.unregister_lease(pool.name, lease.token)
@@ -321,7 +321,7 @@ async def test_restore_claim_keeps_token_when_storage_unknown(make_pool, monkeyp
     "outcome", ["banned", "timeout", "rate_limited", "preempted"]
 )
 async def test_release_outcomes_feed_back_into_storage(make_pool, outcome):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c", target="site"))
     seq = _seq(pool)
@@ -347,7 +347,7 @@ async def test_release_outcomes_feed_back_into_storage(make_pool, outcome):
 
 
 async def test_release_consuming_usage_quota_applies_cooldown(make_pool):
-    pool = make_pool(usage_quota=1, quota_cooldown=30.0)
+    pool = (await make_pool(usage_quota=1, quota_cooldown=30.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     seq = _seq(pool)
@@ -361,7 +361,7 @@ async def test_release_consuming_usage_quota_applies_cooldown(make_pool):
 
 
 async def test_release_consuming_period_quota_flips_state(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool.admin.update(rid, quota_limit=1, reason="test")
     lease = await pool.acquire(AcquireRequest(consumer="c"))
@@ -374,7 +374,7 @@ async def test_release_consuming_period_quota_flips_state(make_pool):
 
 
 async def test_release_draining_resource_archives_it(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     resource = await pool.storage.get(pool.name, rid)
@@ -394,7 +394,7 @@ async def test_release_draining_resource_archives_it(make_pool):
 
 
 async def test_release_consumer_returns_every_lease(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     rids = await seed(pool, n=3)
     first = await pool.acquire(AcquireRequest(consumer="alice"))
     second = await pool.acquire(AcquireRequest(consumer="alice"))
@@ -412,7 +412,7 @@ async def test_release_consumer_returns_every_lease(make_pool):
 
 
 async def test_release_hook_errors_are_guarded(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -428,7 +428,7 @@ async def test_release_hook_errors_are_guarded(make_pool, monkeypatch):
 
 
 async def test_stateless_borrow_is_remembered_and_released(make_pool):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     [rid] = await seed(pool, n=1)
     seq = _seq(pool)
 
@@ -450,7 +450,7 @@ async def test_stateless_borrow_is_remembered_and_released(make_pool):
 
 
 async def test_stateless_directed_borrow_with_failing_hook(make_pool, monkeypatch):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     [rid] = await seed(pool, n=1)
 
     async def boom(resource, target):
@@ -463,7 +463,7 @@ async def test_stateless_directed_borrow_with_failing_hook(make_pool, monkeypatc
 
 
 async def test_stateless_commit_rejects_unfit_resources(make_pool):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     [rid] = await seed(pool, n=1)
     plain = AcquireRequest(rid=rid)
 
@@ -482,11 +482,11 @@ async def test_stateless_commit_rejects_unfit_resources(make_pool):
 
 
 async def test_abandon_lease_paths(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [synthetic_rid] = await seed(pool, n=1)
 
     # Stateless borrow: only the local memory entry is dropped.
-    stateless_pool = make_pool("stateless", acquire_mode="stateless")
+    stateless_pool = (await make_pool("stateless", acquire_mode="stateless"))
     [stateless_rid] = await seed(stateless_pool, n=1)
     borrow = await stateless_pool.acquire(AcquireRequest(consumer="c"))
     await stateless_pool._lease._abandon_lease(borrow)
@@ -510,7 +510,7 @@ async def test_abandon_lease_paths(make_pool):
 
 
 async def test_abandon_wait_handle_returns_delivered_lease(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
 
     pending = pool._lease._enqueue_waiter(AcquireRequest(consumer="c"))
@@ -529,7 +529,7 @@ async def test_abandon_wait_handle_returns_delivered_lease(make_pool):
 
 
 async def test_serve_waiters_defers_failed_allocations(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     handle = pool._lease._enqueue_waiter(AcquireRequest(consumer="c"))
 
@@ -543,7 +543,7 @@ async def test_serve_waiters_defers_failed_allocations(make_pool, monkeypatch):
 
 
 async def test_serve_waiters_repushes_after_unexpected_error(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     handle = pool._lease._enqueue_waiter(AcquireRequest(consumer="c"))
 
@@ -558,7 +558,7 @@ async def test_serve_waiters_repushes_after_unexpected_error(make_pool, monkeypa
 
 
 async def test_serve_waiters_abandons_lease_for_cancelled_waiter(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     held = await pool.acquire(AcquireRequest(consumer="holder"))
     handle = pool._lease._enqueue_waiter(AcquireRequest(consumer="c"))
@@ -573,7 +573,7 @@ async def test_serve_waiters_abandons_lease_for_cancelled_waiter(make_pool, monk
 
 
 async def test_serve_waiters_honours_limit(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=2)
     handles = [
         pool._lease._enqueue_waiter(AcquireRequest(consumer=f"c{i}"))
@@ -592,7 +592,7 @@ async def test_serve_waiters_honours_limit(make_pool):
 
 
 async def test_reap_releases_expired_lease(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     seq = _seq(pool)
@@ -606,7 +606,7 @@ async def test_reap_releases_expired_lease(make_pool):
 
 
 async def test_reap_callback_errors_are_swallowed(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     lease.expires_at = time.time() - 1
@@ -621,7 +621,7 @@ async def test_reap_callback_errors_are_swallowed(make_pool):
 
 
 async def test_on_expired_when_token_already_gone(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     seq = _seq(pool)
@@ -634,7 +634,7 @@ async def test_on_expired_when_token_already_gone(make_pool):
 
 
 async def test_on_expired_when_slots_already_returned(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     seq = _seq(pool)
@@ -645,7 +645,7 @@ async def test_on_expired_when_slots_already_returned(make_pool):
 
 
 async def test_on_lost_returns_slots_and_notifies_adapter(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     seq = _seq(pool)
@@ -662,7 +662,7 @@ async def test_on_lost_returns_slots_and_notifies_adapter(make_pool, monkeypatch
 
 
 async def test_on_lost_when_token_already_gone_keeps_slots(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool._coordination.unregister_lease(pool.name, lease.token)
@@ -673,7 +673,7 @@ async def test_on_lost_when_token_already_gone_keeps_slots(make_pool):
 
 
 async def test_on_lost_hook_errors_are_guarded(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -686,7 +686,7 @@ async def test_on_lost_hook_errors_are_guarded(make_pool, monkeypatch):
 
 
 async def test_reap_loop_logs_errors_and_reraises_cancel(make_pool, monkeypatch, caplog):
-    pool = make_pool()
+    pool = (await make_pool())
     calls = {"n": 0}
 
     async def fake_sleep(_delay):
@@ -714,7 +714,7 @@ async def test_reap_loop_logs_errors_and_reraises_cancel(make_pool, monkeypatch,
 
 
 async def test_idempotent_acquire_replays_then_reissues(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     first = await pool.acquire(AcquireRequest(consumer="c", idempotency_key="k"))
     second = await pool.acquire(AcquireRequest(consumer="c", idempotency_key="k"))
@@ -727,7 +727,7 @@ async def test_idempotent_acquire_replays_then_reissues(make_pool):
 
 
 async def test_idempotent_acquire_shields_inflight_request(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     request = AcquireRequest(consumer="c", idempotency_key="k")
     first, second = await asyncio.gather(pool.acquire(request), pool.acquire(request))
@@ -736,7 +736,7 @@ async def test_idempotent_acquire_shields_inflight_request(make_pool):
 
 
 async def test_idempotent_acquire_does_not_cache_failures(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     request = AcquireRequest(rid="missing", idempotency_key="k")
     for _ in range(2):
         with pytest.raises(ResourceNotFound):
@@ -747,7 +747,7 @@ async def test_idempotent_acquire_does_not_cache_failures(make_pool):
 
 
 async def test_rate_limit_rejects_after_burst(make_pool):
-    pool = make_pool(scheduler="token_bucket", rate_limit=0.01, rate_burst=1)
+    pool = (await make_pool(scheduler="token_bucket", rate_limit=0.01, rate_burst=1))
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c", timeout=0))
 
@@ -760,7 +760,7 @@ async def test_rate_limit_rejects_after_burst(make_pool):
 
 
 async def test_rate_buckets_are_bounded(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     for index in range(4100):
         pool._lease._rate_bucket(f"consumer-{index}")
     assert len(pool._lease._rate_buckets) == 4096
@@ -770,7 +770,7 @@ async def test_rate_buckets_are_bounded(make_pool):
 
 
 async def test_directed_acquire_reports_missing_and_unvalidated(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     with pytest.raises(ResourceNotFound):
         await pool.acquire(AcquireRequest(rid="missing"))
 
@@ -783,7 +783,7 @@ async def test_directed_acquire_reports_missing_and_unvalidated(make_pool):
 
 
 async def test_directed_acquire_reports_validating_resource(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "v-1", "host": "127.0.0.1"}], import_validate="none"
     )
@@ -802,7 +802,7 @@ async def test_directed_acquire_reports_validating_resource(make_pool):
 
 
 async def test_directed_acquire_reports_suspended_state(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool.admin.set_state(rid, target=ResourceState.SUSPENDED, reason="test")
 
@@ -811,7 +811,7 @@ async def test_directed_acquire_reports_suspended_state(make_pool):
 
 
 async def test_directed_acquire_returns_consumer_hold(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     first = await pool.acquire(AcquireRequest(consumer="c", rid=rid))
 
@@ -822,7 +822,7 @@ async def test_directed_acquire_returns_consumer_hold(make_pool):
 
 
 async def test_directed_acquire_busy_times_out(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     holder = await pool.acquire(AcquireRequest(consumer="a", rid=rid))
 
@@ -837,7 +837,7 @@ async def test_directed_acquire_busy_times_out(make_pool):
 
 
 async def test_preemption_revokes_lower_priority_holder(make_pool):
-    pool = make_pool(preemptible=True, preempt_threshold=5)
+    pool = (await make_pool(preemptible=True, preempt_threshold=5))
     [rid] = await seed(pool, n=1)
     seq = _seq(pool)
     low = await pool.acquire(AcquireRequest(consumer="low", priority=1))
@@ -851,7 +851,7 @@ async def test_preemption_revokes_lower_priority_holder(make_pool):
 
 @pytest.mark.parametrize("blocker", ["tags", "required_tag"])
 async def test_preemption_skips_unmatched_victims(make_pool, blocker):
-    pool = make_pool(preemptible=True, preempt_threshold=1)
+    pool = (await make_pool(preemptible=True, preempt_threshold=1))
     await seed(pool, n=1)
     low = await pool.acquire(AcquireRequest(consumer="low"))
     filters = (
@@ -869,7 +869,7 @@ async def test_preemption_skips_unmatched_victims(make_pool, blocker):
 
 
 async def test_preemption_skips_non_allocatable_victim(make_pool):
-    pool = make_pool(preemptible=True, preempt_threshold=1)
+    pool = (await make_pool(preemptible=True, preempt_threshold=1))
     [rid] = await seed(pool, n=1)
     low = await pool.acquire(AcquireRequest(consumer="low"))
     resource = await pool.storage.get(pool.name, rid)
@@ -889,7 +889,7 @@ async def test_preemption_skips_non_allocatable_victim(make_pool):
 
 
 async def test_preemption_revoke_failure_is_tolerated(make_pool, monkeypatch, caplog):
-    pool = make_pool(preemptible=True, preempt_threshold=1)
+    pool = (await make_pool(preemptible=True, preempt_threshold=1))
     await seed(pool, n=1)
     low = await pool.acquire(AcquireRequest(consumer="low"))
 
@@ -911,7 +911,7 @@ async def test_preemption_revoke_failure_is_tolerated(make_pool, monkeypatch, ca
 
 
 async def test_request_check_verdicts_are_cached(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     calls = {"n": 0}
 
@@ -928,7 +928,7 @@ async def test_request_check_verdicts_are_cached(make_pool, monkeypatch):
 
 
 async def test_request_check_error_becomes_fail(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
 
     async def exploding(resource, request):
@@ -940,7 +940,7 @@ async def test_request_check_error_becomes_fail(make_pool, monkeypatch):
 
 
 async def test_request_check_ban_takes_resource_out_of_service(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
 
     async def banning(resource, request):
@@ -955,7 +955,7 @@ async def test_request_check_ban_takes_resource_out_of_service(make_pool, monkey
 
 
 async def test_request_check_cache_is_swept(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     now = time.time()
     pool._lease._check_cache = {
@@ -976,7 +976,7 @@ async def test_request_check_cache_is_swept(make_pool, monkeypatch):
 
 
 async def test_commit_rejects_consumer_limit(make_pool):
-    pool = make_pool(max_leases_per_consumer=1)
+    pool = (await make_pool(max_leases_per_consumer=1))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -985,7 +985,7 @@ async def test_commit_rejects_consumer_limit(make_pool):
 
 
 async def test_commit_rejects_mutex_group_conflict(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     rids = await seed(pool, n=2)
     for rid in rids:
         await pool.admin.update(rid, mutex_group="g", reason="test")
@@ -997,7 +997,7 @@ async def test_commit_rejects_mutex_group_conflict(make_pool):
 
 
 async def test_acquire_cancelled_during_register_releases_slot_once(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     real_acquire = pool.storage.transition_acquire
     real_release = pool.storage.transition_release
@@ -1024,7 +1024,7 @@ async def test_acquire_cancelled_during_register_releases_slot_once(make_pool, m
 
 
 async def test_acquire_cancelled_during_state_notification_rolls_back(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
 
     async def cancelled(*args, **kwargs):
@@ -1037,7 +1037,7 @@ async def test_acquire_cancelled_during_state_notification_rolls_back(make_pool,
 
 
 async def test_acquire_cancelled_during_adapter_callback_rolls_back(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
 
     async def cancelled(*args, **kwargs):
@@ -1052,7 +1052,7 @@ async def test_acquire_cancelled_during_adapter_callback_rolls_back(make_pool, m
 
 
 async def test_acquire_cancelled_after_register_rolls_back(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
 
     def cancelled(self, lease, renew):
@@ -1065,7 +1065,7 @@ async def test_acquire_cancelled_after_register_rolls_back(make_pool, monkeypatc
 
 
 async def test_register_backend_unavailable_fail_closed(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
 
     async def down(*args, **kwargs):
@@ -1078,7 +1078,7 @@ async def test_register_backend_unavailable_fail_closed(make_pool, monkeypatch):
 
 
 async def test_register_backend_unavailable_fail_open_degrades(make_pool, monkeypatch):
-    pool = make_pool(fail_open=True)
+    pool = (await make_pool(fail_open=True))
     [rid] = await seed(pool, n=1)
     seq = _seq(pool)
 
@@ -1096,7 +1096,7 @@ async def test_register_backend_unavailable_fail_open_degrades(make_pool, monkey
 
 
 async def test_register_unexpected_error_rolls_back(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
 
     async def broken(*args, **kwargs):
@@ -1110,7 +1110,7 @@ async def test_register_unexpected_error_rolls_back(make_pool, monkeypatch):
 
 @pytest.mark.parametrize("mode", ["lease", "stateless"])
 async def test_on_acquire_hook_errors_are_guarded(make_pool, monkeypatch, mode):
-    pool = make_pool(acquire_mode=mode)
+    pool = (await make_pool(acquire_mode=mode))
     await seed(pool, n=1)
 
     async def boom(resource, lease):
@@ -1126,7 +1126,7 @@ async def test_on_acquire_hook_errors_are_guarded(make_pool, monkeypatch, mode):
 
 
 async def test_affinity_history_is_bounded(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     for index in range(66):
         pool._lease._record_affinity("c", f"r-{index}")
     assert len(pool._lease.affinity["c"]) == 64
@@ -1140,7 +1140,7 @@ async def test_affinity_history_is_bounded(make_pool):
 
 
 async def test_stateless_memory_is_bounded(make_pool):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     oldest = None
     for index in range(2050):
         lease = Lease.new(pool.name, f"r-{index}")
@@ -1155,7 +1155,7 @@ async def test_stateless_memory_is_bounded(make_pool):
 
 
 async def test_skip_reasons_cover_every_blocker(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     rids = await seed(pool, n=2)
     now = time.time()
     service = pool._lease
@@ -1219,7 +1219,7 @@ async def test_skip_reasons_cover_every_blocker(make_pool):
 
 
 async def test_exhausted_message_reports_unvalidated(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     await pool.upsert(
         [{"id": "new-1", "host": "127.0.0.1"}], import_validate="none"
@@ -1233,7 +1233,7 @@ async def test_exhausted_message_reports_unvalidated(make_pool):
 
 
 async def test_exhausted_message_lists_filters_and_truncation(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=2)
     monkeypatch.setattr(pool._lease, "_SKIP_SCAN_LIMIT", 1)
 
@@ -1250,7 +1250,7 @@ async def test_exhausted_message_lists_filters_and_truncation(make_pool, monkeyp
 
 
 async def test_acquire_explains_running_validate_job(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "new-1", "host": "127.0.0.1"}], import_validate="none"
     )
@@ -1267,7 +1267,7 @@ async def test_acquire_explains_running_validate_job(make_pool, monkeypatch):
 
 
 async def test_acquire_reports_validating_counts(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "v-1", "host": "127.0.0.1"}], import_validate="none"
     )
@@ -1286,7 +1286,7 @@ async def test_acquire_reports_validating_counts(make_pool):
 
 
 async def test_active_validate_job_skips_finished_jobs(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     now = time.time()
     base = {
         "pool": pool.name,
@@ -1312,7 +1312,7 @@ async def test_active_validate_job_skips_finished_jobs(make_pool):
 
 
 async def test_consumer_limit_short_circuits_skip_reasons(make_pool):
-    pool = make_pool(max_leases_per_consumer=1)
+    pool = (await make_pool(max_leases_per_consumer=1))
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 

@@ -46,8 +46,8 @@ class SessionAdapter(ResourceAdapter[SessionResource]):
 from purser import Purser
 
 ps = Purser()  # 默认 bundle_mode="rollback"、无 fairness，高级流程全关
-accounts = ps.create_pool(name="accounts", kind="account", acquire_mode="lease")
-proxies = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease")
+accounts = await ps.create_pool(name="accounts", kind="account", acquire_mode="lease")
+proxies = await ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease")
 
 await accounts.upsert(
     records=[

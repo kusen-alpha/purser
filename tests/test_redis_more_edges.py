@@ -52,7 +52,7 @@ def _purser(sqlite_path: str, redis_url: str | None = None) -> Purser:
         sqlite_path=sqlite_path,
         redis_url=redis_url or URL,
     )
-    ps.register_adapter(FakeChecker())
+    ps._register_adapter(FakeChecker())
     return ps
 
 
@@ -81,7 +81,7 @@ async def test_redis_ids_and_token_index_self_heal_after_expiry():
 async def test_redis_use_limit_expiry_reclaim_on_restart(tmp_path):
     path = str(tmp_path / "ul.db")
     ps = _purser(path)
-    pool = ps.create_pool("ul", "fakecheck", max_slots=1, lease_ttl=1.0)
+    pool = await ps.create_pool("ul", "fakecheck", max_slots=1, lease_ttl=1.0)
     await ps.start()
     await pool.upsert(
         [{"id": "r0", "host": "10.1.1.1", "port": 7000}],
@@ -105,7 +105,7 @@ async def test_redis_use_limit_expiry_reclaim_on_restart(tmp_path):
         await ps.close()
 
         ps2 = _purser(path)
-        pool2 = ps2.create_pool("ul", "fakecheck", max_slots=1, lease_ttl=1.0)
+        pool2 = await ps2.create_pool("ul", "fakecheck", max_slots=1, lease_ttl=1.0)
         try:
             await pool2.start()  # restart reconcile reclaims the orphaned slot
             res = await pool2.get("r0")
@@ -127,7 +127,7 @@ async def test_redis_use_limit_expiry_reclaim_on_restart(tmp_path):
 async def test_redis_register_failure_rolls_back_slot(tmp_path):
     path = str(tmp_path / "rb.db")
     ps_bad = _purser(path)
-    pool_bad = ps_bad.create_pool("rb", "fakecheck", max_slots=1)
+    pool_bad = await ps_bad.create_pool("rb", "fakecheck", max_slots=1)
     await ps_bad.start()
     await pool_bad.upsert(
         [{"id": "r0", "host": "2.2.2.2", "port": 80}],
@@ -153,7 +153,7 @@ async def test_redis_register_failure_rolls_back_slot(tmp_path):
 
     # The same storage recovers cleanly once coordination is reachable again.
     ps_good = _purser(path)
-    pool_good = ps_good.create_pool("rb", "fakecheck", max_slots=1)
+    pool_good = await ps_good.create_pool("rb", "fakecheck", max_slots=1)
     await ps_good.start()
     try:
         lease = await pool_good.acquire(
@@ -172,7 +172,7 @@ async def test_redis_register_failure_rolls_back_slot(tmp_path):
 async def test_redis_partial_orphan_reconcile_real(tmp_path, shared_backend_harness):
     path = str(tmp_path / "po.db")
     ps_a = _purser(path)
-    pool_a = ps_a.create_pool("shared", "fakecheck", max_slots=2, lease_ttl=30.0)
+    pool_a = await ps_a.create_pool("shared", "fakecheck", max_slots=2, lease_ttl=30.0)
     await ps_a.start()
     await pool_a.upsert(
         [{"id": "r0", "host": "3.3.3.3", "port": 443}],
@@ -181,7 +181,7 @@ async def test_redis_partial_orphan_reconcile_real(tmp_path, shared_backend_harn
     lease_a = await pool_a.acquire(AcquireRequest(consumer="a", slots=1, timeout=1.0))
 
     ps_b = _purser(path)
-    pool_b = ps_b.create_pool("shared", "fakecheck", max_slots=2, lease_ttl=30.0)
+    pool_b = await ps_b.create_pool("shared", "fakecheck", max_slots=2, lease_ttl=30.0)
     await ps_b.start()
     lease_b = await pool_b.acquire(AcquireRequest(consumer="b", slots=1, timeout=1.0))
     try:
@@ -194,7 +194,7 @@ async def test_redis_partial_orphan_reconcile_real(tmp_path, shared_backend_harn
         ]
 
         ps_c = _purser(path)
-        pool_c = ps_c.create_pool("shared", "fakecheck", max_slots=2, lease_ttl=30.0)
+        pool_c = await ps_c.create_pool("shared", "fakecheck", max_slots=2, lease_ttl=30.0)
         try:
             await pool_c.start()  # restart reconcile aligns to the live lease
             res = await pool_c.get("r0")

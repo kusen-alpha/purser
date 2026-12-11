@@ -36,9 +36,9 @@ async def _harness(*, bundle_mode="rollback", bundle_fairness=None, **kwargs):
         bundle_fairness=bundle_fairness,
         **kwargs,
     )
-    ps.register_adapter(SimpleAdapter())
-    accounts = ps.create_pool("accounts", "sim")
-    proxies = ps.create_pool("proxies", "sim")
+    (await ps.register_adapter(SimpleAdapter()))
+    accounts = (await ps.create_pool("accounts", "sim"))
+    proxies = (await ps.create_pool("proxies", "sim"))
     await accounts.upsert(
         [
             {"id": "a1", "region": "us"},
@@ -313,9 +313,9 @@ async def test_two_phase_match_survives_deterministic_order():
 async def test_fairness_max_per_consumer_and_release():
     fairness = BundleFairness(max_per_consumer=1, wait=False, per_pool_headroom=0)
     ps = Purser(maintenance_enabled=False, bundle_fairness=fairness)
-    ps.register_adapter(SimpleAdapter())
-    accounts = ps.create_pool("accounts", "sim")
-    proxies = ps.create_pool("proxies", "sim")
+    (await ps.register_adapter(SimpleAdapter()))
+    accounts = (await ps.create_pool("accounts", "sim"))
+    proxies = (await ps.create_pool("proxies", "sim"))
     await accounts.upsert(
         [{"id": "a1"}, {"id": "a2"}, {"id": "a3"}],
         import_validate="on_import",
@@ -385,9 +385,9 @@ async def test_fairness_wait_releases_on_release():
 async def test_fairness_marker_cleared_on_rollback():
     fairness = BundleFairness(max_per_consumer=1, wait=False, per_pool_headroom=0)
     ps = Purser(maintenance_enabled=False, bundle_fairness=fairness)
-    ps.register_adapter(SimpleAdapter())
-    accounts = ps.create_pool("accounts", "sim")
-    proxies = ps.create_pool("proxies", "sim")
+    (await ps.register_adapter(SimpleAdapter()))
+    accounts = (await ps.create_pool("accounts", "sim"))
+    proxies = (await ps.create_pool("proxies", "sim"))
     await accounts.upsert(
         [{"id": "a1", "region": "us"}], import_validate="on_import"
     )
@@ -505,9 +505,9 @@ async def test_fairness_distributed_poll_wakes_on_foreign_release():
         bundle_fairness=fairness,
         bundle_gc_interval=3600.0,
     )
-    ps.register_adapter(SimpleAdapter())
-    accounts = ps.create_pool("accounts", "sim")
-    proxies = ps.create_pool("proxies", "sim")
+    (await ps.register_adapter(SimpleAdapter()))
+    accounts = (await ps.create_pool("accounts", "sim"))
+    proxies = (await ps.create_pool("proxies", "sim"))
     await accounts.upsert(
         [{"id": "a1"}, {"id": "a2"}], import_validate="on_import"
     )
@@ -733,9 +733,9 @@ async def test_two_phase_redis_coordination_end_to_end():
         bundle_mode="two_phase",
         bundle_gc_interval=3600.0,
     )
-    ps.register_adapter(SimpleAdapter())
-    accounts = ps.create_pool("accounts", "sim")
-    proxies = ps.create_pool("proxies", "sim")
+    (await ps.register_adapter(SimpleAdapter()))
+    accounts = (await ps.create_pool("accounts", "sim"))
+    proxies = (await ps.create_pool("proxies", "sim"))
     await accounts.upsert(
         [{"id": "a1"}], import_validate="on_import"
     )

@@ -109,7 +109,7 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        load_pools(ps)
+        await load_pools(ps)
         await ps.start()
         yield
         await ps.close()

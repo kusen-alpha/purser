@@ -40,7 +40,7 @@ adapter = load_adapter(spec)   # 等价于 import 后 MyAdapter(**kwargs)
 ```python
 from purser import AdapterSpec
 
-ps.register_adapter(adapter=AdapterSpec.of(MyAdapter, region="cn"))
+await ps.register_adapter(adapter=AdapterSpec.of(MyAdapter, region="cn"))
 ```
 
 `ProcessPurser` / `SyncProcessPurser` 的 `register_adapter()` 接受四类目标；`RemotePool` / `HttpPurser` 不暴露该方法：
@@ -77,7 +77,7 @@ class MyProxyAdapter(ProxyAdapter):
 - `kind` 必须全局唯一，不能与内置 `proxy` / `account` 或已注册条目重复。
 - 可以裸用 `@register_default_adapter`，也可以带构造参数。
 - `Purser(default_adapters=...)` 控制装载范围：`"global"`（默认）/ `"builtin"` / `"none"`。
-- 注意：覆盖内置 kind 不能用默认目录注册（会报重复）；请用实例级 `ps.register_adapter(...)` 覆盖。
+- 注意：覆盖内置 kind 不能用默认目录注册（会报重复）；请用实例级 `await ps.register_adapter(...)` 覆盖。
 
 ## 与服务模式的关系
 

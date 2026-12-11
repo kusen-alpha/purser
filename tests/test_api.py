@@ -132,7 +132,7 @@ def test_backup_restore_roundtrip(make_client):
     assert "restore" in {item["action"] for item in audit["entries"]}
     backup_audit = src.get("/audit", params={"action": "backup"}, headers=head).json()
     assert backup_audit["entries"][0]["detail"]["resources"] == 2
-    assert dst_ps.get_pool("p1", default=None) is not None
+    assert dst_ps._get_pool("p1", default=None) is not None
 
 
 def test_health_and_ready(make_client):
@@ -348,7 +348,7 @@ def test_patch_pool_config_hot_applies(make_client):
         headers=head,
     )
     assert resp.status_code == 200
-    pool = ps.get_pool("px")
+    pool = ps._get_pool("px")
     assert pool.cfg.allocator == "rotate"
     assert pool._allocator.name == "rotate"
     # Invalid knob values are rejected with 422, not 500.
@@ -639,7 +639,7 @@ def test_pool_delete_requires_force_and_no_active_leases(make_client):
     removed = client.delete("/pools/px", params={"force": "true"}, headers=head)
     assert removed.status_code == 200
     assert removed.json()["removed"] == 1
-    assert ps.get_pool("px", default=None) is None
+    assert ps._get_pool("px", default=None) is None
     assert client.get("/pools/px", headers=head).status_code == 404
 
 
@@ -748,7 +748,7 @@ def test_audit_and_event_cursor_pagination_keeps_backlog(make_client):
     head = auth("admin-key")
     client.post("/pools", json={"name": "px", "kind": "fakecheck"}, headers=head)
     for i in range(300):
-        ps.get_pool("px").bus.publish("probe_event", "px", rid=f"r{i}", data={"i": i})
+        ps._get_pool("px").bus.publish("probe_event", "px", rid=f"r{i}", data={"i": i})
         ps.audit.record(operator="t", action="probe", pool="px", detail={"i": i})
 
     seen: list[int] = []
@@ -1131,7 +1131,7 @@ def test_service_metrics_and_persistence(make_client, monkeypatch, tmp_path):
     # A fresh app on the same registry file restores the pool.
     client2, ps2 = make_client()
     assert client2.get("/pools", headers=head).json()["pools"][0]["name"] == "px"
-    restored = ps2.get_pool("px")
+    restored = ps2._get_pool("px")
     assert restored.cfg.secret_fields == ("token",)
     assert restored.cfg.weights.health == 1.3
     assert restored.cfg.quota_limit == 2

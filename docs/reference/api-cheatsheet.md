@@ -6,10 +6,10 @@
 
 | 任务 | Python | REST |
 | --- | --- | --- |
-| 列出池 | `ps.pools` / `ps.pool_names()` | `GET /pools` |
+| 列出池 | `ps.pools` / `await ps.pool_names()` | `GET /pools` |
 | 查看池统计 | `await pool.stats()` | `GET /pools/{pool}` |
-| 新建池 | `ps.create_pool(name, kind, **cfg)` | `POST /pools` |
-| 幂等取或建 | `ps.ensure_pool(...)` | `POST /pools/ensure`（HTTP 门面） |
+| 新建池 | `await ps.create_pool(name, kind, **cfg)` | `POST /pools` |
+| 幂等取或建 | `await ps.ensure_pool(...)` | `POST /pools/ensure`（HTTP 门面） |
 | 热更新配置 | `pool.reconfigure(**kw)`（同步） | `PATCH /pools/{pool}` |
 | 删除池 | `await ps.delete_pool(name, force=False)` | `DELETE /pools/{pool}?force=` |
 | 排空池 | `await pool.admin.drain(...)`（资源级） | `POST /pools/{pool}/drain` |
@@ -88,7 +88,7 @@ from purser import Purser, UsageOutcome
 
 async def main() -> None:
     ps = Purser()
-    pool = ps.create_pool(name="accounts", kind="account", acquire_mode="lease", lease_ttl=120)
+    pool = await ps.create_pool(name="accounts", kind="account", acquire_mode="lease", lease_ttl=120)
     await pool.upsert(records=[{"username": "alice"}])
 
     async with pool.lease(consumer="w1") as lease:

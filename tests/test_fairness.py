@@ -71,7 +71,7 @@ async def test_aging_promotes_a_long_waiting_waiter(make_pool, monkeypatch):
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 3600.0)
     monkeypatch.setattr(LeaseService, "_AGING_STEP", 0.02)
     monkeypatch.setattr(LeaseService, "_AGING_CAP", 5)
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     holder = await pool.acquire(AcquireRequest(consumer="holder"))
 
@@ -82,7 +82,7 @@ async def test_aging_promotes_a_long_waiting_waiter(make_pool, monkeypatch):
 async def test_priority_wins_before_aging_kicks_in(make_pool, monkeypatch):
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 3600.0)
     monkeypatch.setattr(LeaseService, "_AGING_STEP", 100.0)
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     holder = await pool.acquire(AcquireRequest(consumer="holder"))
 
@@ -93,7 +93,7 @@ async def test_boost_is_capped(make_pool, monkeypatch):
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 3600.0)
     monkeypatch.setattr(LeaseService, "_AGING_STEP", 0.01)
     monkeypatch.setattr(LeaseService, "_AGING_CAP", 2)
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     holder = await pool.acquire(AcquireRequest(consumer="holder"))
 

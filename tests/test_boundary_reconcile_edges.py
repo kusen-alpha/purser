@@ -95,7 +95,7 @@ async def test_reset_usage_draining_survives_with_slots(storage):
 
 
 async def test_reconcile_partial_orphan_aligns_to_live_lease(make_pool):
-    pool = make_pool("px", max_slots=2)
+    pool = (await make_pool("px", max_slots=2))
     [rid] = await seed(pool, n=1)
     lease_a = await pool.acquire(AcquireRequest(consumer="a", slots=1))
     lease_b = await pool.acquire(AcquireRequest(consumer="b", slots=1))
@@ -118,7 +118,7 @@ async def test_reconcile_partial_orphan_aligns_to_live_lease(make_pool):
 
 
 async def test_reconcile_full_orphan_resets_to_idle(make_pool):
-    pool = make_pool("px", max_slots=2)
+    pool = (await make_pool("px", max_slots=2))
     [rid] = await seed(pool, n=1)
     lease_a = await pool.acquire(AcquireRequest(consumer="a", slots=1))
     lease_b = await pool.acquire(AcquireRequest(consumer="b", slots=1))
@@ -136,7 +136,7 @@ async def test_reconcile_warns_only_for_memory_coordination(make_pool, caplog):
     coordination, but with memory coordination it can only mean a shard is
     owned by more than one instance, so reconcile must say so."""
 
-    pool = make_pool("px", max_slots=2)
+    pool = (await make_pool("px", max_slots=2))
     [rid] = await seed(pool, n=1)
     await pool.acquire(AcquireRequest(consumer="a", slots=1))
     await pool._coordination.flush(pool.name)
@@ -152,7 +152,7 @@ async def test_reconcile_warns_only_for_memory_coordination(make_pool, caplog):
 
 
 async def test_reconcile_draining_with_surviving_lease_not_archived(make_pool):
-    pool = make_pool("px", max_slots=1)
+    pool = (await make_pool("px", max_slots=1))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="a", slots=1))
     await pool.admin.drain(rid, operator="ops", reason="sunset")
@@ -171,7 +171,7 @@ async def test_reconcile_draining_with_surviving_lease_not_archived(make_pool):
 
 
 async def test_late_release_other_holder_slot_preserved(make_pool):
-    pool = make_pool("px", max_slots=2)
+    pool = (await make_pool("px", max_slots=2))
     [rid] = await seed(pool, n=1)
     lease_a = await pool.acquire(AcquireRequest(consumer="a", slots=1))
     lease_b = await pool.acquire(AcquireRequest(consumer="b", slots=1))
@@ -194,7 +194,7 @@ async def test_late_release_other_holder_slot_preserved(make_pool):
 
 
 async def test_waiter_cancel_stress_no_invalid_state_and_no_leak(make_pool):
-    pool = make_pool("px", max_slots=1)
+    pool = (await make_pool("px", max_slots=1))
     [rid] = await seed(pool, n=1)
     surprises: dict[str, Exception] = {}
 

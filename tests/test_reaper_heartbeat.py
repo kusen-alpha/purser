@@ -13,7 +13,7 @@ from purser.errors import LeaseLost
 
 
 async def test_watchdog_reaps_expired_lease(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await _seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="holder"))
     # Simulate a crashed holder: the lease expires without a release.
@@ -30,7 +30,7 @@ async def test_watchdog_reaps_expired_lease(make_pool):
 
 
 async def test_heartbeat_renewal_keeps_lease_alive(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await _seed(pool)
     lease = await pool.acquire(AcquireRequest(consumer="alive"))
     assert isinstance(await pool.renew(lease), float)
@@ -43,7 +43,7 @@ async def test_lease_lost_event_on_renew_rejection(make_pool, purser):
     await purser.start()
     seen: list[str] = []
     purser.bus.subscribe(lambda event: seen.append(event.type))
-    pool = make_pool()
+    pool = (await make_pool())
     await _seed(pool)
     lease = await pool.acquire(AcquireRequest(consumer="victim"))
     # Force the coordination plane to drop the lease, then renew fails.

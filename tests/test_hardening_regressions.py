@@ -60,7 +60,7 @@ def make_resource(rid: str, **kwargs: object) -> Resource:
 
 
 async def test_quota_reset_is_not_reapplied_within_same_day(make_pool):
-    pool = make_pool(quota_limit=1)
+    pool = (await make_pool(quota_limit=1))
     [rid] = await seed(pool, n=1)
 
     lease = await pool.acquire(
@@ -121,7 +121,7 @@ async def test_put_expected_version_guards_stale_writes(storage_kind, tmp_path):
 
 
 async def test_import_retries_after_stale_snapshot(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     snapshot = await pool.storage.get(pool.name, rid)
     assert snapshot is not None
@@ -231,10 +231,10 @@ def test_secret_codec_honours_key_id_and_rotation():
 
 def test_mysql_secret_fields_require_explicit_key():
     ps = Purser(storage="mysql", mysql_url="mysql://user:pass@localhost/db")
-    ps.register_adapter(FakeChecker())
+    ps._register_adapter(FakeChecker())
     try:
         with pytest.raises(BadConfig):
-            ps.create_pool(
+            ps._create_pool(
                 "p", "fakecheck", storage="mysql", secret_fields=("password",)
             )
     finally:
@@ -243,10 +243,10 @@ def test_mysql_secret_fields_require_explicit_key():
 
 def test_sqlite_storage_requires_explicit_path():
     ps = Purser(storage="sqlite")
-    ps.register_adapter(FakeChecker())
+    ps._register_adapter(FakeChecker())
     try:
         with pytest.raises(BadConfig):
-            ps.create_pool("p", "fakecheck")
+            ps._create_pool("p", "fakecheck")
     finally:
         ps.audit.close()
 
@@ -255,7 +255,7 @@ def test_sqlite_storage_requires_explicit_path():
 
 
 async def test_concurrent_release_returns_slots_once(make_pool):
-    pool = make_pool(max_slots=1)
+    pool = (await make_pool(max_slots=1))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     results = await asyncio.gather(
@@ -270,7 +270,7 @@ async def test_concurrent_release_returns_slots_once(make_pool):
 
 
 async def test_lost_lease_returns_storage_slots(make_pool):
-    pool = make_pool(max_slots=1)
+    pool = (await make_pool(max_slots=1))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c", use_limit=1))
     lease.used = 1
@@ -286,7 +286,7 @@ async def test_lost_lease_returns_storage_slots(make_pool):
 
 
 async def test_release_restores_token_when_storage_rejects(make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     real = pool.storage.transition_release
@@ -315,7 +315,7 @@ async def test_release_restores_token_when_storage_rejects(make_pool, monkeypatc
 
 
 async def test_set_state_rejects_unlisted_source(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "new-1", "host": "10.0.0.1", "port": 1}],
         import_validate="none",
@@ -332,7 +332,7 @@ async def test_set_state_rejects_unlisted_source(make_pool):
 
 
 async def test_admin_archive_from_idle(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool.admin.set_state(
         rid, target=ResourceState.ARCHIVED, operator="ops", reason="delete"
@@ -427,7 +427,7 @@ async def test_lease_events_do_not_leak_tokens(make_pool, purser):
     await purser.start()
     seen = []
     purser.bus.subscribe(lambda event: seen.append(event))
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.release(lease)
@@ -442,8 +442,8 @@ async def test_sse_filters_by_pool(make_client):
     client, ps = make_client()
     client.post("/pools", json={"name": "pa", "kind": "fakecheck"}, headers=HEAD)
     client.post("/pools", json={"name": "pb", "kind": "fakecheck"}, headers=HEAD)
-    ps.get_pool("pb").bus.publish("noise", "pb", rid="x")
-    ps.get_pool("pa").bus.publish("signal", "pa", rid="r1")
+    (await ps.get_pool("pb")).bus.publish("noise", "pb", rid="x")
+    (await ps.get_pool("pa")).bus.publish("signal", "pa", rid="r1")
 
     payloads: list[dict] = []
     finished = asyncio.Event()
@@ -612,16 +612,16 @@ async def test_default_coordination_shared_storage_start_warns_about_foreign_wri
         sqlite_path=sqlite_path,
         redis_client=client,
     )
-    first.register_adapter(FakeChecker())
-    second.register_adapter(FakeChecker())
+    (await first.register_adapter(FakeChecker()))
+    (await second.register_adapter(FakeChecker()))
     await first.start()
-    first_pool = first.create_pool("shared", "fakecheck")
+    first_pool = (await first.create_pool("shared", "fakecheck"))
     [rid] = await seed(first_pool, n=1)
     lease = await first_pool.acquire(AcquireRequest(consumer="c"))
     try:
         with caplog.at_level(logging.WARNING, logger="purser"):
             await second.start()
-            second_pool = second.create_pool("shared", "fakecheck")
+            second_pool = (await second.create_pool("shared", "fakecheck"))
             await second_pool._ensure_started("test")
         messages = [record.getMessage() for record in caplog.records]
         assert any(
@@ -655,13 +655,13 @@ async def test_cross_instance_idempotent_acquire_replays_shared_lease(
         sqlite_path=sqlite_path,
         redis_client=client,
     )
-    first.register_adapter(FakeChecker())
-    second.register_adapter(FakeChecker())
+    (await first.register_adapter(FakeChecker()))
+    (await second.register_adapter(FakeChecker()))
     await first.start()
-    first_pool = first.create_pool("shared", "fakecheck")
+    first_pool = (await first.create_pool("shared", "fakecheck"))
     rids = await seed(first_pool, n=2)
     await second.start()
-    second_pool = second.create_pool("shared", "fakecheck")
+    second_pool = (await second.create_pool("shared", "fakecheck"))
     # create_pool starts the pool on a background task whose startup reconcile
     # (grace=0) would otherwise race the acquire below from the other instance.
     await second_pool._ensure_started("test")
@@ -707,17 +707,17 @@ async def test_cross_instance_replayed_lease_is_heartbeaten_locally(
         sqlite_path=sqlite_path,
         redis_client=client,
     )
-    first.register_adapter(FakeChecker())
-    second.register_adapter(FakeChecker())
+    (await first.register_adapter(FakeChecker()))
+    (await second.register_adapter(FakeChecker()))
     await first.start()
-    first_pool = first.create_pool(
+    first_pool = (await first.create_pool(
         "shared", "fakecheck", lease_ttl=1.0, heartbeat_interval=0.02
-    )
+    ))
     [rid] = await seed(first_pool, n=1)
     await second.start()
-    second_pool = second.create_pool(
+    second_pool = (await second.create_pool(
         "shared", "fakecheck", lease_ttl=1.0, heartbeat_interval=0.02
-    )
+    ))
     # Let the joining pool's startup reconcile finish before the other
     # instance starts acquiring; otherwise they race on the shared storage.
     await second_pool._ensure_started("test")
@@ -765,13 +765,13 @@ async def test_cross_instance_revoke_invalidates_local_idempotency_replay(
         sqlite_path=sqlite_path,
         redis_client=client,
     )
-    first.register_adapter(FakeChecker())
-    second.register_adapter(FakeChecker())
+    (await first.register_adapter(FakeChecker()))
+    (await second.register_adapter(FakeChecker()))
     await first.start()
-    first_pool = first.create_pool("shared", "fakecheck")
+    first_pool = (await first.create_pool("shared", "fakecheck"))
     await seed(first_pool, n=2)
     await second.start()
-    second_pool = second.create_pool("shared", "fakecheck")
+    second_pool = (await second.create_pool("shared", "fakecheck"))
     # Wait out the joining pool's startup reconcile before acquiring on first.
     await second_pool._ensure_started("test")
     try:
@@ -822,13 +822,13 @@ async def test_concurrent_cross_instance_idempotency_does_not_double_acquire(
         sqlite_path=sqlite_path,
         redis_client=client,
     )
-    first.register_adapter(FakeChecker())
-    second.register_adapter(FakeChecker())
+    (await first.register_adapter(FakeChecker()))
+    (await second.register_adapter(FakeChecker()))
     await first.start()
-    first_pool = first.create_pool("shared", "fakecheck")
+    first_pool = (await first.create_pool("shared", "fakecheck"))
     rids = await seed(first_pool, n=2)
     await second.start()
-    second_pool = second.create_pool("shared", "fakecheck")
+    second_pool = (await second.create_pool("shared", "fakecheck"))
     # The paused acquire on first must not overlap second's startup reconcile.
     await second_pool._ensure_started("test")
     try:
@@ -861,7 +861,7 @@ async def test_concurrent_cross_instance_idempotency_does_not_double_acquire(
 async def test_idempotency_cache_write_failure_releases_acquired_lease(
     make_pool, monkeypatch
 ):
-    pool = make_pool(max_slots=1)
+    pool = (await make_pool(max_slots=1))
     [rid] = await seed(pool, n=1)
 
     async def fail_put(self, key, result):
@@ -879,7 +879,7 @@ async def test_idempotency_cache_write_failure_releases_acquired_lease(
 async def test_idempotency_cache_write_cancellation_releases_acquired_lease(
     make_pool, monkeypatch
 ):
-    pool = make_pool(max_slots=1)
+    pool = (await make_pool(max_slots=1))
     [rid] = await seed(pool, n=1)
     entered = asyncio.Event()
 
@@ -904,7 +904,7 @@ async def test_idempotency_cache_write_cancellation_releases_acquired_lease(
 async def test_idempotency_cache_write_failure_completes_inflight_waiters(
     make_pool, monkeypatch
 ):
-    pool = make_pool(max_slots=1)
+    pool = (await make_pool(max_slots=1))
     [rid] = await seed(pool, n=1)
     entered = asyncio.Event()
     proceed = asyncio.Event()
@@ -944,10 +944,10 @@ async def test_idempotency_claim_survives_slow_acquire(
         redis_client=client,
     )
     for ps in (first, second):
-        ps.register_adapter(FakeChecker())
+        await ps.register_adapter(FakeChecker())
         await ps.start()
-    first_pool = first.create_pool("shared", "fakecheck")
-    second_pool = second.create_pool("shared", "fakecheck")
+    first_pool = (await first.create_pool("shared", "fakecheck"))
+    second_pool = (await second.create_pool("shared", "fakecheck"))
     await seed(first_pool, n=1)
     first.idempotency.ttl = 1.1
     entered = asyncio.Event()
@@ -985,9 +985,9 @@ async def test_idempotency_claim_cancellation_after_commit_is_released(
         coordination="redis",
         redis_client=client,
     )
-    ps.register_adapter(FakeChecker())
+    (await ps.register_adapter(FakeChecker()))
     await ps.start()
-    pool = ps.create_pool("p", "fakecheck")
+    pool = (await ps.create_pool("p", "fakecheck"))
     await seed(pool, n=1)
     committed = asyncio.Event()
     proceed = asyncio.Event()

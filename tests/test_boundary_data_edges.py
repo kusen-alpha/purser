@@ -16,7 +16,7 @@ from purser.errors import BadConfig, LeaseLimitReached
 
 
 async def test_release_negative_used_rejected(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     with pytest.raises(BadConfig):
@@ -29,7 +29,7 @@ async def test_release_negative_used_rejected(make_pool):
 
 
 async def test_release_zero_used_is_noop(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     assert await pool.release(lease, used=0) is True
@@ -39,7 +39,7 @@ async def test_release_zero_used_is_noop(make_pool):
 
 
 async def test_use_limit_blocks_renewal(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     exhausted = await pool.acquire(AcquireRequest(consumer="a", use_limit=0))
     assert exhausted.rid == rid
@@ -59,7 +59,7 @@ async def test_use_limit_blocks_renewal(make_pool):
 
 
 async def test_top_up_rejects_nonpositive(make_pool):
-    pool = make_pool(usage_quota=1)
+    pool = (await make_pool(usage_quota=1))
     [rid] = await seed(pool, n=1)
     with pytest.raises(BadConfig):
         await pool.admin.top_up(rid, operator="ops", amount=0)
@@ -69,7 +69,7 @@ async def test_top_up_rejects_nonpositive(make_pool):
 
 
 async def test_update_rejects_bad_max_slots(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     with pytest.raises(BadConfig):
         await pool.admin.update(rid, operator="ops", reason="x", max_slots=0)
@@ -80,14 +80,14 @@ async def test_update_rejects_bad_max_slots(make_pool):
 
 
 async def test_empty_import_report(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     report = await pool.upsert([])
     assert report.imported == 0 and report.errors == [] and report.batch_id
     assert await pool.counts() == {s: 0 for s in ResourceState}
 
 
 async def test_drain_idempotent(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool.admin.drain(rid, operator="ops", reason="once")
     await pool.admin.drain(rid, operator="ops", reason="twice")  # no-op, no error
@@ -96,7 +96,7 @@ async def test_drain_idempotent(make_pool):
 
 
 async def test_restore_archived_requalifies(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.admin.drain(rid, operator="ops", reason="retire")
@@ -121,11 +121,11 @@ async def test_restart_partial_active_reconciled(tmp_path, storage_kind, coordin
             sqlite_path=path,
             redis_client=fakeredis.aioredis.FakeRedis() if coordination_kind == "redis" else None,
         )
-        ps.register_adapter(FakeChecker())
+        ps._register_adapter(FakeChecker())
         return ps
 
     ps1 = build()
-    pool = ps1.create_pool("px", "fakecheck", max_slots=2)
+    pool = await ps1.create_pool("px", "fakecheck", max_slots=2)
     await ps1.start()
     [rid] = await seed(pool, n=1)
     await pool.acquire(AcquireRequest(consumer="c"))  # ACTIVE: 1 of 2 slots used
@@ -135,7 +135,7 @@ async def test_restart_partial_active_reconciled(tmp_path, storage_kind, coordin
 
     ps2 = build()
     try:
-        pool2 = ps2.create_pool("px", "fakecheck", max_slots=2)
+        pool2 = await ps2.create_pool("px", "fakecheck", max_slots=2)
         await pool2.start()
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.IDLE

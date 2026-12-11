@@ -136,10 +136,10 @@ async def test_owned_lifecycle_is_idempotent_and_closed_after_close():
     await ps.start()  # second start is a no-op
     assert ps.started
 
-    ps.register_adapter({"path": "facade_adapters:FacadeAdapter"})
-    pool = ps.ensure_pool("devices", "facade")
-    assert ps.ensure_pool("devices", "facade") is pool
-    assert ps.get_pool("devices") is pool
+    (await ps.register_adapter({"path": "facade_adapters:FacadeAdapter"}))
+    pool = (await ps.ensure_pool("devices", "facade"))
+    assert (await ps.ensure_pool("devices", "facade")) is pool
+    assert (await ps.get_pool("devices")) is pool
 
     await ps.close()
     assert ps.closed and not ps.started

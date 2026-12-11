@@ -56,8 +56,8 @@ def _start_child(
             redis_url=redis_url,
             mysql_url=mysql_url,
         )
-        ps.register_adapter(FakeChecker())
-        ps.create_pool(pool_name, "fakecheck")
+        (await ps.register_adapter(FakeChecker()))
+        (await ps.create_pool(pool_name, "fakecheck"))
         try:
             await ps.start()
         except BaseException as exc:  # noqa: BLE001 - report the typed error
@@ -132,7 +132,7 @@ def _build(storage: str, coordination: str, *, sqlite_path=None, redis_url=None,
         redis_url=redis_url,
         mysql_url=mysql_url,
     )
-    ps.register_adapter(FakeChecker())
+    ps._register_adapter(FakeChecker())
     return ps
 
 
@@ -143,7 +143,7 @@ def _build(storage: str, coordination: str, *, sqlite_path=None, redis_url=None,
 async def test_memory_redis_second_process_rejected(tmp_path):
     pool_name = f"auth-redis-{uuid.uuid4().hex[:8]}"
     ps = _build("memory", "redis", redis_url=REDIS_URL)
-    ps.create_pool(pool_name, "fakecheck")
+    await ps.create_pool(pool_name, "fakecheck")
     await ps.start()
     try:
         code, out = _child(
@@ -176,7 +176,7 @@ async def test_memory_redis_second_process_rejected(tmp_path):
 async def test_memory_redis_different_pools_coexist(tmp_path):
     pool_name = f"auth-redis-a-{uuid.uuid4().hex[:8]}"
     ps = _build("memory", "redis", redis_url=REDIS_URL)
-    ps.create_pool(pool_name, "fakecheck")
+    await ps.create_pool(pool_name, "fakecheck")
     await ps.start()
     try:
         code, out = _child(
@@ -198,7 +198,7 @@ async def test_memory_redis_different_pools_coexist(tmp_path):
 async def test_sqlite_memory_second_process_rejected(tmp_path):
     db = str(tmp_path / "authority.db")
     ps = _build("sqlite", "memory", sqlite_path=db)
-    ps.create_pool("p", "fakecheck")
+    await ps.create_pool("p", "fakecheck")
     await ps.start()
     try:
         code, out = _child(
@@ -231,7 +231,7 @@ async def test_sqlite_memory_hardlink_alias_rejected(tmp_path):
     db = str(tmp_path / "authority.db")
     alias = str(tmp_path / "alias.db")
     ps = _build("sqlite", "memory", sqlite_path=db)
-    ps.create_pool("p", "fakecheck")
+    await ps.create_pool("p", "fakecheck")
     await ps.start()
     try:
         try:
@@ -279,7 +279,7 @@ async def test_sqlite_memory_lock_released_on_crash(tmp_path):
     assert out["ok"] is True
 
     ps = _build("sqlite", "memory", sqlite_path=db)
-    ps.create_pool("p", "fakecheck")
+    await ps.create_pool("p", "fakecheck")
     try:
         await ps.start()
     finally:
@@ -289,7 +289,7 @@ async def test_sqlite_memory_lock_released_on_crash(tmp_path):
 async def test_sqlite_memory_different_pools_coexist(tmp_path):
     db = str(tmp_path / "shared-file.db")
     ps = _build("sqlite", "memory", sqlite_path=db)
-    ps.create_pool("a", "fakecheck")
+    await ps.create_pool("a", "fakecheck")
     await ps.start()
     try:
         code, out = _child(
@@ -309,7 +309,7 @@ async def test_escape_hatch_allows_simulated_hosts(tmp_path, monkeypatch):
     monkeypatch.setenv("PURSER_ALLOW_SHARED_BACKENDS", "1")
     db = str(tmp_path / "harness.db")
     ps = _build("sqlite", "memory", sqlite_path=db)
-    ps.create_pool("p", "fakecheck")
+    await ps.create_pool("p", "fakecheck")
     await ps.start()
     try:
         code, out = _child(
@@ -330,7 +330,7 @@ async def test_escape_hatch_allows_simulated_hosts(tmp_path, monkeypatch):
 
 async def test_memory_memory_is_independent_not_shared(tmp_path):
     ps = _build("memory", "memory")
-    ps.create_pool("p", "fakecheck")
+    await ps.create_pool("p", "fakecheck")
     await ps.start()
     try:
         code, out = _child(
@@ -352,7 +352,7 @@ async def test_memory_memory_is_independent_not_shared(tmp_path):
 async def test_mysql_memory_second_process_rejected(tmp_path):
     pool_name = f"auth-mysql-{uuid.uuid4().hex[:8]}"
     ps = _build("mysql", "memory", mysql_url=MYSQL_URL)
-    ps.create_pool(pool_name, "fakecheck")
+    await ps.create_pool(pool_name, "fakecheck")
     await ps.start()
     try:
         code, out = _child(

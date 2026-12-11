@@ -73,7 +73,7 @@ def summarize(lease: LeaseView) -> dict:
 | `delete_pool(name, *, force=False, operator="system")` | 删除 |
 | `start()` / `close()` | 生命周期 |
 
-`Purser`、`ThreadPurser`、`ProcessPurser` 共享这组方法。`ProcessPurser` 的 `delete_pool` 通过 IPC 在调度进程执行；阻塞版 `SyncPurser` / `SyncProcessPurser` 的管理面同名同步。`HttpPurser` / `SyncHttpPurser` 不满足完整 `PurserProtocol`：它们没有本地 `adapters` / `pools`，池管理方法也涉及网络 I/O；共用方法名不代表签名或运行时归属相同。
+`Purser`、`ThreadPurser`、`ProcessPurser` 共享这组方法，且都是协程（调用处用 `await`）；阻塞版 `SyncPurser` / `SyncProcessPurser` 的管理面同名同步。`HttpPurser` / `SyncHttpPurser` 不满足完整 `PurserProtocol`：它们没有本地 `adapters` / `pools`，池管理方法也涉及网络 I/O；共用方法名不代表签名或运行时归属相同。
 
 ## 能力差异
 

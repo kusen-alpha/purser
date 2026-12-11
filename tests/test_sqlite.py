@@ -70,8 +70,8 @@ async def test_purser_restart_reconciles_orphan_leases(tmp_path):
         sqlite_path=db,
         audit_path=db,
     )
-    ps1.register_adapter(FakeChecker())
-    pool = ps1.create_pool("px", "fakecheck")
+    (await ps1.register_adapter(FakeChecker()))
+    pool = (await ps1.create_pool("px", "fakecheck"))
     await ps1.start()
     await pool.upsert(
         [{"id": "r1", "host": "10.0.0.1", "port": 8080, "tags": ["us"]}],
@@ -90,8 +90,8 @@ async def test_purser_restart_reconciles_orphan_leases(tmp_path):
         audit_path=db,
     )
     try:
-        ps2.register_adapter(FakeChecker())
-        pool2 = ps2.create_pool("px", "fakecheck")
+        (await ps2.register_adapter(FakeChecker()))
+        pool2 = (await ps2.create_pool("px", "fakecheck"))
         await pool2.start()  # runs _reconcile_leases
         res = await pool2.get("r1")
         # Master data is accurate; orphaned slots were returned on start.
@@ -120,11 +120,11 @@ async def test_redis_coordination_survives_restart(tmp_path):
             sqlite_path=db,
             redis_client=redis,
         )
-        ps.register_adapter(FakeChecker())
+        ps._register_adapter(FakeChecker())
         return ps
 
     ps1 = build()
-    pool = ps1.create_pool("px", "fakecheck")
+    pool = await ps1.create_pool("px", "fakecheck")
     await ps1.start()
     await pool.upsert(
         [{"id": "r1", "host": "10.0.0.1", "port": 8080}],
@@ -135,7 +135,7 @@ async def test_redis_coordination_survives_restart(tmp_path):
 
     ps2 = build()
     try:
-        pool2 = ps2.create_pool("px", "fakecheck")
+        pool2 = await ps2.create_pool("px", "fakecheck")
         await pool2.start()
         # The lease is still alive in redis, so reconciliation keeps the slot.
         res = await pool2.get("r1")

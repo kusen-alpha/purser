@@ -32,14 +32,14 @@ from purser.local.errors import remote_error
 
 
 async def test_async_release_accepts_wire_outcome(purser, make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, 1)
     lease = await pool.acquire()
     assert await pool.release(lease, outcome="captcha") is True
 
 
 async def test_async_release_rejects_unknown_outcome(purser, make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, 1)
     lease = await pool.acquire()
     try:
@@ -228,7 +228,7 @@ async def test_connect_exposes_an_async_pool_facade():
 
 
 async def test_async_lease_matches_lease_view(purser, make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, 1)
     lease = await pool.acquire()
     try:

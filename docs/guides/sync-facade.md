@@ -1,6 +1,6 @@
 # 同步 Purser
 
-`SyncPurser` 把异步内核包装成阻塞 API，供同步代码、线程池任务或旧框架使用。它不是“复制一份实现”，而是在独立线程里运行同一个内核。
+`SyncPurser` 把异步内核包装成阻塞 API，供同步代码、线程池任务或旧框架使用。它不是“复制一份实现”，而是在独立线程里运行同一个内核。`SyncThreadPurser` 是它的子类，仅用于命名配对：`ThreadPurser` 的阻塞视图，行为完全一致。
 
 需要连接远程 `purser serve` 时，使用 `SyncHttpPurser`：它也在专属事件循环线程中运行异步 HTTP 客户端，但不会在本机创建资源池内核。安装 `httpx` 后即可 `from purser import SyncHttpPurser`；同步事件迭代器会跨线程交付事件，`close()` 会取消订阅并关闭连接。
 
@@ -122,7 +122,8 @@ ps.close()                  # 幂等；关闭后调用其他方法抛 RuntimeErr
 | --- | --- |
 | `Purser(...)` | `SyncPurser(...)` |
 | `await ps.start()` / `await ps.close()` | `ps.start()` / `ps.close()` |
-| `ps.create_pool(...)` | `ps.create_pool(...)` → `SyncPool` |
+| `await ps.create_pool(...)` | `ps.create_pool(...)` → `SyncPool` |
+| `await ps.register_adapter(...)` | `ps.register_adapter(...)` |
 | `async with pool.lease(req) as lease` | `with pool.lease(req) as lease` |
 | `await pool.acquire(req)` | `pool.acquire(req)` → `SyncLease` |
 | `await pool.acquire_many(n, ...)` | `pool.acquire_many(n, ...)` → `SyncBatchLease` |

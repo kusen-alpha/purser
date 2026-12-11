@@ -46,7 +46,7 @@ def task(seed: int, address) -> str:
 
 async def main() -> None:
     async with ProcessPurser(storage="sqlite", sqlite_path="purser.db") as ps:
-        pool = ps.create_pool(name="proxies", kind="proxy")
+        pool = await ps.create_pool(name="proxies", kind="proxy")
         await pool.upsert(records=[
             {"id": "p1", "host": "1.2.3.4", "port": 8080},
             {"id": "p2", "host": "5.6.7.8", "port": 3128},
@@ -81,7 +81,7 @@ lease / release / upsert / stats / admin...
 ```python
 # 异步 worker：每进程缓存的 attach 门面
 ps = ProcessPurser.worker(address)
-pool = ps.ensure_pool(name="proxies", kind="proxy")
+pool = await ps.ensure_pool(name="proxies", kind="proxy")
 async with pool.lease(req=AcquireRequest(consumer="w1")) as lease:
     ...
 ```

@@ -16,7 +16,7 @@ async def _slots(pool, rid: str) -> int:
 
 
 async def test_stateless_mode_returns_stateless_lease(make_pool):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     [rid] = await seed(pool, n=1)
 
     lease = await pool.acquire(AcquireRequest(consumer="c"))
@@ -29,7 +29,7 @@ async def test_stateless_mode_returns_stateless_lease(make_pool):
 
 
 async def test_lease_mode_returns_plain_lease(make_pool):
-    pool = make_pool(acquire_mode="lease")
+    pool = (await make_pool(acquire_mode="lease"))
     await seed(pool, n=1)
 
     lease = await pool.acquire(AcquireRequest(consumer="c"))
@@ -40,7 +40,7 @@ async def test_lease_mode_returns_plain_lease(make_pool):
 
 
 async def test_stateless_renew_is_local_only(make_pool, monkeypatch):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     [rid] = await seed(pool, n=1)
     renewals: list[str] = []
 
@@ -69,7 +69,7 @@ async def test_stateless_renew_is_local_only(make_pool, monkeypatch):
 
 
 async def test_stateless_release_reports_feedback_and_is_idempotent(make_pool):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     [rid] = await seed(pool, n=1)
 
     lease = await pool.acquire(AcquireRequest(consumer="c"))
@@ -89,7 +89,7 @@ async def test_stateless_release_reports_feedback_and_is_idempotent(make_pool):
 
 
 async def test_stateless_renew_still_enforces_use_limit(make_pool):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     await seed(pool, n=1)
 
     lease = await pool.acquire(AcquireRequest(consumer="c", use_limit=1))
@@ -113,7 +113,7 @@ def test_remote_and_http_leases_read_tracked_flag():
 
 
 async def test_stateless_lease_lifecycle_is_bound(make_pool):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     [rid] = await seed(pool, n=1)
 
     lease = await pool.acquire(AcquireRequest(consumer="c"))
@@ -125,7 +125,7 @@ async def test_stateless_lease_lifecycle_is_bound(make_pool):
 
 
 async def test_mark_used_counts_locally_and_enforces_use_limit(make_pool):
-    pool = make_pool(acquire_mode="lease")
+    pool = (await make_pool(acquire_mode="lease"))
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c", use_limit=2))
 

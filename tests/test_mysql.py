@@ -167,8 +167,8 @@ async def test_purser_end_to_end_restart_reconcile(tmp_path):
         mysql_url=MYSQL_URL,
         audit_path=audit,
     )
-    ps1.register_adapter(FakeChecker())
-    p1 = ps1.create_pool(pool, "fakecheck")
+    (await ps1.register_adapter(FakeChecker()))
+    p1 = (await ps1.create_pool(pool, "fakecheck"))
     await ps1.start()
     await p1.upsert(
         [{"id": "r1", "host": "10.0.0.1", "port": 8080}], import_validate="on_import"
@@ -185,8 +185,8 @@ async def test_purser_end_to_end_restart_reconcile(tmp_path):
         audit_path=audit,
     )
     try:
-        ps2.register_adapter(FakeChecker())
-        p2 = ps2.create_pool(pool, "fakecheck")
+        (await ps2.register_adapter(FakeChecker()))
+        p2 = (await ps2.create_pool(pool, "fakecheck"))
         await p2.start()  # reconciliation returns orphaned slots to IDLE
         res = await p2.get("r1")
         assert res is not None and res.state is ResourceState.IDLE

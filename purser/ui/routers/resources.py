@@ -57,7 +57,7 @@ def build(ctx: UiContext) -> APIRouter:
         offset: int = 0,
     ) -> dict[str, Any]:
         ctx.require(request, write=False)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         if limit < 1 or limit > 1000:
             raise HTTPException(status_code=422, detail="limit must be in 1..1000")
         if offset < 0:
@@ -111,7 +111,7 @@ def build(ctx: UiContext) -> APIRouter:
     ) -> dict[str, Any]:
         ctx.require(request, write=False)
         role = ctx.role(request) or "public"
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         resource = await pool.get(rid)
         if resource is None:
             raise ApiError(
@@ -131,7 +131,7 @@ def build(ctx: UiContext) -> APIRouter:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         key = idempotency_key
         if key:
             cached = await ps.idempotency.aget(key)
@@ -165,7 +165,7 @@ def build(ctx: UiContext) -> APIRouter:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         key = f"generate:{pool_name}:{idempotency_key}" if idempotency_key else None
         if key:
             cached = await ps.idempotency.aget(key)
@@ -195,7 +195,7 @@ def build(ctx: UiContext) -> APIRouter:
         body: dict[str, Any] = Body(...),  # noqa: B008
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         payload = body.get("payload")
         if payload is not None and not isinstance(payload, dict):
             raise HTTPException(status_code=422, detail="payload must be an object")
@@ -274,7 +274,7 @@ def build(ctx: UiContext) -> APIRouter:
         body: dict[str, Any] | None = Body(None),  # noqa: B008
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         resource = await pool.get(rid)
         if resource is None:
             raise ApiError(

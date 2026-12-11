@@ -22,6 +22,7 @@ from purser import (
     SyncProcessPurser,
     SyncPurser,
     SyncRemotePool,
+    SyncThreadPurser,
     ThreadPool,
     ThreadPurser,
 )
@@ -37,6 +38,7 @@ _MANAGEMENT = (
     Purser,
     ThreadPurser,
     SyncPurser,
+    SyncThreadPurser,
     ProcessPurser,
     SyncProcessPurser,
 )
@@ -148,17 +150,27 @@ def test_management_facades_share_the_same_calls(cls: type) -> None:
     assert isinstance(inspect.getattr_static(cls, "pools"), property)
 
 
-def test_management_calls_are_synchronous_and_lifecycle_is_not() -> None:
+def test_management_syntax_is_prefix_determined() -> None:
+    # Unprefixed facades are awaitable end to end; Sync* facades block.
     for cls in (Purser, ThreadPurser, ProcessPurser):
         for name in ("register_adapter", "create_pool", "ensure_pool", "get_pool"):
-            assert not inspect.iscoroutinefunction(getattr(cls, name)), name
+            assert inspect.iscoroutinefunction(getattr(cls, name)), name
         for name in ("delete_pool", "start", "close"):
             assert inspect.iscoroutinefunction(getattr(cls, name)), name
 
-    # Sync facades block on the loop thread / IPC: nothing is awaitable.
-    for cls in (SyncPurser, SyncProcessPurser):
-        for name in ("create_pool", "delete_pool", "start", "close"):
+    for cls in (SyncPurser, SyncThreadPurser, SyncProcessPurser):
+        for name in ("register_adapter", "create_pool", "ensure_pool", "get_pool"):
             assert not inspect.iscoroutinefunction(getattr(cls, name)), name
+        for name in ("delete_pool", "start", "close"):
+            assert not inspect.iscoroutinefunction(getattr(cls, name)), name
+
+
+def test_sync_thread_purser_is_the_blocking_thread_purser_pair() -> None:
+    assert issubclass(SyncThreadPurser, SyncPurser)
+    sync = SyncThreadPurser()
+    thread = ThreadPurser(sync=sync)
+    assert thread.sync is sync
+    assert thread.owned is False
 
 
 def test_renew_signature_is_uniform() -> None:
@@ -176,13 +188,13 @@ def test_missing_sentinel_is_stable() -> None:
 
 
 async def test_stats_covers_every_pool_stats_key(purser: Purser) -> None:
-    pool = purser.ensure_pool("contract-stats", "fakecheck")
+    pool = (await purser.ensure_pool("contract-stats", "fakecheck"))
     stats = await pool.stats()
     assert set(PoolStats.__annotations__) <= set(stats)
 
 
 async def test_builtin_pools_satisfy_the_protocol(purser: Purser) -> None:
-    pool = purser.ensure_pool("contract-protocol", "fakecheck")
+    pool = (await purser.ensure_pool("contract-protocol", "fakecheck"))
     assert isinstance(pool, PoolProtocol)
     assert isinstance(purser, PurserProtocol)
 
@@ -192,12 +204,15 @@ def test_lease_objects_expose_native_lifecycle() -> None:
     from purser.http.client import HttpLease
     from purser.local.client import RemoteLease, SyncRemoteLease
     from purser.sync_primitives import SyncLease
+    from purser.thread import ThreadLease
 
     # Each lease follows the paradigm of the facade that hands it out: async
     # facades yield awaitable leases, sync facades yield blocking ones, so no
     # call site ever needs a maybe-await helper.
     assert inspect.iscoroutinefunction(Lease.renew)
     assert inspect.iscoroutinefunction(Lease.release)
+    assert inspect.iscoroutinefunction(ThreadLease.renew)
+    assert inspect.iscoroutinefunction(ThreadLease.release)
     assert inspect.iscoroutinefunction(HttpLease.renew)
     assert inspect.iscoroutinefunction(HttpLease.release)
     assert inspect.iscoroutinefunction(RemoteLease.renew)
@@ -213,7 +228,7 @@ async def test_embedded_lease_release_returns_slots(make_pool) -> None:
 
     from purser import AcquireRequest
 
-    pool = make_pool(acquire_mode="lease")
+    pool = (await make_pool(acquire_mode="lease"))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="contract"))
 

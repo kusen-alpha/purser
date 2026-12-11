@@ -1,10 +1,10 @@
 """Async facade over the thread-owned kernel (:class:`~purser.sync.SyncPurser`).
 
-``ThreadPurser`` keeps the calling convention of the other facades — synchronous
-management calls and an asynchronous pool data plane — while the kernel itself
-runs in ``SyncPurser``'s dedicated event-loop thread.  Multiple caller threads
-and event loops can share one ``ThreadPurser``; every call is marshalled to the
-kernel thread, so no loop-bound object leaks out.
+``ThreadPurser`` keeps the caller syntax of every unprefixed facade: management
+calls, pool operations and lease lifecycle methods are all awaitable.  The
+kernel itself runs in ``SyncPurser``'s dedicated event-loop thread.  Multiple
+caller threads and event loops can share one ``ThreadPurser``; every call is
+marshalled to the kernel thread, so no loop-bound object leaks out.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from purser.sync import SyncLease, SyncPool, SyncPurser
 
 _T = TypeVar("_T")
 
-__all__ = ["ThreadPool", "ThreadPurser"]
+__all__ = ["SyncThreadPurser", "ThreadLease", "ThreadPool", "ThreadPurser"]
 
 
 class _ThreadPoolAdmin:
@@ -57,6 +57,48 @@ class _ThreadPoolAdmin:
             operator=operator,
             **kwargs,
         )
+
+
+class ThreadLease(SyncLease[ResourceT]):
+    """Awaitable lease view over a ``SyncLease`` from the kernel thread."""
+
+    __slots__ = ()
+
+    @classmethod
+    def _from_sync(cls, lease: SyncLease[ResourceT]) -> ThreadLease[ResourceT]:
+        return cls(
+            lease._owner,
+            lease._sync_pool,
+            lease._lease,
+            lease._payload,
+            lease._resource,
+        )
+
+    async def expired(self, now: float | None = None) -> bool:
+        return await asyncio.to_thread(super().expired, now)
+
+    async def renew(self, *, used: int | None = None) -> float:
+        return await asyncio.to_thread(super().renew, used=used)
+
+    async def mark_used(self, n: int = 1) -> int:
+        return await asyncio.to_thread(super().mark_used, n)
+
+    async def release(
+        self,
+        *,
+        outcome: Any = None,
+        used: int | None = None,
+        latency_ms: float | None = None,
+    ) -> bool:
+        return await asyncio.to_thread(
+            super().release,
+            outcome=outcome,
+            used=used,
+            latency_ms=latency_ms,
+        )
+
+    async def ban(self, *, reason: str) -> bool:
+        return await asyncio.to_thread(super().ban, reason=reason)
 
 
 class ThreadPool(Generic[ResourceT]):
@@ -103,10 +145,11 @@ class ThreadPool(Generic[ResourceT]):
 
         return await asyncio.to_thread(self._pool.stats)
 
-    async def acquire(self, req: Any = None, **kwargs: Any) -> SyncLease[ResourceT]:
+    async def acquire(self, req: Any = None, **kwargs: Any) -> ThreadLease[ResourceT]:
         """Acquire one lease; the call blocks a worker thread, not the loop."""
 
-        return await asyncio.to_thread(self._pool.acquire, req, **kwargs)
+        lease = await asyncio.to_thread(self._pool.acquire, req, **kwargs)
+        return ThreadLease._from_sync(lease)
 
     async def release(
         self,
@@ -131,7 +174,7 @@ class ThreadPool(Generic[ResourceT]):
     @asynccontextmanager
     async def lease(
         self, req: Any = None, **kwargs: Any
-    ) -> AsyncIterator[SyncLease[ResourceT]]:
+    ) -> AsyncIterator[ThreadLease[ResourceT]]:
         """Acquire now and always release at block exit."""
 
         lease = await self.acquire(req, **kwargs)
@@ -154,7 +197,7 @@ class ThreadPurser:
     def __init__(self, *, sync: SyncPurser | None = None, **kwargs: Any) -> None:
         if sync is not None and kwargs:
             raise BadConfig("pass either sync= or SyncPurser kwargs, not both")
-        self._sync = sync if sync is not None else SyncPurser(**kwargs)
+        self._sync = sync if sync is not None else SyncThreadPurser(**kwargs)
         self._owned = sync is None
         self._closed = False
 
@@ -177,11 +220,11 @@ class ThreadPurser:
     def closed(self) -> bool:
         return self._closed or bool(self._sync.closed)
 
-    def register_adapter(self, adapter: Any) -> None:
-        self._sync.register_adapter(adapter)
+    async def register_adapter(self, adapter: Any) -> None:
+        await asyncio.to_thread(self._sync.register_adapter, adapter)
 
     @overload
-    def create_pool(
+    async def create_pool(
         self,
         name: str,
         kind: type[ResourceAdapter[ResourceT]],
@@ -192,7 +235,7 @@ class ThreadPurser:
     ) -> ThreadPool[ResourceT]: ...
 
     @overload
-    def create_pool(
+    async def create_pool(
         self,
         name: str,
         kind: str,
@@ -202,7 +245,7 @@ class ThreadPurser:
         **overrides: Any,
     ) -> ThreadPool[Any]: ...
 
-    def create_pool(
+    async def create_pool(
         self,
         name: str,
         kind: str | type[ResourceAdapter[Any]],
@@ -211,14 +254,18 @@ class ThreadPurser:
         profile: Any = None,
         **overrides: Any,
     ) -> ThreadPool[Any]:
-        return ThreadPool(
-            self._sync.create_pool(
-                name, kind, config=config, profile=profile, **overrides
-            )
+        pool = await asyncio.to_thread(
+            self._sync.create_pool,
+            name,
+            kind,
+            config=config,
+            profile=profile,
+            **overrides,
         )
+        return ThreadPool(pool)
 
     @overload
-    def ensure_pool(
+    async def ensure_pool(
         self,
         name: str,
         kind: type[ResourceAdapter[ResourceT]],
@@ -229,7 +276,7 @@ class ThreadPurser:
     ) -> ThreadPool[ResourceT]: ...
 
     @overload
-    def ensure_pool(
+    async def ensure_pool(
         self,
         name: str,
         kind: str,
@@ -239,7 +286,7 @@ class ThreadPurser:
         **overrides: Any,
     ) -> ThreadPool[Any]: ...
 
-    def ensure_pool(
+    async def ensure_pool(
         self,
         name: str,
         kind: str | type[ResourceAdapter[Any]],
@@ -250,22 +297,26 @@ class ThreadPurser:
     ) -> ThreadPool[Any]:
         """Return pool ``name``, creating it with ``kind`` when absent."""
 
-        return ThreadPool(
-            self._sync.ensure_pool(
-                name, kind, config=config, profile=profile, **overrides
-            )
+        pool = await asyncio.to_thread(
+            self._sync.ensure_pool,
+            name,
+            kind,
+            config=config,
+            profile=profile,
+            **overrides,
         )
+        return ThreadPool(pool)
 
     @overload
-    def get_pool(self, name: str, *, default: _T) -> ThreadPool[Any] | _T: ...
+    async def get_pool(self, name: str, *, default: _T) -> ThreadPool[Any] | _T: ...
 
     @overload
-    def get_pool(self, name: str, *, default: Any = MISSING) -> ThreadPool[Any]: ...
+    async def get_pool(self, name: str, *, default: Any = MISSING) -> ThreadPool[Any]: ...
 
-    def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
+    async def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
         """Return an existing pool, or ``default`` / raise ``PoolNotFound``."""
 
-        result = self._sync.get_pool(name, default=default)
+        result = await asyncio.to_thread(self._sync.get_pool, name, default=default)
         if not isinstance(result, SyncPool):
             return result
         return ThreadPool(result)
@@ -276,8 +327,8 @@ class ThreadPurser:
 
         return {name: ThreadPool(pool) for name, pool in self._sync.pools.items()}
 
-    def pool_names(self) -> list[str]:
-        return [str(name) for name in self._sync.pool_names()]
+    async def pool_names(self) -> list[str]:
+        return await asyncio.to_thread(self._sync.pool_names)
 
     async def delete_pool(
         self, name: str, *, force: bool = False, operator: str = "system"
@@ -307,3 +358,11 @@ class ThreadPurser:
 
     def __repr__(self) -> str:
         return f"ThreadPurser(owned={self._owned}, started={self.started})"
+
+
+class SyncThreadPurser(SyncPurser):
+    """Blocking twin of :class:`ThreadPurser`.
+
+    Same engine and thread-safety as :class:`SyncPurser`; the name states the
+    pairing: ``ThreadPurser`` is the async view, this is the blocking view.
+    """

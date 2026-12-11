@@ -18,8 +18,8 @@ from purser.errors import NotStarted, PoolExhausted
 
 async def test_runtime_ops_auto_start_management_ops_do_not():
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(FakeChecker())
-    pool = ps.create_pool("proxies", "fakecheck")
+    (await ps.register_adapter(FakeChecker()))
+    pool = (await ps.create_pool("proxies", "fakecheck"))
     try:
         assert ps.started is False and pool.started is False
         # Management plane stays usable for offline preloading.
@@ -53,8 +53,8 @@ async def test_runtime_ops_auto_start_management_ops_do_not():
 
 async def test_pool_created_after_start_is_immediately_usable():
     async with Purser(maintenance_enabled=False) as ps:
-        ps.register_adapter(FakeChecker())
-        pool = ps.create_pool("proxies", "fakecheck")
+        await ps.register_adapter(FakeChecker())
+        pool = await ps.create_pool("proxies", "fakecheck")
         await pool.upsert(
             [{"id": "p1", "host": "1.1.1.1", "port": 8080}],
             import_validate="on_import",
@@ -67,7 +67,7 @@ async def test_pool_created_after_start_is_immediately_usable():
 
 
 async def test_close_fails_inflight_waiters_promptly(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     holder = await pool.acquire(AcquireRequest(consumer="holder"))
     assert holder.rid == rid
@@ -85,7 +85,7 @@ async def test_close_fails_acquire_parked_before_enqueue(make_pool, monkeypatch)
     """An acquire still in its pre-queue checks when close() runs must not
     resume onto closed storage; it should surface PoolExhausted."""
 
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     await pool.acquire(AcquireRequest(consumer="holder"))
 
@@ -128,7 +128,7 @@ async def test_reap_survives_failing_on_expire():
 
 
 async def test_concurrent_duplicate_maintenance_safe(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool._validation.on_failure(rid, "flaky", operator="system")
     res = await pool.get(rid)
@@ -153,7 +153,7 @@ async def test_concurrent_duplicate_maintenance_safe(make_pool):
 
 
 async def test_allow_duplicate_second_lease_same_consumer(make_pool):
-    pool = make_pool(max_slots=2)
+    pool = (await make_pool(max_slots=2))
     [rid] = await seed(pool, n=1)
     first = await pool.acquire(AcquireRequest(consumer="c"))
     second = await pool.acquire(

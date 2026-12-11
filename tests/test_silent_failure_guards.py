@@ -14,7 +14,7 @@ from purser.facade.bundle import BundleService
 
 
 async def test_acquire_many_rollback_failure_is_logged(purser, make_pool, monkeypatch, caplog):
-    pool = make_pool("p")
+    pool = (await make_pool("p"))
     await seed(pool, n=2)
 
     real_acquire = pool.acquire
@@ -50,7 +50,7 @@ async def test_bundle_member_release_failure_is_logged(caplog):
 
 
 async def test_guard_error_scheduling_failure_is_logged(purser, make_pool, monkeypatch, caplog):
-    pool = make_pool("p")
+    pool = (await make_pool("p"))
 
     def no_loop():
         raise RuntimeError("no running loop")

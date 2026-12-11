@@ -109,7 +109,7 @@ class Reconciler:
         if operation == "maintenance" and request.get("action") == "ban":
             from purser.core.state import ResourceState
 
-            pool = self.ctx.purser.get_pool(self.ctx.name)
+            pool = await self.ctx.purser.get_pool(self.ctx.name)
             resource = await self.ctx.storage.get(
                 self.ctx.name, str(request["rid"])
             )

@@ -6,20 +6,21 @@
 
 ## 导入面
 
-顶层 `purser` 只保留主路径（38 项）：
+顶层 `purser` 只保留主路径（40 项）：
 
 ```python
 from purser import (
     # Purser 与资源池
-    Purser, ResourcePool, EmbeddedPurser,
+    Purser, ResourcePool,
     # 请求、租约与资源
     AcquireRequest, Lease, StatelessLease, BatchLease, UsageOutcome,
     Resource, ResourceAdapter, ProxyResource, AccountResource, PayloadField,
     HealthReport, ImportReport, CheckVerdict, ResourceState,
     # 配置
     PoolConfig, POOL_PROFILES,
-    # 同步与同机多进程
-    SyncPurser, SyncPool, SyncLease,
+    # 同步、同机多进程与跨线程
+    SyncPurser, SyncThreadPurser, SyncPool, SyncLease,
+    ThreadPurser, ThreadLease,
     ProcessPurser, SyncProcessPurser, RemotePool, SyncRemotePool,
     connect, connect_sync, LocalScheduler,
     # HTTP 客户端（需安装 httpx）
@@ -73,8 +74,8 @@ class MyAdapter(ResourceAdapter[MyResource]):
 
 async def main() -> None:
     async with Purser() as ps:
-        ps.register_adapter(MyAdapter())
-        pool = ps.create_pool(name="demo", kind="my-kind")
+        await ps.register_adapter(MyAdapter())
+        pool = await ps.create_pool(name="demo", kind="my-kind")
 
         await pool.upsert(
             records=[{"id": "r1", "tags": ["us"]}],

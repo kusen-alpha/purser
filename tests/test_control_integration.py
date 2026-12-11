@@ -33,10 +33,10 @@ async def control_instances(tmp_path, monkeypatch):
                 sqlite_path=db,
                 redis_client=fakeredis.aioredis.FakeRedis(server=server),
             )
-            purser.register_adapter(FakeChecker())
+            (await purser.register_adapter(FakeChecker()))
             instances.append(purser)
-        first = instances[0].ensure_pool("shared", "fakecheck", max_leases_per_consumer=1)
-        second = instances[1].ensure_pool("shared", "fakecheck", max_leases_per_consumer=1)
+        first = await instances[0].ensure_pool("shared", "fakecheck", max_leases_per_consumer=1)
+        second = await instances[1].ensure_pool("shared", "fakecheck", max_leases_per_consumer=1)
         monkeypatch.delenv("PURSER_ALLOW_SHARED_BACKENDS")
         await asyncio.gather(*(instance.start() for instance in instances))
         await seed(first, n=2)

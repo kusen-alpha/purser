@@ -30,10 +30,10 @@ PROXIES = [
 async def build_pool() -> Purser:
     ps = Purser()
     # 探针目标是适配器实例配置，不是池配置
-    ps.register_adapter(
+    await ps.register_adapter(
         adapter=ProxyAdapter(probe_targets=["https://example.com"], timeout=8.0)
     )
-    pool = ps.create_pool(
+    pool = await ps.create_pool(
         name="proxies",
         kind="proxy",
         acquire_mode="lease",   # 本教程用到槽位、消费者上限与归还，显式启用租约模式
@@ -129,7 +129,7 @@ from purser import PoolExhausted
 
 async def crawl_all(urls: list[str], workers: int = 8) -> None:
     ps = await build_pool()
-    pool = ps.get_pool(name="proxies")
+    pool = await ps.get_pool(name="proxies")
     sem = asyncio.Semaphore(workers)
 
     async def one(i: int, url: str) -> None:

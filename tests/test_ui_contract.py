@@ -49,7 +49,7 @@ class _UiChecker(ResourceAdapter):
 @pytest.fixture
 def client() -> TestClient:
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(_UiChecker())
+    ps._register_adapter(_UiChecker())
     # Enter the context so the app lifespan runs (ps.start()).
     with TestClient(create_app(ps), client=("127.0.0.1", 12345)) as client:
         yield client
@@ -623,7 +623,7 @@ def test_console_extended_console_flow(client: TestClient):
 
 def test_sse_stream_emits_published_events():
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(_UiChecker())
+    ps._register_adapter(_UiChecker())
     config = uvicorn.Config(
         create_app(ps), host="127.0.0.1", port=0, log_level="error"
     )

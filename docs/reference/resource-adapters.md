@@ -27,7 +27,7 @@
 ```python
 from purser import ProxyAdapter
 
-ps.register_adapter(
+await ps.register_adapter(
     adapter=ProxyAdapter(
         probe_targets=["http://example.com:80", "https://example.com:443"],
         timeout=8.0,
@@ -64,7 +64,7 @@ ps.register_adapter(
 ```python
 from purser import AccountAdapter
 
-ps.register_adapter(adapter=AccountAdapter())
+await ps.register_adapter(adapter=AccountAdapter())
 ```
 
 ### 字段

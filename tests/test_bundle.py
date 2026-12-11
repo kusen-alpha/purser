@@ -61,9 +61,9 @@ class SimpleAdapter(ResourceAdapter):
 
 async def _harness():
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(SimpleAdapter())
-    accounts = ps.create_pool("accounts", "sim")
-    proxies = ps.create_pool("proxies", "sim")
+    (await ps.register_adapter(SimpleAdapter()))
+    accounts = (await ps.create_pool("accounts", "sim"))
+    proxies = (await ps.create_pool("proxies", "sim"))
     await accounts.upsert(
         [{"id": "a1", "region": "us"}, {"id": "a2", "region": "eu"}],
         import_validate="on_import",
@@ -334,8 +334,8 @@ class SessionAdapter(ResourceAdapter):
 
 async def test_composite_resource_covers_fixed_binding():
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(SessionAdapter())
-    pool = ps.create_pool("sessions", "session")
+    (await ps.register_adapter(SessionAdapter()))
+    pool = (await ps.create_pool("sessions", "session"))
     await pool.upsert(
         [
             {
@@ -388,9 +388,9 @@ def test_sync_bundle_acquire_release():
 
 async def test_rest_bundle_field():
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(SimpleAdapter())
-    accounts = ps.create_pool("accounts", "sim")
-    proxies = ps.create_pool("proxies", "sim")
+    (await ps.register_adapter(SimpleAdapter()))
+    accounts = (await ps.create_pool("accounts", "sim"))
+    proxies = (await ps.create_pool("proxies", "sim"))
     await accounts.upsert(
         [{"id": "a1", "region": "us"}], import_validate="on_import"
     )

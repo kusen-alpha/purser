@@ -14,7 +14,7 @@ from purser.errors import BadConfig, LeaseLost, PoolExhausted
 
 
 async def test_acquire_many_honors_requested_slots(make_pool):
-    pool = make_pool(max_slots=4)
+    pool = (await make_pool(max_slots=4))
     [rid] = await seed(pool, n=1)
     batch = await pool.acquire_many(2, req=AcquireRequest(slots=2))
     assert [lease.slots for lease in batch] == [2, 2]
@@ -27,7 +27,7 @@ async def test_acquire_many_honors_requested_slots(make_pool):
 
 
 async def test_acquire_many_atomic_rollback_with_slots(make_pool):
-    pool = make_pool(max_slots=2)
+    pool = (await make_pool(max_slots=2))
     [rid] = await seed(pool, n=1)
     with pytest.raises(PoolExhausted):
         await pool.acquire_many(2, req=AcquireRequest(slots=2), timeout=0.1)
@@ -37,7 +37,7 @@ async def test_acquire_many_atomic_rollback_with_slots(make_pool):
 
 
 async def test_acquire_slots_exceeding_capacity_times_out(make_pool):
-    pool = make_pool(max_slots=1)
+    pool = (await make_pool(max_slots=1))
     [rid] = await seed(pool, n=1)
     with pytest.raises(PoolExhausted):
         await pool.acquire(AcquireRequest(slots=2, timeout=0.1))
@@ -46,7 +46,7 @@ async def test_acquire_slots_exceeding_capacity_times_out(make_pool):
 
 
 async def test_mixed_slot_waiters_no_starvation(make_pool):
-    pool = make_pool(max_slots=3)
+    pool = (await make_pool(max_slots=3))
     [rid] = await seed(pool, n=1)
     h1 = await pool.acquire(AcquireRequest(consumer="h1", slots=2))
     h2 = await pool.acquire(AcquireRequest(consumer="h2", slots=1))  # pool is FULL
@@ -78,7 +78,7 @@ async def test_mixed_slot_waiters_no_starvation(make_pool):
 
 
 async def test_query_limit_zero_and_counts_consistency(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=3)
     assert await pool.query(limit=0) == []
     counts = await pool.counts()
@@ -86,7 +86,7 @@ async def test_query_limit_zero_and_counts_consistency(make_pool):
 
 
 async def test_import_over_existing_preserves_state_usage(make_pool):
-    pool = make_pool(usage_quota=1)
+    pool = (await make_pool(usage_quota=1))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.release(lease, used=1)
@@ -113,7 +113,7 @@ def test_pool_config_rejects_nan_inf():
 
 
 async def test_release_rejects_bad_outcome_type(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     with pytest.raises(BadConfig):
@@ -124,7 +124,7 @@ async def test_release_rejects_bad_outcome_type(make_pool):
 
 
 async def test_renew_after_release_raises_lost(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.release(lease)
@@ -133,7 +133,7 @@ async def test_renew_after_release_raises_lost(make_pool):
 
 
 async def test_concurrent_import_same_records_no_duplicates(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     records = [{"id": "r1", "host": "1.1.1.1", "port": 80}]
     await asyncio.gather(
         pool.upsert(records), pool.upsert(records)
@@ -143,7 +143,7 @@ async def test_concurrent_import_same_records_no_duplicates(make_pool):
 
 
 async def test_force_revoke_clears_consumer_hold(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool.acquire(AcquireRequest(consumer="c"))
     await pool.admin.force_revoke(rid, operator="ops", reason="kick")
@@ -159,9 +159,9 @@ async def test_force_revoke_clears_consumer_hold(make_pool):
 
 
 async def test_move_then_acquire_from_target(make_pool, purser):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
-    target = purser.ensure_pool("target", "fakecheck")
+    target = (await purser.ensure_pool("target", "fakecheck"))
     moved = await pool.admin.move(rid, target, operator="ops", reason="migrate")
     assert moved.id == rid
     lease = await target.acquire(AcquireRequest(consumer="c"))

@@ -33,7 +33,7 @@ def build(ctx: UiContext) -> APIRouter:
     ) -> dict[str, Any]:
         ctx.require(request, write=True)
 
-        def do() -> dict[str, Any]:
+        async def do() -> dict[str, Any]:
             name = body.get("name")
             kind = body.get("kind")
             if not name or not kind:
@@ -47,7 +47,7 @@ def build(ctx: UiContext) -> APIRouter:
                     profile = embedded
             config = clean_pool_config(raw_config)
             try:
-                pool = ps.create_pool(
+                pool = await ps.create_pool(
                     name, kind, config=config, profile=profile
                 )
             except PoolExists as exc:
@@ -72,7 +72,7 @@ def build(ctx: UiContext) -> APIRouter:
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
 
-        def do() -> dict[str, Any]:
+        async def do() -> dict[str, Any]:
             name = body.get("name")
             kind = body.get("kind")
             if not name or not kind:
@@ -84,9 +84,9 @@ def build(ctx: UiContext) -> APIRouter:
                 embedded = raw_config.pop("profile", None)
                 if profile is None:
                     profile = embedded
-            existing = ps.get_pool(name, default=None)
+            existing = await ps.get_pool(name, default=None)
             try:
-                pool = ps.ensure_pool(
+                pool = await ps.ensure_pool(
                     name,
                     kind,
                     config=clean_pool_config(raw_config),
@@ -115,7 +115,7 @@ def build(ctx: UiContext) -> APIRouter:
     @router.get("/pools/{pool_name}", response_model=None)
     async def pool_stats(request: Request, pool_name: str) -> PoolStats:
         ctx.require(request, write=False)
-        return await ctx.pool_of(pool_name).stats()
+        return await (await ctx.pool_of(pool_name)).stats()
 
     @router.patch("/pools/{pool_name}", response_model=None)
     async def update_pool(
@@ -124,7 +124,7 @@ def build(ctx: UiContext) -> APIRouter:
         body: dict[str, Any] = Body(...),  # noqa: B008
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         raw = body["config"] if "config" in body else body
         # Unchanged immutable knobs from a stats() round-trip are dropped by
         # the parser; a real change raises BadConfig -> 422.
@@ -154,7 +154,7 @@ def build(ctx: UiContext) -> APIRouter:
         force: bool = False,
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        ctx.pool_of(pool_name)
+        await ctx.pool_of(pool_name)
         try:
             result = await ps.delete_pool(pool_name, force=force, operator=operator)
         except PurserError as exc:

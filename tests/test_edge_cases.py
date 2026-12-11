@@ -20,7 +20,7 @@ async def test_waiter_timeout_leaves_no_stale_waiter(make_pool, monkeypatch):
     # A serve tick can sweep the cancelled handle between the timeout and the
     # assertion; releases serve inline, so the tick only adds nondeterminism.
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 3600.0)
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     holder = await pool.acquire(AcquireRequest(consumer="holder"))
     assert holder.rid == rid
@@ -35,7 +35,7 @@ async def test_waiter_timeout_leaves_no_stale_waiter(make_pool, monkeypatch):
 
 
 async def test_directed_acquire_bad_state(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool.admin.ban(rid, operator="ops", reason="edge")
     with pytest.raises(BadState):
@@ -53,7 +53,7 @@ async def test_directed_acquire_bad_state(make_pool):
     ],
 )
 async def test_usage_outcome_side_effects(make_pool, outcome):
-    pool = make_pool(cooldown_after_release=0.0)
+    pool = (await make_pool(cooldown_after_release=0.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c", target="site.com"))
     await pool.release(lease, outcome=outcome)
@@ -85,12 +85,12 @@ async def test_usage_outcome_side_effects(make_pool, outcome):
 
 
 async def test_move_and_update_rejected_while_busy(make_pool, purser):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     with pytest.raises(BadState):
         await pool.admin.update(rid, operator="ops", reason="x", tags=frozenset())
-    target = purser.ensure_pool("target", "fakecheck")
+    target = (await purser.ensure_pool("target", "fakecheck"))
     with pytest.raises(BadState):
         await pool.admin.move(rid, target, operator="ops", reason="x")
     await pool.release(lease)
@@ -102,7 +102,7 @@ async def test_move_and_update_rejected_while_busy(make_pool, purser):
 
 
 async def test_expired_lease_reconciled_by_clock(make_pool):
-    pool = make_pool(lease_ttl=0.3)
+    pool = (await make_pool(lease_ttl=0.3))
     [rid] = await seed(pool, n=1)
     await pool.acquire(AcquireRequest(consumer="clock"))
     await asyncio.sleep(0.6)
@@ -129,13 +129,13 @@ async def test_two_instances_shared_sqlite_redis_no_oversell(
             sqlite_path=path,
             redis_url=REAL_REDIS_URL,
         )
-        ps.register_adapter(FakeChecker())
+        ps._register_adapter(FakeChecker())
         return ps
 
     ps1, ps2 = build(), build()
     try:
-        p1 = ps1.create_pool("shared", "fakecheck")
-        p2 = ps2.create_pool("shared", "fakecheck")
+        p1 = await ps1.create_pool("shared", "fakecheck")
+        p2 = await ps2.create_pool("shared", "fakecheck")
         await ps1.start()
         await ps2.start()
         await p1.upsert(
@@ -157,7 +157,7 @@ async def test_two_instances_shared_sqlite_redis_no_oversell(
 
 
 async def test_double_close_safe(purser, make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.release(lease)
@@ -177,8 +177,8 @@ async def test_restart_batch_import_background_drained(tmp_path, storage_kind, c
         sqlite_path=path,
         redis_client=fakeredis.aioredis.FakeRedis() if coordination_kind == "redis" else None,
     )
-    ps1.register_adapter(FakeChecker())
-    pool = ps1.create_pool("px", "fakecheck")
+    (await ps1.register_adapter(FakeChecker()))
+    pool = (await ps1.create_pool("px", "fakecheck"))
     report = await pool.upsert(
         [{"id": f"r{i}", "host": "1.1.1.1", "port": i} for i in range(4)],
         import_validate="batch",
@@ -193,9 +193,9 @@ async def test_restart_batch_import_background_drained(tmp_path, storage_kind, c
         sqlite_path=path,
         redis_client=fakeredis.aioredis.FakeRedis() if coordination_kind == "redis" else None,
     )
-    ps2.register_adapter(FakeChecker())
+    (await ps2.register_adapter(FakeChecker()))
     try:
-        pool2 = ps2.create_pool("px", "fakecheck")
+        pool2 = (await ps2.create_pool("px", "fakecheck"))
         assert len(await pool2.query()) == 4
     finally:
         await ps2.close()

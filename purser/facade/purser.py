@@ -122,7 +122,7 @@ def _resolve_adapter(
             )
         return kind_name, adapter
     adapter = kind()
-    purser.register_adapter(adapter)
+    purser._register_adapter(adapter)
     return kind_name, adapter
 
 
@@ -249,7 +249,7 @@ class Purser:
 
     # -- plugins / pools ---------------------------------------------------
 
-    def register_adapter(self, adapter: ResourceAdapter) -> None:
+    def _register_adapter(self, adapter: ResourceAdapter) -> None:
         self._ensure_process()
         kind = adapter.kind
         clashes = sorted(
@@ -267,6 +267,11 @@ class Purser:
         except BaseException:
             self._isolation.release_many([identity[0]])
             raise
+
+    async def register_adapter(self, adapter: ResourceAdapter) -> None:
+        """Register an adapter for this instance."""
+
+        self._register_adapter(adapter)
 
     def _pool_isolation_entries(
         self, cfg: PoolConfig, adapter: ResourceAdapter[Any]
@@ -339,7 +344,7 @@ class Purser:
         raise BadConfig(f"unknown coordination {cfg.coordination!r}")
 
     @overload
-    def create_pool(
+    async def create_pool(
         self,
         name: str,
         kind: type[ResourceAdapter[ResourceT]],
@@ -350,7 +355,7 @@ class Purser:
     ) -> ResourcePool[ResourceT]: ...
 
     @overload
-    def create_pool(
+    async def create_pool(
         self,
         name: str,
         kind: str,
@@ -360,7 +365,7 @@ class Purser:
         **overrides: Any,
     ) -> ResourcePool[Any]: ...
 
-    def create_pool(
+    def _create_pool(
         self,
         name: str,
         kind: str | type[ResourceAdapter[Any]],
@@ -374,12 +379,12 @@ class Purser:
         Pass the adapter class to bind the pool's resource type statically;
         an unregistered kind is registered on the spot::
 
-            pool = ps.create_pool("local", LocalAdapter)
+            pool = await ps.create_pool("local", LocalAdapter)
 
         A kind string stays available for fully dynamic setups::
 
-            ps.create_pool("proxies", "proxy", lease_ttl=120)
-            ps.create_pool("proxies", "proxy", profile="validated")
+            await ps.create_pool("proxies", "proxy", lease_ttl=120)
+            await ps.create_pool("proxies", "proxy", profile="validated")
 
         ``defaults`` (instance storage/coordination) → ``profile`` → ``config``
         → keyword ``overrides``; later sources win.
@@ -441,17 +446,35 @@ class Purser:
         pool.bus.publish("pool_created", name)
         return pool
 
-    @overload
-    def get_pool(self, name: str, *, default: _T) -> ResourcePool[Any] | _T: ...
+    async def create_pool(
+        self,
+        name: str,
+        kind: str | type[ResourceAdapter[Any]],
+        *,
+        config: PoolConfig | Mapping[str, Any] | None = None,
+        profile: str | Mapping[str, Any] | None = None,
+        **overrides: Any,
+    ) -> ResourcePool[Any]:
+        """Create a pool and return its handle.
+
+        ``pool = await ps.create_pool("proxies", "proxy")``
+        """
+
+        return self._create_pool(
+            name, kind, config=config, profile=profile, **overrides
+        )
 
     @overload
-    def get_pool(self, name: str, *, default: Any = MISSING) -> ResourcePool[Any]: ...
+    async def get_pool(self, name: str, *, default: _T) -> ResourcePool[Any] | _T: ...
 
-    def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
+    @overload
+    async def get_pool(self, name: str, *, default: Any = MISSING) -> ResourcePool[Any]: ...
+
+    def _get_pool(self, name: str, *, default: Any = MISSING) -> Any:
         """Return an existing pool, or ``default`` / raise ``PoolNotFound``.
 
-        ``ps.get_pool("proxies")``               -> existing pool, else ``PoolNotFound``
-        ``ps.get_pool("proxies", default=None)`` -> existing pool, else ``None``
+        ``await ps.get_pool("proxies")``               -> existing pool, else ``PoolNotFound``
+        ``await ps.get_pool("proxies", default=None)`` -> existing pool, else ``None``
         """
 
         self._ensure_process()
@@ -462,13 +485,18 @@ class Purser:
             raise PoolNotFound(f"pool {name!r} does not exist")
         return default
 
-    def pool(self, name: str) -> ResourcePool[Any]:
+    async def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
+        """Return an existing pool, or ``default`` / raise ``PoolNotFound``."""
+
+        return self._get_pool(name, default=default)
+
+    async def pool(self, name: str) -> ResourcePool[Any]:
         """Return one registered pool; raises ``PoolNotFound`` when absent."""
 
-        return self.get_pool(name)
+        return await self.get_pool(name)
 
     @overload
-    def ensure_pool(
+    async def ensure_pool(
         self,
         name: str,
         kind: type[ResourceAdapter[ResourceT]],
@@ -479,7 +507,7 @@ class Purser:
     ) -> ResourcePool[ResourceT]: ...
 
     @overload
-    def ensure_pool(
+    async def ensure_pool(
         self,
         name: str,
         kind: str,
@@ -489,7 +517,7 @@ class Purser:
         **overrides: Any,
     ) -> ResourcePool[Any]: ...
 
-    def ensure_pool(
+    async def ensure_pool(
         self,
         name: str,
         kind: str | type[ResourceAdapter[Any]],
@@ -517,7 +545,7 @@ class Purser:
                 )
             return existing
         _resolve_adapter(self, kind)
-        return self.create_pool(
+        return await self.create_pool(
             name, kind_name, config=config, profile=profile, **overrides
         )
 
@@ -527,22 +555,21 @@ class Purser:
 
         return dict(self._pools)
 
-    def pool_names(self) -> list[str]:
+    async def pool_names(self) -> list[str]:
         return list(self._pools)
 
-    def config_store(self, pool: str) -> ConfigStore:
+    async def config_store(self, pool: str) -> ConfigStore:
         """Return one pool's durable config API (SQLite/MySQL only)."""
 
-        return self.get_pool(pool).config_store
+        return (await self.get_pool(pool)).config_store
 
     async def publish_config(
         self, pool: str, *, created_by: str | None = None, **updates: Any
     ) -> ConfigSnapshot:
         """Publish and apply one immutable config version across pool instances."""
 
-        return await self.get_pool(pool).publish_config(
-            created_by=created_by, **updates
-        )
+        pool_obj = await self.get_pool(pool)
+        return await pool_obj.publish_config(created_by=created_by, **updates)
 
     # -- cross-pool bundles -----------------------------------------
 
@@ -826,7 +853,7 @@ class Purser:
                     if key not in ("kind", "storage", "coordination", "schema_version")
                 }
                 try:
-                    pool = self.create_pool(name, kind, config=config)
+                    pool = await self.create_pool(name, kind, config=config)
                 except Exception as exc:
                     errors.append({"pool": name, "error": str(exc)})
                     continue
@@ -876,7 +903,7 @@ class Purser:
         """
 
         self._ensure_process()
-        pool = self.get_pool(name)
+        pool = await self.get_pool(name)
         active: list[Any]
         if await pool._lease.control_enabled():
             active = await pool._lease.control.holdings(limit=None)

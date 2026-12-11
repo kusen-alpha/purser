@@ -55,7 +55,7 @@ def build(ctx: UiContext) -> APIRouter:
         body: dict[str, Any] | None = Body(None),  # noqa: B008
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         try:
             lease = await pool.admin.force_revoke(
                 rid,
@@ -77,7 +77,7 @@ def build(ctx: UiContext) -> APIRouter:
         body: dict[str, Any] = Body(...),  # noqa: B008
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         target_name = body.get("target_pool")
         if not isinstance(target_name, str) or not target_name:
             raise HTTPException(
@@ -86,7 +86,7 @@ def build(ctx: UiContext) -> APIRouter:
         if target_name == pool_name:
             raise HTTPException(status_code=422, detail="target_pool must differ")
         try:
-            target = ps.get_pool(target_name)
+            target = await ps.get_pool(target_name)
         except PurserError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         try:
@@ -112,7 +112,7 @@ def build(ctx: UiContext) -> APIRouter:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
 
         key = f"apply-defaults:{pool_name}:{idempotency_key}" if idempotency_key else None
 
@@ -142,7 +142,7 @@ def build(ctx: UiContext) -> APIRouter:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
 
         key = f"switch:{pool_name}:{rid}:{idempotency_key}" if idempotency_key else None
 
@@ -179,7 +179,7 @@ def build(ctx: UiContext) -> APIRouter:
         body: dict[str, Any] | None = Body(None),  # noqa: B008
     ) -> dict[str, Any] | JSONResponse:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         fn = write_actions.get(action)
         if action == "validate":
             check = (body or {}).get("check")

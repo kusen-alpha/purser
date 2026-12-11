@@ -76,8 +76,8 @@ class UiContext:
         trace_id = request.headers.get("x-trace-id")
         return operator, trace_id
 
-    def pool_of(self, name: str) -> ResourcePool:
-        pool = self.ps.get_pool(name, default=None)
+    async def pool_of(self, name: str) -> ResourcePool:
+        pool = await self.ps.get_pool(name, default=None)
         if pool is None:
             raise ApiError(
                 404, f"pool {name!r} not found", code="pool_not_found"

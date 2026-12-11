@@ -25,9 +25,9 @@ async def global_pool_factory(tmp_path):
             sqlite_path=str(tmp_path / f"{name}.db"),
             redis_client=fakeredis.aioredis.FakeRedis(server=server),
         )
-        purser.register_adapter(FakeChecker())
+        (await purser.register_adapter(FakeChecker()))
         instances.append(purser)
-        pool = purser.ensure_pool(name, "fakecheck", **config)
+        pool = (await purser.ensure_pool(name, "fakecheck", **config))
         await purser.start()
         await seed(pool, n=n)
         assert await pool.enable_control_plane() == 2

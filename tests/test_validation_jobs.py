@@ -86,7 +86,7 @@ def _records(prefix: str, n: int) -> list[dict]:
 
 
 async def test_batch_import_job_completes(purser, make_pool):
-    pool = make_pool("jobs", validate_workers=2)
+    pool = (await make_pool("jobs", validate_workers=2))
     await pool.upsert(
         _records("r", 3), import_validate="batch", batch_id="job-1"
     )
@@ -102,8 +102,8 @@ async def test_batch_import_job_completes(purser, make_pool):
 
 
 async def test_batch_job_counts_dead_resources(purser):
-    purser.register_adapter(DeadChecker())
-    pool = purser.ensure_pool("jobs-dead", "deadcheck")
+    (await purser.register_adapter(DeadChecker()))
+    pool = (await purser.ensure_pool("jobs-dead", "deadcheck"))
     await pool.upsert(
         _records("d", 2), import_validate="batch", batch_id="job-dead"
     )
@@ -114,7 +114,7 @@ async def test_batch_job_counts_dead_resources(purser):
 
 
 async def test_batch_job_records_error_for_banned_resources(purser, make_pool):
-    pool = make_pool("jobs-err")
+    pool = (await make_pool("jobs-err"))
     await pool.upsert(_records("b", 1), import_validate="on_import")
     await pool.admin.ban("b-0", reason="risk")
 
@@ -131,9 +131,9 @@ async def test_batch_job_records_error_for_banned_resources(purser, make_pool):
 
 async def test_batch_job_truncates_error_log_to_100():
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(FakeChecker())
+    (await ps.register_adapter(FakeChecker()))
     await ps.start()
-    pool = ps.create_pool("jobs-many", "fakecheck", validate_workers=16)
+    pool = (await ps.create_pool("jobs-many", "fakecheck", validate_workers=16))
     try:
         records = _records("m", 101)
         await pool.upsert(records, import_validate="on_import")
@@ -151,8 +151,8 @@ async def test_batch_job_truncates_error_log_to_100():
 
 
 async def test_cancel_job_skips_pending_items(purser):
-    purser.register_adapter(SlowChecker(delay=0.2))
-    pool = purser.ensure_pool("jobs-cancel", "slowcheck", validate_workers=1)
+    (await purser.register_adapter(SlowChecker(delay=0.2)))
+    pool = (await purser.ensure_pool("jobs-cancel", "slowcheck", validate_workers=1))
     await pool.upsert(
         _records("c", 4), import_validate="batch", batch_id="job-cancel"
     )
@@ -173,8 +173,8 @@ async def test_cancel_job_skips_pending_items(purser):
 
 
 async def test_second_import_extends_a_running_job(purser):
-    purser.register_adapter(SlowChecker(delay=0.2))
-    pool = purser.ensure_pool("jobs-extend", "slowcheck", validate_workers=1)
+    (await purser.register_adapter(SlowChecker(delay=0.2)))
+    pool = (await purser.ensure_pool("jobs-extend", "slowcheck", validate_workers=1))
     await pool.upsert(
         _records("e", 2), import_validate="batch", batch_id="job-extend"
     )
@@ -194,7 +194,7 @@ async def test_second_import_extends_a_running_job(purser):
 
 
 async def test_worker_skips_items_that_arrive_after_cancellation(purser, make_pool):
-    pool = make_pool("jobs-skip")
+    pool = (await make_pool("jobs-skip"))
     service = pool._validation
     started = service.start_job("job-skip", [], "tester")
     if inspect.isawaitable(started):
@@ -216,8 +216,8 @@ async def test_worker_skips_items_that_arrive_after_cancellation(purser, make_po
 
 async def test_background_stale_refreshes_due_resources(purser):
     checker = CountingChecker()
-    purser.register_adapter(checker)
-    pool = purser.ensure_pool("bg", "counting", stale_after=0.0)
+    (await purser.register_adapter(checker))
+    pool = (await purser.ensure_pool("bg", "counting", stale_after=0.0))
     await pool.upsert(_records("g", 3), import_validate="on_import")
     checker.calls.clear()
 
@@ -228,10 +228,10 @@ async def test_background_stale_refreshes_due_resources(purser):
 
 async def test_background_loop_runs_and_stops_on_cancel(purser):
     checker = CountingChecker()
-    purser.register_adapter(checker)
-    pool = purser.ensure_pool(
+    (await purser.register_adapter(checker))
+    pool = (await purser.ensure_pool(
         "bg-loop", "counting", stale_after=0.0, background_interval=0.5
-    )
+    ))
     await pool.upsert(_records("l", 2), import_validate="on_import")
     checker.calls.clear()
 
@@ -257,7 +257,7 @@ async def test_background_loop_runs_and_stops_on_cancel(purser):
 async def test_background_validation_swallows_per_resource_errors(
     purser, monkeypatch, caplog
 ):
-    pool = purser.ensure_pool("bg-err", "fakecheck", stale_after=0.0)
+    pool = (await purser.ensure_pool("bg-err", "fakecheck", stale_after=0.0))
     await pool.upsert(_records("x", 2), import_validate="on_import")
     service = pool._validation
 
@@ -275,9 +275,9 @@ async def test_background_validation_swallows_per_resource_errors(
 async def test_background_loop_logs_and_continues_after_sweep_error(
     purser, monkeypatch, caplog
 ):
-    pool = purser.ensure_pool(
+    pool = (await purser.ensure_pool(
         "bg-boom", "fakecheck", stale_after=0.0, background_interval=0.5
-    )
+    ))
     service = pool._validation
 
     async def boom() -> int:

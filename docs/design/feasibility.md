@@ -771,8 +771,8 @@ def build(path, capacity, client=None):
         secret_key=b"x" * 32,
         maintenance_enabled=False,
     )
-    ps.register_adapter(ProbeAdapter())
-    pool = ps.create_pool(
+    await ps.register_adapter(ProbeAdapter())
+    pool = await ps.create_pool(
         "p", "probe", max_slots=capacity,
         lease_ttl=600, heartbeat_interval=300,
     )

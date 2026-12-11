@@ -50,7 +50,7 @@ def build(ctx: UiContext) -> APIRouter:
         request: Request, pool_name: str, after_seq: int = 0
     ) -> StreamingResponse:
         ctx.require(request, write=False)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         if await control_plane_enabled(pool.storage, pool_name):
             try:
                 last = parse_last_event_id(
@@ -114,7 +114,7 @@ def build(ctx: UiContext) -> APIRouter:
         (``EventSource`` cannot attach an Authorization header)."""
 
         ctx.require(request, write=False)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         if after_seq < 0:
             raise HTTPException(status_code=422, detail="after_seq must be >= 0")
         if limit < 1 or limit > 1000:
@@ -270,7 +270,7 @@ def build(ctx: UiContext) -> APIRouter:
     @router.get("/pools/{pool_name}/batches", response_model=None)
     async def list_batches(request: Request, pool_name: str) -> dict[str, Any]:
         ctx.require(request, write=False)
-        return {"batches": await ctx.pool_of(pool_name).batches()}
+        return {"batches": await (await ctx.pool_of(pool_name)).batches()}
 
     def validation_store(pool: Any) -> ValidationStore:
         return ValidationStore(pool.storage)
@@ -280,7 +280,7 @@ def build(ctx: UiContext) -> APIRouter:
         request: Request, pool_name: str
     ) -> dict[str, Any]:
         ctx.require(request, write=False)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         if await control_plane_enabled(pool.storage, pool_name):
             return {
                 "jobs": await validation_store(pool).list_jobs(
@@ -294,7 +294,7 @@ def build(ctx: UiContext) -> APIRouter:
         request: Request, pool_name: str, job_id: str
     ) -> dict[str, Any] | ValidateJobView:
         ctx.require(request, write=False)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         job: ValidateJobView | None
         if await control_plane_enabled(pool.storage, pool_name):
             job = cast(
@@ -316,7 +316,7 @@ def build(ctx: UiContext) -> APIRouter:
         request: Request, pool_name: str, job_id: str
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         job: ValidateJobCancelView | None
         if await control_plane_enabled(pool.storage, pool_name):
             job = cast(
@@ -344,7 +344,7 @@ def build(ctx: UiContext) -> APIRouter:
         body: dict[str, Any] | None = Body(None),  # noqa: B008
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         body = body or {}
         reason = body.get("reason") or "api drain pool"
         raw_states = body.get("states")
@@ -379,7 +379,7 @@ def build(ctx: UiContext) -> APIRouter:
         request: Request, pool_name: str, task: str
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         try:
             result = await pool.admin.maintain(task)
         except PurserError as exc:
@@ -399,7 +399,7 @@ def build(ctx: UiContext) -> APIRouter:
         body: dict[str, Any] = Body(...),  # noqa: B008
     ) -> dict[str, Any]:
         operator, _ = ctx.require(request, write=True)
-        pool = ctx.pool_of(pool_name)
+        pool = await ctx.pool_of(pool_name)
         batch_id = body.get("batch_id")
         if not isinstance(batch_id, str) or not batch_id:
             raise HTTPException(

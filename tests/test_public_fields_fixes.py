@@ -122,7 +122,7 @@ def test_pool_config_new_knobs_reject_invalid_values(overrides):
 
 
 async def test_import_accepts_quota_limit_and_next_available_at(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     hold = time.time() + 5000
     report = await pool.upsert(
         [
@@ -170,7 +170,7 @@ def test_resource_meta_typed_properties():
 
 
 async def test_meta_survives_backends_and_admin_updates(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     res = await pool.get(rid)
     assert res is not None and isinstance(res.meta, ResourceMeta)
@@ -185,7 +185,7 @@ async def test_meta_survives_backends_and_admin_updates(make_pool):
 
 
 async def test_update_scheduling_keys_stay_out_of_user_meta(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool.admin.update(
         rid,
@@ -222,10 +222,10 @@ async def test_switch_marks_switched_from_as_system_meta():
             )
 
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(SwitchingChecker())
+    (await ps.register_adapter(SwitchingChecker()))
     await ps.start()
     try:
-        pool = ps.ensure_pool("sw", "switcher")
+        pool = (await ps.ensure_pool("sw", "switcher"))
         await pool.upsert(
             [{"id": "r1", "host": "127.0.0.1", "port": 1}],
             import_validate="on_import",
@@ -241,7 +241,7 @@ async def test_switch_marks_switched_from_as_system_meta():
 
 
 async def test_update_sets_and_clears_quota_limit_and_hold(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     await pool.admin.update(
         rid,
@@ -269,7 +269,7 @@ async def test_update_sets_and_clears_quota_limit_and_hold(make_pool):
 
 
 async def test_update_rejects_invalid_quota_limit(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     with pytest.raises(BadConfig):
         await pool.admin.update(rid, quota_limit=0, reason="bad")
@@ -279,7 +279,7 @@ async def test_update_rejects_invalid_quota_limit(make_pool):
 
 
 async def test_apply_defaults_fills_only_missing_values(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     report = await pool.upsert(
         [
             {"id": "a", "host": "127.0.0.1", "port": 1, "usage_quota": 10},
@@ -310,7 +310,7 @@ async def test_apply_defaults_fills_only_missing_values(make_pool):
 
 
 async def test_expire_gc_is_disabled_by_default(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     res = await pool.get(rid)
     await pool.storage.set_state(
@@ -329,7 +329,7 @@ async def test_expire_gc_is_disabled_by_default(make_pool):
 
 
 async def test_expire_gc_archives_expired_resources_past_retention(make_pool):
-    pool = make_pool(expired_retention=0.0)
+    pool = (await make_pool(expired_retention=0.0))
     [rid] = await seed(pool, n=1)
     res = await pool.get(rid)
     await pool.storage.set_state(
@@ -352,7 +352,7 @@ async def test_expire_gc_archives_expired_resources_past_retention(make_pool):
 
 
 async def test_expire_gc_leaves_manually_suspended_resources_alone(make_pool):
-    pool = make_pool(expired_retention=0.0)
+    pool = (await make_pool(expired_retention=0.0))
     [rid] = await seed(pool, n=1)
     await pool.admin.suspend(rid, operator="ops", reason="manual hold")
     result = await pool.admin.maintain("expire_gc")
@@ -363,7 +363,7 @@ async def test_expire_gc_leaves_manually_suspended_resources_alone(make_pool):
 
 
 async def test_expire_gc_respects_retention_within_window(make_pool):
-    pool = make_pool(expired_retention=3600.0)
+    pool = (await make_pool(expired_retention=3600.0))
     [rid] = await seed(pool, n=1)
     res = await pool.get(rid)
     await pool.storage.set_state(

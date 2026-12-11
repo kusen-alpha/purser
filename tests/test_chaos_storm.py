@@ -44,8 +44,8 @@ async def test_chaos_storm_invariants(storage_kind, coordination_kind):
         sqlite_path=":memory:" if storage_kind == "sqlite" else None,
         redis_client=fakeredis.aioredis.FakeRedis() if coordination_kind == "redis" else None,
     )
-    ps.register_adapter(FakeChecker())
-    pool = ps.create_pool("chaos", "fakecheck", max_slots=3)
+    (await ps.register_adapter(FakeChecker()))
+    pool = (await ps.create_pool("chaos", "fakecheck", max_slots=3))
     try:
         records = [{"id": f"r{i}", "host": "127.0.0.1", "port": i} for i in range(5)]
         await pool.upsert(records, import_validate="on_import")
@@ -148,11 +148,11 @@ async def test_chaos_restart_across_churn(tmp_path, storage_kind, coordination_k
             sqlite_path=path,
             redis_client=fakeredis.aioredis.FakeRedis() if coordination_kind == "redis" else None,
         )
-        ps.register_adapter(FakeChecker())
+        ps._register_adapter(FakeChecker())
         return ps
 
     ps1 = build()
-    pool = ps1.create_pool("px", "fakecheck", max_slots=2)
+    pool = await ps1.create_pool("px", "fakecheck", max_slots=2)
     records = [{"id": f"r{i}", "host": f"1.1.1.{i}", "port": i} for i in range(4)]
     await pool.upsert(records, import_validate="on_import")
     held: list = []
@@ -176,7 +176,7 @@ async def test_chaos_restart_across_churn(tmp_path, storage_kind, coordination_k
 
     ps2 = build()
     try:
-        pool2 = ps2.create_pool("px", "fakecheck", max_slots=2)
+        pool2 = await ps2.create_pool("px", "fakecheck", max_slots=2)
         await pool2.start()  # reconcile orphaned slot usage
         resources = await pool2.query(limit=10_000)
         assert len(resources) == 4  # master data intact
@@ -209,11 +209,11 @@ async def test_multi_instance_chaos_no_oversell(
             sqlite_path=path,
             redis_url=REAL_REDIS_URL,
         )
-        ps.register_adapter(FakeChecker())
+        ps._register_adapter(FakeChecker())
         return ps
 
     instances = [build() for _ in range(3)]
-    pools = [ps.create_pool("shared", "fakecheck", max_slots=2) for ps in instances]
+    pools = [await ps.create_pool("shared", "fakecheck", max_slots=2) for ps in instances]
     held: list[list] = [[] for _ in range(3)]
     try:
         await pools[0].upsert(

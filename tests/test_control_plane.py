@@ -94,7 +94,7 @@ async def test_readiness_without_pools_is_ready():
 
 
 async def test_readiness_reports_coordination_failure(purser, make_pool, monkeypatch):
-    pool = make_pool()
+    pool = (await make_pool())
 
     async def fail() -> bool:
         raise BackendUnavailable("injected coordination outage")
@@ -112,7 +112,7 @@ async def test_readiness_reports_coordination_failure(purser, make_pool, monkeyp
 
 
 async def test_sqlite_readiness_records_instance_heartbeat(purser, make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool._ensure_started("readiness")
     if not isinstance(pool.storage, SqliteStorage):
         pytest.skip("SQLite-only heartbeat assertion")

@@ -101,7 +101,7 @@ class BundleService:
         elif req.order == "scarce_first":
             idle: dict[str, int] = {}
             for slot in slots:
-                pool = self.ps.get_pool(slot.pool)
+                pool = await self.ps.get_pool(slot.pool)
                 counts = await pool.counts()
                 idle[slot.pool] = counts.get(ResourceState.IDLE, 0)
             ordered_slots = sorted(slots, key=lambda slot: idle[slot.pool])
@@ -254,7 +254,7 @@ class BundleService:
                 for slot in req.slots:
                     if slot.pool in idle:
                         continue
-                    counts = await self.ps.get_pool(slot.pool).counts()
+                    counts = await (await self.ps.get_pool(slot.pool)).counts()
                     idle[slot.pool] = counts.get(ResourceState.IDLE, 0)
                 reason = self._fairness_reject(
                     req, total, by_consumer, by_pool, idle
@@ -438,7 +438,7 @@ class BundleService:
                             owner=_marker_owner,
                         )
                     for slot in slots:
-                        pool = self.ps.get_pool(slot.pool)
+                        pool = await self.ps.get_pool(slot.pool)
                         areq = (
                             replace(slot.req)
                             if slot.req is not None

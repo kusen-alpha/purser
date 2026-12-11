@@ -157,8 +157,8 @@ def test_hydrate_ignores_stored_kind():
 async def test_custom_generate_output_goes_through_adopt():
     ps = Purser(maintenance_enabled=False)
     try:
-        ps.register_adapter(WrongKindAdapter())
-        pool = ps.create_pool("devices", "device")
+        (await ps.register_adapter(WrongKindAdapter()))
+        pool = (await ps.create_pool("devices", "device"))
         report = await pool.upsert([{"id": "d1", "serial": "s1"}])
         assert report.imported == 0
         assert report.errors and "does not match type" in report.errors[0]["error"]
@@ -172,12 +172,12 @@ async def test_custom_generate_output_goes_through_adopt():
 async def test_register_adapter_rejects_kind_with_live_pool():
     ps = Purser(maintenance_enabled=False)
     try:
-        ps.register_adapter(DeviceAdapter())
-        ps.create_pool("devices", "device")
+        (await ps.register_adapter(DeviceAdapter()))
+        (await ps.create_pool("devices", "device"))
         with pytest.raises(BadConfig, match="devices"):
-            ps.register_adapter(DeviceAdapter())
+            (await ps.register_adapter(DeviceAdapter()))
         await ps.delete_pool("devices", force=True)
-        ps.register_adapter(DeviceAdapter())
+        (await ps.register_adapter(DeviceAdapter()))
     finally:
         await ps.close()
 
@@ -185,10 +185,10 @@ async def test_register_adapter_rejects_kind_with_live_pool():
 async def test_ensure_pool_rejects_kind_mismatch():
     ps = Purser(maintenance_enabled=False)
     try:
-        ps.register_adapter(DeviceAdapter())
-        ps.ensure_pool("devices", "device")
+        (await ps.register_adapter(DeviceAdapter()))
+        (await ps.ensure_pool("devices", "device"))
         with pytest.raises(BadConfig, match="device"):
-            ps.ensure_pool("devices", "other")
+            (await ps.ensure_pool("devices", "other"))
     finally:
         await ps.close()
 
@@ -196,10 +196,10 @@ async def test_ensure_pool_rejects_kind_mismatch():
 async def test_create_pool_adapter_class_registers_and_binds_kind():
     ps = Purser(maintenance_enabled=False)
     try:
-        pool = ps.create_pool("devices", DeviceAdapter)
+        pool = (await ps.create_pool("devices", DeviceAdapter))
         assert pool.kind == "device"
         assert "device" in ps.adapters
-        string_pool = ps.create_pool("devices-string", "device")
+        string_pool = (await ps.create_pool("devices-string", "device"))
         assert string_pool.adapter is pool.adapter
     finally:
         await ps.close()
@@ -208,9 +208,9 @@ async def test_create_pool_adapter_class_registers_and_binds_kind():
 async def test_create_pool_adapter_class_rejects_conflicting_kind():
     ps = Purser(maintenance_enabled=False)
     try:
-        ps.create_pool("devices", DeviceAdapter)
+        (await ps.create_pool("devices", DeviceAdapter))
         with pytest.raises(BadConfig, match="served by"):
-            ps.create_pool("devices-other", OtherDeviceAdapter)
+            (await ps.create_pool("devices-other", OtherDeviceAdapter))
     finally:
         await ps.close()
 
@@ -218,8 +218,8 @@ async def test_create_pool_adapter_class_rejects_conflicting_kind():
 async def test_ensure_pool_adapter_class_is_idempotent():
     ps = Purser(maintenance_enabled=False)
     try:
-        first = ps.ensure_pool("devices", DeviceAdapter)
-        second = ps.ensure_pool("devices", DeviceAdapter)
+        first = (await ps.ensure_pool("devices", DeviceAdapter))
+        second = (await ps.ensure_pool("devices", DeviceAdapter))
         assert first is second
         assert "device" in ps.adapters
     finally:
@@ -229,7 +229,7 @@ async def test_ensure_pool_adapter_class_is_idempotent():
 async def test_acquire_by_class_pool_hydrates_bound_resource():
     ps = Purser(maintenance_enabled=False)
     try:
-        pool = ps.create_pool("devices", DeviceAdapter)
+        pool = (await ps.create_pool("devices", DeviceAdapter))
         await pool.upsert([{"id": "d1", "serial": "s1"}])
         lease = await pool.acquire(AcquireRequest(consumer="c"))
         assert isinstance(lease.resource, DeviceResource)
@@ -251,8 +251,8 @@ def test_kind_is_immutable_in_config():
 async def test_reconfigure_rejects_kind_change():
     ps = Purser(maintenance_enabled=False)
     try:
-        ps.register_adapter(DeviceAdapter())
-        pool = ps.create_pool("devices", "device")
+        (await ps.register_adapter(DeviceAdapter()))
+        pool = (await ps.create_pool("devices", "device"))
         with pytest.raises(BadConfig, match="kind"):
             pool.reconfigure(kind="other")
     finally:
@@ -267,9 +267,9 @@ async def test_process_purser_derives_and_updates_resource_types():
         default_adapters="none", maintenance_enabled=False
     ) as ps:
         assert ps._resource_types == {}
-        ps.register_adapter(DeviceAdapter)
+        await ps.register_adapter(DeviceAdapter)
         assert ps._resource_types == {"device": DeviceResource}
-        pool = ps.create_pool("devices", "device", max_slots=1)
+        pool = await ps.create_pool("devices", "device", max_slots=1)
         report = await pool.upsert([{"id": "d1", "serial": "s1"}])
         assert report["imported"] == 1, report
         lease = await pool.acquire(consumer="t")

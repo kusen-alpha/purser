@@ -25,7 +25,7 @@ from purser import Purser
 
 async def main():
     ps = Purser()
-    pool = ps.create_pool(name="proxies", kind="proxy")
+    pool = await ps.create_pool(name="proxies", kind="proxy")
     await pool.upsert(
         records=[{"host": "1.2.3.4", "port": 8080, "country": "US", "tags": ["http"]}]
     )
@@ -96,7 +96,7 @@ def task(seed: int, address) -> str:            # worker 进程
 
 async def main() -> None:                       # 父进程
     async with ProcessPurser() as ps:
-        pool = ps.create_pool(name="proxies", kind="proxy")
+        pool = await ps.create_pool(name="proxies", kind="proxy")
         await pool.upsert(records=[{"host": "1.2.3.4", "port": 8080}])
         handle = functools.partial(task, address=ps.address)
         with ProcessPoolExecutor(max_workers=2) as ex:
@@ -165,7 +165,7 @@ ps = Purser(storage="sqlite", coordination="redis",
 
 库分两个平面：**存储层**（资源主数据、状态、审计，sqlite/mysql，重启不丢）与**协调层**
 （运行期租约、心跳、唤醒，memory/redis）。池级调度参数可按需传字段
-（`ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120)`），也可用 `profile="validated"`
+（`await ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120)`），也可用 `profile="validated"`
 等场景预设；完整字段与合并顺序见[配置](docs/reference/configuration.md)。注意多实例下 Redis 必须开启持久化，不能当纯缓存使用。
 
 ## 更多文档

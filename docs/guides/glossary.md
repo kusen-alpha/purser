@@ -100,7 +100,7 @@
 
 **fail-closed / fail-open** — 协调层不可用时的策略：默认 fail-closed（拒绝并抛 `BackendUnavailable`）。默认协调路径显式 `fail_open=True` 时降级为本地模式继续数据面；控制面禁止 `fail_open`。
 
-**门面（facade）** — 同一内核的不同调用形态：`Purser`（异步）、`SyncPurser`（阻塞）、`ThreadPurser`（线程）、`ProcessPurser`（进程，异步）、`SyncProcessPurser`（进程，阻塞）、`RemotePool` / `SyncRemotePool`（IPC 池对象）。
+**门面（facade）** — 同一内核的不同调用形态：`Purser`（异步）、`SyncPurser`（阻塞）、`ThreadPurser`（线程，异步）、`ProcessPurser`（进程，异步）、`SyncProcessPurser`（进程，阻塞）、`RemotePool` / `SyncRemotePool`（IPC 池对象）。
 
 **预设（profile）** — 建池时的参数起点：`basic` / `validated` / `shared` / `long_running` / `quota` / `random` / `one_shot`；显式字段始终覆盖预设。
 

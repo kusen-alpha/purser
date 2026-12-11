@@ -23,7 +23,7 @@ def test_parse_endpoint_variants():
 
 
 async def test_archived_import_is_skipped(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.admin.drain(rid, operator="ops", reason="retire")
@@ -38,7 +38,7 @@ async def test_archived_import_is_skipped(make_pool):
 
 
 async def test_ignore_cooldown_bypasses_consumer_only(make_pool):
-    pool = make_pool(cooldown_after_release=60, cooldown_consumer_only=True)
+    pool = (await make_pool(cooldown_after_release=60, cooldown_consumer_only=True))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.release(lease)

@@ -39,7 +39,7 @@ def build(ctx: UiContext) -> APIRouter:
         limit: int = 20,
     ) -> UsageReport | dict[str, Any]:
         ctx.require(request, write=False)
-        if pool is not None and ps.get_pool(pool, default=None) is None:
+        if pool is not None and await ps.get_pool(pool, default=None) is None:
             raise HTTPException(status_code=404, detail=f"pool {pool!r} not found")
         if group_by not in ("consumer", "target", "pool", "kind"):
             raise HTTPException(
@@ -53,11 +53,13 @@ def build(ctx: UiContext) -> APIRouter:
                 raise HTTPException(status_code=422, detail=f"{name} must be finite")
         if since is not None and until is not None and since > until:
             raise HTTPException(status_code=422, detail="since must be <= until")
-        names = [pool] if pool is not None else ps.pool_names()
+        names = [pool] if pool is not None else await ps.pool_names()
         durable = False
         if names:
             flags = [
-                await control_plane_enabled(ps.get_pool(name).storage, name)
+                await control_plane_enabled(
+                    (await ps.get_pool(name)).storage, name
+                )
                 for name in names
             ]
             # Do not silently mix a database report with memory-ledger pools.
@@ -65,7 +67,7 @@ def build(ctx: UiContext) -> APIRouter:
             # supplies a combined report.
             durable = all(flags)
         if durable:
-            first = ps.get_pool(names[0])
+            first = await ps.get_pool(names[0])
             storage = first.storage
             if not isinstance(storage, (SqliteStorage, MySqlStorage)):
                 raise HTTPException(status_code=500, detail="durable report requires SQL storage")
@@ -139,7 +141,7 @@ def build(ctx: UiContext) -> APIRouter:
             "uptime_s": round(time.time() - _STARTED, 1),
             "storage": ps.storage_kind,
             "coordination": ps.coordination_kind,
-            "pools": ps.pool_names(),
+            "pools": await ps.pool_names(),
             "adapters": sorted(ps.adapters.names()),
             "maintenance": ps.maintenance_enabled,
         }

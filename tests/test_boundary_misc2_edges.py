@@ -15,7 +15,7 @@ from purser.errors import PoolExhausted
 
 
 async def test_required_tag_hard_constraint(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [
             {"id": "us", "host": "1.1.1.1", "port": 1, "tags": ["US"]},
@@ -31,7 +31,7 @@ async def test_required_tag_hard_constraint(make_pool):
 
 
 async def test_affinity_records_and_normalises(make_pool):
-    pool = make_pool(affinity_weight=1.0)
+    pool = (await make_pool(affinity_weight=1.0))
     ids = await seed(pool, n=2)
     lease = await pool.acquire(AcquireRequest(consumer="c", timeout=2.0))
     assert lease.rid in ids
@@ -43,7 +43,7 @@ async def test_affinity_records_and_normalises(make_pool):
 
 
 async def test_schedule_open_uses_pool_timezone(make_pool):
-    pool = make_pool(timezone="Asia/Shanghai")
+    pool = (await make_pool(timezone="Asia/Shanghai"))
     resource = Resource(
         id="r", kind="k", payload={}, schedule_window=("09:00", "17:00")
     )
@@ -56,7 +56,7 @@ async def test_schedule_open_uses_pool_timezone(make_pool):
 
 
 async def test_schedule_open_overnight_across_dst(make_pool):
-    pool = make_pool(timezone="America/New_York")
+    pool = (await make_pool(timezone="America/New_York"))
     resource = Resource(
         id="r", kind="k", payload={}, schedule_window=("22:00", "06:00")
     )
@@ -69,7 +69,7 @@ async def test_schedule_open_overnight_across_dst(make_pool):
 
 
 async def test_pool_generate_builtin_path(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     report = await pool.generate([{"id": "g1", "host": "1.1.1.1", "port": 1}])
     assert report.imported == 1
     res = await pool.get("g1")
@@ -77,7 +77,7 @@ async def test_pool_generate_builtin_path(make_pool):
 
 
 async def test_force_revoke_specific_token(make_pool):
-    pool = make_pool(max_slots=2)
+    pool = (await make_pool(max_slots=2))
     [rid] = await seed(pool, n=1)
     first = await pool.acquire(AcquireRequest(consumer="a", timeout=2.0))
     second = await pool.acquire(AcquireRequest(consumer="b", timeout=2.0))

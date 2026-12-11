@@ -14,7 +14,7 @@ from purser.errors import PoolExhausted, QuotaExceeded
 
 
 async def test_expires_in_auto_suspends(make_pool):
-    pool = make_pool(expires_in=120)
+    pool = (await make_pool(expires_in=120))
     [rid] = await seed(pool, n=1)
     res = await pool.get(rid)
     assert res is not None and res.expires_at is not None
@@ -36,7 +36,7 @@ async def test_expires_in_auto_suspends(make_pool):
 
 
 async def test_expires_in_quota_policy(make_pool):
-    pool = make_pool(expires_in=120, expire_policy="quota")
+    pool = (await make_pool(expires_in=120, expire_policy="quota"))
     [rid] = await seed(pool, n=1)
     res = await pool.get(rid)
     await pool.storage.set_state(
@@ -56,7 +56,7 @@ async def test_expires_in_quota_policy(make_pool):
     ],
 )
 async def test_quota_exhausts_and_top_up_recovers(make_pool, knob):
-    pool = make_pool(**knob)
+    pool = (await make_pool(**knob))
     [rid] = await seed(pool, n=1)
     res = await pool.get(rid)
     assert res is not None and res.quota is not None and res.quota.limit == 1
@@ -72,7 +72,7 @@ async def test_quota_exhausts_and_top_up_recovers(make_pool, knob):
 
 
 async def test_cooldown_consumer_only_isolation(make_pool):
-    pool = make_pool(cooldown_after_release=60, cooldown_consumer_only=True)
+    pool = (await make_pool(cooldown_after_release=60, cooldown_consumer_only=True))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c", timeout=2.0))
     await pool.release(lease)

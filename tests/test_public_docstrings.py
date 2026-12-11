@@ -91,10 +91,9 @@ def test_pool_facade_methods_are_documented(cls: type) -> None:
     assert not missing, missing
 
 
-def test_create_pool_example_is_synchronous() -> None:
+def test_create_pool_example_is_awaitable() -> None:
     doc = inspect.getdoc(Purser.create_pool) or ""
-    assert "await ps.create_pool" not in doc
-    assert "ps.create_pool(" in doc
+    assert "await ps.create_pool" in doc
 
 
 def test_no_ticket_ids_in_package_docstrings() -> None:

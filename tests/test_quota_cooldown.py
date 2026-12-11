@@ -13,8 +13,8 @@ from purser import BadConfig, PoolConfig, Purser, ResourceState
 
 async def _cooldown_pool(quota_cooldown: float):
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(SimpleAdapter())
-    pool = ps.create_pool("q", "sim", config={"quota_cooldown": quota_cooldown})
+    (await ps.register_adapter(SimpleAdapter()))
+    pool = (await ps.create_pool("q", "sim", config={"quota_cooldown": quota_cooldown}))
     await pool.upsert(
         [{"id": "r1", "usage_quota": 2}], import_validate="on_import"
     )

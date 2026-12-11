@@ -11,7 +11,7 @@ Quick start (the runtime auto-starts on first acquire)::
     from purser import Purser
 
     ps = Purser()
-    pool = ps.create_pool("proxies", "proxy")
+    pool = await ps.create_pool("proxies", "proxy")
     await pool.upsert([{"host": "1.2.3.4", "port": 8080}])
     async with pool.lease(consumer="crawler-a") as lease:
         print(lease.rid, lease.payload)
@@ -161,17 +161,14 @@ from purser.sync import (
     SyncResourceIterator,
     SyncSubscription,
 )
-from purser.thread import ThreadPool, ThreadPurser
-
-EmbeddedPurser = Purser
+from purser.thread import SyncThreadPurser, ThreadLease, ThreadPool, ThreadPurser
 
 __version__ = "0.9.1"
 
 __all__ = [
-    # Embedded async facade and its pool.
+    # Async facade and its pool.
     "Purser",
     "ResourcePool",
-    "EmbeddedPurser",
     # Acquisition, leases and resources.
     "AcquireRequest",
     "Lease",
@@ -192,10 +189,13 @@ __all__ = [
     "POOL_PROFILES",
     # Sync, thread and process facades.
     "SyncPurser",
+    "SyncThreadPurser",
     "SyncPool",
     "SyncLease",
     "ProcessPurser",
     "SyncProcessPurser",
+    "ThreadPurser",
+    "ThreadLease",
     "RemotePool",
     "SyncRemotePool",
     "connect",

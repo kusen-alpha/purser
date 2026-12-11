@@ -179,7 +179,7 @@ async def purser(storage_kind: str, coordination_kind: str):
     ps = Purser(
         **kwargs,
     )
-    ps.register_adapter(FakeChecker())
+    await ps.register_adapter(FakeChecker())
     await ps.start()
     yield ps
     await ps.close()
@@ -189,11 +189,11 @@ async def purser(storage_kind: str, coordination_kind: str):
 def make_pool(purser: Purser):
     created: list = []
 
-    def factory(name: str = "pool", **cfg):
+    async def factory(name: str = "pool", **cfg):
         # Most suite tests exercise lease/slot semantics; the library default
         # is stateless sampling, so opt into lease unless the test says otherwise.
         cfg.setdefault("acquire_mode", "lease")
-        pool = purser.ensure_pool(name, "fakecheck", **cfg)
+        pool = await purser.ensure_pool(name, "fakecheck", **cfg)
         created.append(pool)
         return pool
 
@@ -213,7 +213,7 @@ def make_client():
             loopback: bool = True,
         ):
             ps = Purser(maintenance_enabled=False)
-            ps.register_adapter(checker or FakeChecker())
+            ps._register_adapter(checker or FakeChecker())
             app = create_app(ps, api_key=api_key, readonly_key=readonly_key)
             client = ("127.0.0.1", 12345) if loopback else ("203.0.113.10", 12345)
             return stack.enter_context(TestClient(app, client=client)), ps

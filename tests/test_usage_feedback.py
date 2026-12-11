@@ -25,7 +25,7 @@ def _flaky_set_state(pool, *, fail_first: int = 0, fail_forever: bool = False):
 
 
 async def test_cas_retry_does_not_double_count(make_pool):
-    pool = make_pool(cooldown_after_release=0.0)
+    pool = (await make_pool(cooldown_after_release=0.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     calls = _flaky_set_state(pool, fail_first=1)
@@ -38,7 +38,7 @@ async def test_cas_retry_does_not_double_count(make_pool):
 
 
 async def test_cas_retry_does_not_stack_health_updates(make_pool):
-    pool = make_pool(cooldown_after_release=0.0)
+    pool = (await make_pool(cooldown_after_release=0.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c", target="site.com"))
     before = await pool.get(rid)
@@ -55,7 +55,7 @@ async def test_cas_retry_does_not_stack_health_updates(make_pool):
 
 
 async def test_cas_retry_does_not_double_quota(make_pool):
-    pool = make_pool(cooldown_after_release=0.0)
+    pool = (await make_pool(cooldown_after_release=0.0))
     [rid] = await seed(pool, n=1)
     from purser.backends.base import ResourcePatch
     from purser.core.resource import Quota
@@ -78,7 +78,7 @@ async def test_cas_retry_does_not_double_quota(make_pool):
 
 
 async def test_exhausted_retries_are_counted_and_logged(make_pool, caplog):
-    pool = make_pool(cooldown_after_release=0.0)
+    pool = (await make_pool(cooldown_after_release=0.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     before = (await pool.get(rid)).used_count
@@ -94,7 +94,7 @@ async def test_exhausted_retries_are_counted_and_logged(make_pool, caplog):
 
 
 async def test_release_still_succeeds_when_feedback_is_dropped(make_pool):
-    pool = make_pool(cooldown_after_release=0.0)
+    pool = (await make_pool(cooldown_after_release=0.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     _flaky_set_state(pool, fail_forever=True)
@@ -105,7 +105,7 @@ async def test_release_still_succeeds_when_feedback_is_dropped(make_pool):
 
 
 async def test_ok_release_feeds_latency_into_health(make_pool):
-    pool = make_pool(cooldown_after_release=0.0)
+    pool = (await make_pool(cooldown_after_release=0.0))
     [rid] = await seed(pool, n=1)
     before = await pool.get(rid)
     samples_before = before.health.samples
@@ -122,7 +122,7 @@ async def test_ok_release_feeds_latency_into_health(make_pool):
 
 
 async def test_latency_is_ignored_for_failure_outcomes(make_pool):
-    pool = make_pool(cooldown_after_release=0.0)
+    pool = (await make_pool(cooldown_after_release=0.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -138,7 +138,7 @@ async def test_latency_is_ignored_for_failure_outcomes(make_pool):
 async def test_negative_latency_rejected(make_pool):
     from purser.errors import BadConfig
 
-    pool = make_pool(cooldown_after_release=0.0)
+    pool = (await make_pool(cooldown_after_release=0.0))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     with pytest.raises(BadConfig):

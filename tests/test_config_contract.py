@@ -40,8 +40,8 @@ def test_pool_default_is_stateless_sampling():
     from conftest import FakeChecker
 
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(FakeChecker())
-    pool = ps.create_pool("p", "fakecheck")
+    ps._register_adapter(FakeChecker())
+    pool = ps._create_pool("p", "fakecheck")
     assert pool.cfg.acquire_mode is AcquireMode.STATELESS
 
 
@@ -217,23 +217,23 @@ def test_bundle_mode_is_typed():
 
 
 async def test_create_pool_profile_and_overrides_precedence(purser: Purser):
-    pool = purser.create_pool(
+    pool = (await purser.create_pool(
         "contract-py",
         "fakecheck",
         profile="basic",
         config={"lease_ttl": 15, "requalify_on_release": False},
         requalify_on_release=True,
-    )
+    ))
     assert pool.profile == "basic"
     assert pool.cfg.lease_ttl == 15
     assert pool.cfg.import_validate == "on_import"
     assert pool.cfg.requalify_on_release is True
 
-    inline = purser.create_pool(
+    inline = (await purser.create_pool(
         "contract-inline",
         "fakecheck",
         profile={"lease_ttl": 9, "import_validate": "batch"},
-    )
+    ))
     assert inline.profile is None
     assert inline.cfg.lease_ttl == 9
     assert inline.cfg.import_validate == "batch"

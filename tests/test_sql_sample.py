@@ -186,7 +186,7 @@ async def test_sqlite_acquire_does_not_scan(purser, make_pool, storage_kind, mon
     if storage_kind != "sqlite":
         pytest.skip("sqlite-only hot path")
 
-    pool = make_pool()
+    pool = (await make_pool())
     names = [f"r-{i}" for i in range(5)]
     await pool.upsert(
         [{"id": rid, "host": "127.0.0.1", "port": 8000} for rid in names],

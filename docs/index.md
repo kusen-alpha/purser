@@ -68,7 +68,7 @@
 
     async def main():
         ps = Purser()
-        pool = ps.create_pool(name="accounts", kind="account")
+        pool = await ps.create_pool(name="accounts", kind="account")
         await pool.upsert(records=[...])  # (1)!
 
         async with pool.lease(consumer="worker") as lease:  # (2)!
@@ -87,7 +87,7 @@
 
     async def main():
         ps = Purser()
-        pool = ps.create_pool(name="accounts", kind="account")
+        pool = await ps.create_pool(name="accounts", kind="account")
         await pool.upsert(records=[...])  # (1)!
 
         lease = await pool.acquire(consumer="worker")  # (2)!
@@ -102,7 +102,7 @@
     asyncio.run(main())
     ```
 
-1. `[...]` 代表一组资源记录；`account` 池默认不联网验活（人工标记为主），导入返回即可分配。自定义资源需先用 `ps.register_adapter(...)` 注册适配器类。完整可运行示例见[嵌入式快速开始](getting-started/quickstart-async.md)。
+1. `[...]` 代表一组资源记录；`account` 池默认不联网验活（人工标记为主），导入返回即可分配。自定义资源需先用 `await ps.register_adapter(...)` 注册适配器类。完整可运行示例见[嵌入式快速开始](getting-started/quickstart-async.md)。
 2. 首次获取会自动启动运行时；低频管理操作在 `pool.admin` 命名空间（如 `await pool.admin.ban(...)`）。
 
 ## 文档地图

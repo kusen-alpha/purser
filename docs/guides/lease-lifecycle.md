@@ -31,7 +31,7 @@ async with Purser() as ps:      # 可选：提前启动 + 退出时 close()
 
 ```python
 ps = Purser()
-pool = ps.create_pool(name="proxies", kind="proxy")
+pool = await ps.create_pool(name="proxies", kind="proxy")
 await pool.upsert(records=records, import_validate="on_import")
 await ps.start()                # 可选：提前启动（幂等）
 ...
@@ -82,7 +82,7 @@ await ps.close()
         await lease.release(used=1)  # 等价：await pool.release(lease, used=1)
     ```
 
-租约对象自带完整的生命周期方法：`mark_used()` / `expired()` / `renew()` / `release()` / `ban()`。语法跟随租约类型：`Lease`、`HttpLease`、`RemoteLease` 为协程，全部用 `await`；`SyncLease`、`SyncHttpLease`、`SyncRemoteLease` 为阻塞调用。`Purser` 交出 `Lease`，`ProcessPurser` 交出 `RemoteLease`，`SyncProcessPurser` 交出 `SyncRemoteLease`；`ThreadPurser` 与 `SyncPurser` 一样交出 `SyncLease`，即使业务是 async，租约方法也直接调用。只有属性读写始终同步，切换门面时无需 `_maybe_await` 之类的双态辅助。
+租约对象自带完整的生命周期方法：`mark_used()` / `expired()` / `renew()` / `release()` / `ban()`。语法跟随租约类型：`Lease`、`HttpLease`、`RemoteLease`、`ThreadLease` 为协程，全部用 `await`；`SyncLease`、`SyncHttpLease`、`SyncRemoteLease` 为阻塞调用。`Purser` 交出 `Lease`，`ThreadPurser` 交出 `ThreadLease`，`ProcessPurser` 交出 `RemoteLease`，`SyncProcessPurser` 交出 `SyncRemoteLease`，`SyncPurser` 交出 `SyncLease`。只有属性读写始终同步，切换门面时无需 `_maybe_await` 之类的双态辅助。
 
 上下文管理器在退出时自动按 `lease.outcome` 归还。`lease.resource` 是 acquire 时加载的类型化快照；需要最新状态或租约由其他进程重建时，用 `await pool.require(rid=lease.rid)`。
 
@@ -109,14 +109,14 @@ await ps.close()
 只上报用量与健康反馈且可重复调用，两者都不写协调层。
 
 ```python
-pool = ps.create_pool(name="proxies", kind="proxy", allocator="random")  # acquire_mode 默认 stateless
+pool = await ps.create_pool(name="proxies", kind="proxy", allocator="random")  # acquire_mode 默认 stateless
 proxy = await pool.acquire()        # 返回 StatelessLease，不注册租约、不占槽位
 ```
 
 需要容量控制、互斥或消费者上限时显式切回租约模式：
 
 ```python
-pool = ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease")
+pool = await ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease")
 ```
 
 - 同一资源可以被无限次取样；`pool.leases()` 为空，`resource.slots` 不变。

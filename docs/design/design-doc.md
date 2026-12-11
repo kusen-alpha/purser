@@ -388,7 +388,7 @@ class ResourceAdapter(ABC):
 from purser import AcquireRequest, Purser
 
 ps = Purser()
-pool = ps.ensure_pool(name="proxies", kind="proxy", lease_ttl=120)
+pool = await ps.ensure_pool(name="proxies", kind="proxy", lease_ttl=120)
 
 async with pool.lease(req=AcquireRequest(consumer="worker-1")) as lease:
     await fetch(url, proxy=lease.payload)

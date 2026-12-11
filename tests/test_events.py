@@ -133,9 +133,9 @@ async def test_unsubscribe_stops_delivery():
 
 async def test_pool_bus_capacity_is_independent_and_mirrors_global():
     ps = Purser(maintenance_enabled=False)
-    ps.register_adapter(FakeChecker())
-    first = ps.create_pool("first", "fakecheck", event_queue_size=2)
-    second = ps.create_pool("second", "fakecheck", event_queue_size=3)
+    (await ps.register_adapter(FakeChecker()))
+    first = (await ps.create_pool("first", "fakecheck", event_queue_size=2))
+    second = (await ps.create_pool("second", "fakecheck", event_queue_size=3))
     try:
         assert first.bus.maxsize == 2
         assert second.bus.maxsize == 3

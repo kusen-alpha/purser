@@ -22,7 +22,7 @@ def test_lease_methods_are_blocking_on_the_sync_facade():
 
 
 async def test_ban_reports_usage_and_retires_the_resource(purser, make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c", use_limit=5))
     await lease.mark_used(2)
@@ -37,7 +37,7 @@ async def test_ban_reports_usage_and_retires_the_resource(purser, make_pool):
 
 
 async def test_ban_revokes_other_live_leases_of_the_resource(purser, make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "r1", "host": "127.0.0.1", "port": 8080, "max_slots": 2}],
         import_validate="on_import",
@@ -54,7 +54,7 @@ async def test_ban_revokes_other_live_leases_of_the_resource(purser, make_pool):
 
 
 async def test_pool_ban_matches_the_lease_verb(purser, make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -64,7 +64,7 @@ async def test_pool_ban_matches_the_lease_verb(purser, make_pool):
 
 
 async def test_ban_on_stateless_lease_retires_without_slots(purser, make_pool):
-    pool = make_pool(acquire_mode="stateless")
+    pool = (await make_pool(acquire_mode="stateless"))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 
@@ -96,7 +96,7 @@ def test_sync_facade_ban_and_idempotent_release():
 
 @pytest.mark.parametrize("outcome", [UsageOutcome.OK, "timeout"])
 async def test_release_after_release_is_idempotent(purser, make_pool, outcome):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
 

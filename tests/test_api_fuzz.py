@@ -103,7 +103,7 @@ def test_api_fuzz_no_500(make_client):
             resp = client.post(url, json=body, headers=head)
         assert resp.status_code < 500, (url, body, resp.status_code, resp.text[:200])
 
-    pool = ps.get_pool("px")
+    pool = ps._get_pool("px")
     resources = asyncio.run(pool.query(limit=10_000))
     for resource in resources:
         assert 0 <= resource.slots.used_slots <= resource.slots.max_slots

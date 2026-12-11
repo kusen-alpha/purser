@@ -32,9 +32,9 @@ class _BanOnTargetChecker(FakeChecker):
 
 
 async def test_move_collision_rejected(make_pool, purser):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
-    target = purser.ensure_pool("target", "fakecheck")
+    target = (await purser.ensure_pool("target", "fakecheck"))
     await target.upsert([{"id": rid, "host": "9.9.9.9", "port": 9}])
     with pytest.raises(BadState):
         await pool.admin.move(rid, target, operator="ops", reason="x")
@@ -44,7 +44,7 @@ async def test_move_collision_rejected(make_pool, purser):
 
 
 async def test_set_state_busy_rejected(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     with pytest.raises(BadState):
@@ -62,7 +62,7 @@ async def test_set_state_busy_rejected(make_pool):
 
 
 async def test_ban_revokes_active_leases(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     await pool.admin.ban(rid, operator="ops", reason="abuse")
@@ -74,8 +74,8 @@ async def test_ban_revokes_active_leases(make_pool):
 
 
 async def test_request_level_ban_records_site_failure(purser):
-    purser.register_adapter(_BanOnTargetChecker())
-    pool = purser.ensure_pool("bantargetpool", "bantarget")
+    (await purser.register_adapter(_BanOnTargetChecker()))
+    pool = (await purser.ensure_pool("bantargetpool", "bantarget"))
     await pool.upsert(
         [{"id": "r1", "host": "10.0.0.1", "port": 8081}], import_validate="on_import"
     )
@@ -88,7 +88,7 @@ async def test_request_level_ban_records_site_failure(purser):
 
 
 async def test_reconfigure_immutable_planes_rejected(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=1)
     with pytest.raises(BadConfig):
         pool.reconfigure(storage="sqlite")
@@ -99,7 +99,7 @@ async def test_reconfigure_immutable_planes_rejected(make_pool):
 
 
 async def test_query_empty_states_equals_all(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await seed(pool, n=2)
     all_res = await pool.query()
     empty_res = await pool.query(states=set())
@@ -108,7 +108,7 @@ async def test_query_empty_states_equals_all(make_pool):
 
 
 async def test_outcome_captcha_and_timeout(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     ids = await seed(pool, n=2)
     for rid, outcome in zip(  # noqa: B905 - strict= is Python 3.10+
         ids, [UsageOutcome.CAPTCHA, UsageOutcome.TIMEOUT]
@@ -142,11 +142,11 @@ async def test_restart_new_state_preserved(tmp_path, storage_kind, coordination_
             if coordination_kind == "redis"
             else None,
         )
-        ps.register_adapter(FakeChecker())
+        ps._register_adapter(FakeChecker())
         return ps
 
     ps1 = build()
-    pool = ps1.create_pool("px", "fakecheck")
+    pool = await ps1.create_pool("px", "fakecheck")
     await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}], import_validate="none"
     )
@@ -157,7 +157,7 @@ async def test_restart_new_state_preserved(tmp_path, storage_kind, coordination_
 
     ps2 = build()
     try:
-        pool2 = ps2.create_pool("px", "fakecheck")
+        pool2 = await ps2.create_pool("px", "fakecheck")
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.NEW
         await pool2.admin.validate(rid)
@@ -182,18 +182,18 @@ async def test_restart_suspended_and_resume(tmp_path, storage_kind, coordination
             if coordination_kind == "redis"
             else None,
         )
-        ps.register_adapter(FakeChecker())
+        ps._register_adapter(FakeChecker())
         return ps
 
     ps1 = build()
-    pool = ps1.create_pool("px", "fakecheck")
+    pool = await ps1.create_pool("px", "fakecheck")
     [rid] = await seed(pool, n=1)
     await pool.admin.suspend(rid, operator="ops", reason="maintenance")
     await ps1.close()
 
     ps2 = build()
     try:
-        pool2 = ps2.create_pool("px", "fakecheck")
+        pool2 = await ps2.create_pool("px", "fakecheck")
         res = await pool2.get(rid)
         assert res is not None and res.state is ResourceState.SUSPENDED
         await pool2.admin.resume(rid, operator="ops", reason="back")
@@ -218,11 +218,11 @@ async def test_restart_cooldown_preserved(tmp_path, storage_kind, coordination_k
             if coordination_kind == "redis"
             else None,
         )
-        ps.register_adapter(FakeChecker())
+        ps._register_adapter(FakeChecker())
         return ps
 
     ps1 = build()
-    pool = ps1.create_pool("px", "fakecheck", cooldown_after_release=60)
+    pool = await ps1.create_pool("px", "fakecheck", cooldown_after_release=60)
     await ps1.start()
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
@@ -231,7 +231,7 @@ async def test_restart_cooldown_preserved(tmp_path, storage_kind, coordination_k
 
     ps2 = build()
     try:
-        pool2 = ps2.create_pool("px", "fakecheck", cooldown_after_release=60)
+        pool2 = await ps2.create_pool("px", "fakecheck", cooldown_after_release=60)
         await pool2.start()
         with pytest.raises(PoolExhausted):
             await pool2.acquire(AcquireRequest(timeout=0))
@@ -249,7 +249,7 @@ async def test_restart_cooldown_preserved(tmp_path, storage_kind, coordination_k
 
 
 async def test_import_dedup_key_non_id(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     report = await pool.upsert(
         [
             {"id": "a", "host": "h1", "port": 1},

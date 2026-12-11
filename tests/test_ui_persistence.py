@@ -7,6 +7,7 @@ starts, which is exactly the restart path these tests pin down.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
@@ -50,7 +51,7 @@ def test_registry_round_trips_through_the_api(registry, make_client):
     assert "profile" not in entry
 
     client2, ps2 = make_client()
-    cfg = ps2.get_pool("p").cfg
+    cfg = ps2._get_pool("p").cfg
     assert cfg.max_slots == 2 and cfg.lease_ttl == 90
     assert client2.get("/pools", headers=ADMIN).json()["pools"][0]["name"] == "p"
 
@@ -67,7 +68,7 @@ def test_registry_round_trip_preserves_profile(registry, make_client):
     assert entry["profile"] == "long_running"
 
     _, ps2 = make_client()
-    assert ps2.get_pool("p").profile == "long_running"
+    assert ps2._get_pool("p").profile == "long_running"
 
 
 def test_patch_and_delete_rewrite_the_registry(registry, make_client):
@@ -102,16 +103,16 @@ def test_missing_or_shapeless_registry_is_ignored(registry, make_client, caplog)
 
     caplog.set_level(logging.WARNING, logger="purser.ui")
     _write(registry, [])
-    load_pools(ps)
+    asyncio.run(load_pools(ps))
     assert dict(ps.pools) == {}
     assert any("has no pools list" in r.message for r in caplog.records)
 
     _write(registry, {"pools": "nope"})
-    load_pools(ps)
+    asyncio.run(load_pools(ps))
     assert dict(ps.pools) == {}
 
     _write(registry, "{not json")
-    load_pools(ps)
+    asyncio.run(load_pools(ps))
     assert dict(ps.pools) == {}
     assert any("failed to read pool registry" in r.message for r in caplog.records)
 
@@ -131,7 +132,7 @@ def test_malformed_and_duplicate_specs_are_skipped(registry, make_client):
     )
     _, ps = make_client()
     assert list(ps.pools) == ["p"]
-    assert ps.get_pool("p").cfg.max_slots == 4
+    assert ps._get_pool("p").cfg.max_slots == 4
 
 
 def test_unknown_kind_and_invalid_config_are_logged(

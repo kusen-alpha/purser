@@ -27,7 +27,7 @@ from purser.errors import LeaseLimitReached
 
 
 async def test_max_lease_duration_caps_renewal(make_pool):
-    pool = make_pool(max_lease_duration=5.0, lease_ttl=30)
+    pool = (await make_pool(max_lease_duration=5.0, lease_ttl=30))
     [rid] = await seed(pool, n=1)
     lease = await pool.acquire(AcquireRequest(consumer="c"))
     assert lease.rid == rid
@@ -46,8 +46,8 @@ async def test_started_pool_reaper_auto_returns_expired(storage_kind, coordinati
         sqlite_path=":memory:" if storage_kind == "sqlite" else None,
         redis_client=fakeredis.aioredis.FakeRedis() if coordination_kind == "redis" else None,
     )
-    ps.register_adapter(FakeChecker())
-    pool = ps.create_pool("px", "fakecheck", lease_ttl=0.3)
+    (await ps.register_adapter(FakeChecker()))
+    pool = (await ps.create_pool("px", "fakecheck", lease_ttl=0.3))
     await ps.start()
     try:
         [rid] = await seed(pool, n=1)
@@ -69,7 +69,7 @@ async def test_started_pool_reaper_auto_returns_expired(storage_kind, coordinati
 
 
 async def test_recall_retire(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}],
         batch_id="b-retire",
@@ -84,7 +84,7 @@ async def test_recall_retire(make_pool):
 
 
 async def test_recall_requalify(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}],
         batch_id="b-req",
@@ -99,7 +99,7 @@ async def test_recall_requalify(make_pool):
 
 
 async def test_recall_isolate(make_pool):
-    pool = make_pool()
+    pool = (await make_pool())
     await pool.upsert(
         [{"id": "r1", "host": "1.1.1.1", "port": 1}],
         batch_id="b-iso",
@@ -151,7 +151,7 @@ def test_audit_paging():
 
 async def test_purser_start_idempotent():
     ps = Purser(maintenance_enabled=True)
-    ps.register_adapter(FakeChecker())
+    (await ps.register_adapter(FakeChecker()))
     await ps.start()
     await ps.start()
     assert ps._running

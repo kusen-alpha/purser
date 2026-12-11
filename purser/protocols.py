@@ -130,9 +130,9 @@ class PurserProtocol(Protocol):
     @property
     def started(self) -> bool: ...
 
-    def register_adapter(self, adapter: ResourceAdapter) -> None: ...
+    async def register_adapter(self, adapter: ResourceAdapter) -> None: ...
 
-    def create_pool(
+    async def create_pool(
         self,
         name: str,
         kind: str,
@@ -142,7 +142,7 @@ class PurserProtocol(Protocol):
         **overrides: Any,
     ) -> PoolProtocol: ...
 
-    def ensure_pool(
+    async def ensure_pool(
         self,
         name: str,
         kind: str,
@@ -153,12 +153,14 @@ class PurserProtocol(Protocol):
     ) -> PoolProtocol: ...
 
     @overload
-    def get_pool(self, name: str, *, default: _T) -> PoolProtocol | _T: ...
+    async def get_pool(self, name: str, *, default: _T) -> PoolProtocol | _T: ...
 
     @overload
-    def get_pool(self, name: str, *, default: Any = MISSING) -> PoolProtocol: ...
+    async def get_pool(
+        self, name: str, *, default: Any = MISSING
+    ) -> PoolProtocol: ...
 
-    def pool_names(self) -> list[str]: ...
+    async def pool_names(self) -> list[str]: ...
 
     async def delete_pool(
         self, name: str, *, force: bool = False, operator: str = "system"
