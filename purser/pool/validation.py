@@ -631,6 +631,8 @@ class ValidationService:
             meta = ResourceMeta(resource.meta)
             meta.last_validated_at = health.last_checked_at
             meta.needs_validate = 0
+            # A healthy check ends any auto-unban backoff cycle.
+            meta.pop("unban_attempts", None)
             patch = ResourcePatch(
                 state=(
                     ResourceState.IDLE

@@ -6,10 +6,12 @@ call is marshalled through its owning :class:`~purser.sync.SyncPurser`.
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import threading
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Generic, Literal
+from typing import TYPE_CHECKING, Any, Generic, Literal, cast
 
 from purser.core.resource import Lease, Resource, ResourceT, UsageOutcome
 from purser.core.views import PoolStats
@@ -91,33 +93,98 @@ class SyncPool(Generic[ResourceT]):
         return owner._call_sync(lambda: owner._snapshot(factory()))
 
     def _proxy_for(self, lease: Lease[ResourceT]) -> SyncLease[ResourceT]:
-        owner = self._owner
+        # Snapshot the resource at delivery: an uncopyable resource must fail
+        # the acquire (and be compensated) instead of blowing up on the first
+        # property read.  The payload copy stays lazy; it derives from this
+        # same lease snapshot on demand.
         return SyncLease(
-            owner,
+            self._owner,
             self,
             lease,
-            owner._snapshot(lease.payload),
-            owner._snapshot(lease.resource),
+            resource=self._owner._snapshot(lease.resource),
         )
+
+    def _guarded_submit(
+        self,
+        factory: Callable[[], Awaitable[T]],
+        deliver: Callable[[T], Any],
+        compensate: Callable[[T], Awaitable[Any]],
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        """Deliver an acquire result, compensating it if the caller gave up.
+
+        The caller's thread may time out while the acquisition is mid-flight.
+        The factory keeps running under ``shield``; if it still commits, the
+        result is released instead of leaking until the lease TTL expires.
+        """
+
+        aborted = threading.Event()
+        handled = False
+
+        async def run() -> Any:
+            nonlocal handled
+
+            async def release_once(value: T) -> None:
+                nonlocal handled
+                if handled:
+                    return
+                handled = True
+                try:
+                    await compensate(value)
+                except Exception:
+                    logger.exception("failed to compensate abandoned lease")
+
+            inner = asyncio.ensure_future(factory())
+
+            def settle(acquired: asyncio.Future[Any]) -> None:
+                if not aborted.is_set():
+                    return
+                if acquired.cancelled() or acquired.exception() is not None:
+                    return
+                asyncio.ensure_future(release_once(acquired.result()))
+
+            inner.add_done_callback(settle)
+            try:
+                value = await asyncio.shield(inner)
+            except asyncio.CancelledError:
+                if (
+                    inner.done()
+                    and not inner.cancelled()
+                    and inner.exception() is None
+                ):
+                    asyncio.ensure_future(release_once(inner.result()))
+                raise
+            if aborted.is_set():
+                await release_once(value)
+                raise TimeoutError("purser sync acquire timed out")
+            try:
+                completed = deliver(value)
+            except BaseException:
+                await release_once(value)
+                raise
+            handled = True
+            return completed
+
+        return self._owner._submit(run, timeout=timeout, on_abandon=aborted.set)
 
     def _acquire_wrapped(
         self, factory: Callable[[], Any], timeout: float | None = None
     ) -> SyncLease[ResourceT]:
-        owner = self._owner
         pool = self._pool
 
-        async def run() -> SyncLease[ResourceT]:
-            lease = await factory()
-            try:
-                return self._proxy_for(lease)
-            except BaseException:
-                try:
-                    await pool.release(lease, outcome=lease.outcome, used=lease.used)
-                except BaseException:
-                    logger.exception("failed to compensate undeliverable lease %s", lease.token)
-                raise
+        async def compensate(lease: Lease[Any]) -> None:
+            await pool.release(lease, outcome=lease.outcome, used=lease.used)
 
-        return owner._submit(run, timeout=timeout)
+        return cast(
+            "SyncLease[ResourceT]",
+            self._guarded_submit(
+                factory,
+                self._proxy_for,
+                compensate,
+                timeout=timeout,
+            ),
+        )
 
     def _resolve(self, lease: SyncLease[Any] | Lease[Any]) -> Lease[Any]:
         if isinstance(lease, SyncLease):
@@ -228,6 +295,20 @@ class SyncPool(Generic[ResourceT]):
 
         return owner._submit(run)
 
+    def lease_by_token(self, token: str) -> SyncLease[ResourceT] | None:
+        """Return one live lease handle, local-first, or ``None``."""
+
+        owner = self._owner
+        pool = self._pool
+
+        async def run() -> SyncLease[ResourceT] | None:
+            lease = await pool.lease_by_token(token)
+            if lease is None:
+                return None
+            return self._proxy_for(lease)
+
+        return owner._submit(run)
+
     # -- import / generate / validation ----------------------------------
     def upsert(
         self,
@@ -294,21 +375,21 @@ class SyncPool(Generic[ResourceT]):
         owner = self._owner
         pool = self._pool
 
-        async def run() -> SyncBatchLease[ResourceT]:
-            batch = await pool.acquire_many(
-                n, req=copied, mode=mode, n_min=n_min, timeout=timeout
-            )
-            try:
-                leases = [self._proxy_for(lease) for lease in batch.leases]
-            except BaseException:
-                try:
-                    await batch.release_all(pool)
-                except BaseException:
-                    logger.exception("failed to compensate undeliverable batch leases")
-                raise
-            return SyncBatchLease(owner, self, leases)
+        async def compensate(batch: Any) -> None:
+            await batch.release_all(pool)
 
-        return owner._submit(run)
+        def deliver(batch: Any) -> SyncBatchLease[ResourceT]:
+            return SyncBatchLease(
+                owner, self, [self._proxy_for(lease) for lease in batch.leases]
+            )
+
+        batch_factory: Callable[[], Awaitable[Any]] = lambda: pool.acquire_many(  # noqa: E731
+            n, req=copied, mode=mode, n_min=n_min, timeout=timeout
+        )
+        return cast(
+            "SyncBatchLease[ResourceT]",
+            self._guarded_submit(batch_factory, deliver, compensate),
+        )
 
     def release(
         self,

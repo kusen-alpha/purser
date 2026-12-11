@@ -17,16 +17,20 @@ from purser.pool.leases import LeaseService
 
 
 async def test_waiter_timeout_leaves_no_stale_waiter(make_pool, monkeypatch):
-    # A serve tick can sweep the cancelled handle between the timeout and the
-    # assertion; releases serve inline, so the tick only adds nondeterminism.
+    # Both periodic sweep ticks are parked; the enqueue wake-up may still run
+    # one serve pass, so the queue state is only asserted through invariants
+    # that hold whether or not that pass happened.
     monkeypatch.setattr(LeaseService, "_SERVE_INTERVAL", 3600.0)
+    monkeypatch.setattr(LeaseService, "_SERVE_IDLE_INTERVAL", 3600.0)
     pool = (await make_pool())
     [rid] = await seed(pool, n=1)
     holder = await pool.acquire(AcquireRequest(consumer="holder"))
     assert holder.rid == rid
     with pytest.raises(PoolExhausted):
         await pool.acquire(AcquireRequest(consumer="late", timeout=0.1))
-    assert pool._waiters  # the cancelled handle is still queued
+    # The wake-triggered serve may already have swept the cancelled handle;
+    # in that case nothing—and certainly no live waiter—is left queued.
+    assert all(waiter.cancelled for waiter in pool._waiters)
     await pool.release(holder)
     assert pool._waiters == []  # the drain swept the stale handle
     ok = await pool.acquire(AcquireRequest(consumer="next"))

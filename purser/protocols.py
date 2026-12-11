@@ -58,6 +58,7 @@ class PoolProtocol(Protocol):
         *,
         outcome: UsageOutcome | str | None = None,
         used: int | None = None,
+        latency_ms: float | None = None,
     ) -> bool: ...
 
     async def renew(
@@ -99,6 +100,7 @@ class SyncPoolProtocol(Protocol):
         *,
         outcome: UsageOutcome | str | None = None,
         used: int | None = None,
+        latency_ms: float | None = None,
     ) -> bool: ...
 
     def renew(self, lease: LeaseView, *, used: int | None = None) -> float: ...

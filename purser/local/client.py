@@ -179,6 +179,10 @@ class _RemoteLeaseSnapshot(Generic[ResourceT]):
         self._resource = cast(
             ResourceT, resource_from_dict(data.get("resource"), resource_cls)
         )
+        if self._payload is None and self._resource is not None:
+            # The scheduler omits the lease-level copy when it ships the
+            # resource snapshot, which embeds the same payload.
+            self._payload = self._resource.payload
         self._released = False
         self._replayed = bool(data.get("replayed"))
 
@@ -334,6 +338,7 @@ class RemoteLease(_RemoteLeaseSnapshot[ResourceT]):
         *,
         outcome: UsageOutcome | None = None,
         used: int | None = None,
+        latency_ms: float | None = None,
         idempotency_key: str | None = None,
     ) -> bool:
         if self._released:
@@ -344,6 +349,7 @@ class RemoteLease(_RemoteLeaseSnapshot[ResourceT]):
             self._token,
             outcome=self._outcome if outcome is None else outcome,
             used=self._used if used is None else used,
+            latency_ms=latency_ms,
             idempotency_key=idempotency_key,
         )
         self._released = True
@@ -385,6 +391,7 @@ class SyncRemoteLease(_RemoteLeaseSnapshot[ResourceT]):
         *,
         outcome: UsageOutcome | None = None,
         used: int | None = None,
+        latency_ms: float | None = None,
         idempotency_key: str | None = None,
     ) -> bool:
         if self._released:
@@ -394,6 +401,7 @@ class SyncRemoteLease(_RemoteLeaseSnapshot[ResourceT]):
             self._token,
             outcome=self._outcome if outcome is None else outcome,
             used=self._used if used is None else used,
+            latency_ms=latency_ms,
             idempotency_key=idempotency_key,
         )
         self._released = True
@@ -580,6 +588,7 @@ class LocalSchedulerClient:
         *,
         outcome: UsageOutcome | str | None = None,
         used: int | None = None,
+        latency_ms: float | None = None,
         idempotency_key: str | None = None,
     ) -> bool:
         token = lease.token if isinstance(lease, _RemoteLeaseSnapshot) else str(lease)
@@ -592,12 +601,15 @@ class LocalSchedulerClient:
                 outcome = UsageOutcome(outcome)
             except ValueError as exc:
                 raise BadConfig(f"unknown usage outcome {outcome!r}") from exc
+        if latency_ms is not None and latency_ms < 0:
+            raise BadConfig("latency_ms must be >= 0")
         result = self._request(
             "release",
             pool=pool,
             token=token,
             outcome=None if outcome is None else outcome.value,
             used=used,
+            latency_ms=latency_ms,
             idempotency_key=idempotency_key,
             timeout=30.0,
         )

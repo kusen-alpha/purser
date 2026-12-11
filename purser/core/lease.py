@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -38,14 +39,18 @@ class LeaseManager:
     _ticker: asyncio.Task[Any] | None = field(default=None, repr=False)
     _consumer_counts: dict[str, int] = field(default_factory=dict, repr=False)
     _revoked: dict[str, None] = field(default_factory=dict, repr=False)
+    _jitter: dict[str, float] = field(default_factory=dict, repr=False)
+    _renew_sem: asyncio.Semaphore | None = field(default=None, repr=False)
     _closed: bool = False
     _REVOKED_MEMORY = 4096
 
     # One ticker renews every lease of a pool instead of one task per lease;
     # sleep is capped so short test/deployment intervals still stagger the
     # loop, and each renewal is checked against ``heartbeat_at`` so the
-    # cadence stays per-lease.
+    # cadence stays per-lease.  Renewals are bounded so a large pool does not
+    # stampede the backend in a single tick.
     _TICKER_MAX_SLEEP = 1.0
+    _RENEW_CONCURRENCY = 8
 
     def register(self, lease: Lease, renew: RenewFn) -> None:
         """Start heartbeat renewal for ``lease``."""
@@ -56,19 +61,24 @@ class LeaseManager:
         self._leases[lease.token] = lease
         self._renew[lease.token] = renew
         self._errors.pop(lease.token, None)
+        self._jitter[lease.token] = self._jitter_for(lease.token)
         if lease.consumer:
             self._consumer_counts[lease.consumer] = (
                 self._consumer_counts.get(lease.consumer, 0) + 1
             )
-        if self._closed:
-            return
+        self._closed = False
         if self._ticker is None or self._ticker.done():
             self._ticker = asyncio.create_task(self._ticker_loop())
+
+    def _jitter_for(self, token: str) -> float:
+        digest = hashlib.blake2s(token.encode(), digest_size=4).digest()
+        return int.from_bytes(digest, "big") % 1000 / 1000.0
 
     def unregister(self, token: str) -> None:
         lease = self._leases.pop(token, None)
         self._renew.pop(token, None)
         self._errors.pop(token, None)
+        self._jitter.pop(token, None)
         if lease is not None and lease.consumer:
             self._drop_consumer(lease.consumer)
 
@@ -111,6 +121,8 @@ class LeaseManager:
         self._renew.clear()
         self._errors.clear()
         self._revoked.clear()
+        self._jitter.clear()
+        self._renew_sem = None
 
     def expired(self, now: float | None = None) -> list[Lease]:
         now = time.time() if now is None else now
@@ -129,23 +141,36 @@ class LeaseManager:
         return expired
 
     async def _ticker_loop(self) -> None:
-        interval = self.heartbeat_interval
-        sleep_for = min(interval, self._TICKER_MAX_SLEEP)
         while True:
-            await asyncio.sleep(sleep_for)
+            interval = self.heartbeat_interval
+            if interval <= 0:
+                await asyncio.sleep(self._TICKER_MAX_SLEEP)
+                continue
+            await asyncio.sleep(min(interval, self._TICKER_MAX_SLEEP))
             now = time.time()
             due = [
                 lease
                 for lease in list(self._leases.values())
                 if lease.token in self._renew
                 and not lease._expired(now)
-                and now - lease.heartbeat_at >= interval * 0.9
+                and now - lease.heartbeat_at
+                >= interval * (0.9 + 0.09 * self._jitter.get(lease.token, 0.0))
             ]
             if due:
+                if self._renew_sem is None:
+                    self._renew_sem = asyncio.Semaphore(self._RENEW_CONCURRENCY)
                 await asyncio.gather(
-                    *(self._renew_lease(lease) for lease in due),
+                    *(self._bounded_renew(lease) for lease in due),
                     return_exceptions=True,
                 )
+
+    async def _bounded_renew(self, lease: Lease) -> None:
+        sem = self._renew_sem
+        if sem is None:
+            await self._renew_lease(lease)
+            return
+        async with sem:
+            await self._renew_lease(lease)
 
     async def _renew_lease(self, lease: Lease) -> None:
         renew = self._renew.get(lease.token)

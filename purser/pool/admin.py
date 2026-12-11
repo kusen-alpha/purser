@@ -35,11 +35,8 @@ from purser.errors import (
     LeaseConflict,
     VersionConflict,
 )
-from purser.facade._helpers import (
-    _now,
-    _optional_int,
-    _schedule_window,
-)
+from purser.facade._helpers import _now
+from purser.facade._imports import _optional_int, _schedule_window
 from purser.pool.context import PoolContext, require_resource
 from purser.pool.state_ops import StateOps
 
@@ -184,8 +181,21 @@ class AdminService:
                 "banned", self.ctx.name, rid=rid, data={"reason": reason}
             )
             return
-        # Revoke every live lease first: forcing BANNED while slots are busy
-        # would leave the state machine in a state a later release cannot leave.
+        # Flip the state first: once BANNED, the allocator skips the resource so
+        # no new acquire can slip in while the leases below are revoked.  The
+        # revoke loop returns slots without leaving BANNED, so in-flight
+        # releases and this loop cannot strand the state machine.
+        banned = ResourceMeta(resource.meta)
+        banned.banned_at = _now()
+        banned.banned_reason = reason
+        patch = ResourcePatch(
+            state=ResourceState.BANNED,
+            meta_patch=banned,
+        )
+        if not await self.state.apply_state(
+            rid, patch, expect_state=resource.state, reason="ban"
+        ):
+            raise VersionConflict(f"resource {rid} changed before ban")
         while True:
             leases = await self.ctx.coordination.leases_for(self.ctx.name, rid)
             if not leases:
@@ -194,20 +204,16 @@ class AdminService:
                     await self.ctx.storage.reset_usage(self.ctx.name, rid)
                 break
             lease = leases[0]
-            await self.ctx.coordination.unregister_lease(self.ctx.name, lease.token)
+            removed = await self.ctx.coordination.unregister_lease(
+                self.ctx.name, lease.token
+            )
+            if removed is None:
+                # A concurrent release already claimed this slot.
+                continue
             self.ctx.leases.unregister(lease.token)
             if lease.consumer:
                 self._consumer_holds.get(lease.consumer, set()).discard(rid)
             await self.ctx.storage.transition_release(self.ctx.name, rid, lease.slots)
-        resource = await require_resource(self.ctx, rid)
-        banned = ResourceMeta(resource.meta)
-        banned.banned_at = _now()
-        banned.banned_reason = reason
-        patch = ResourcePatch(
-            state=ResourceState.BANNED,
-            meta_patch=banned,
-        )
-        await self.state.cas(rid, patch)
         self.ctx.audit.record(
             operator=operator, action="ban", pool=self.ctx.name, rid=rid, reason=reason
         )
@@ -222,17 +228,20 @@ class AdminService:
         operator: str = "system",
         reason: str = "manual unban",
         revalidate: bool = True,
+        auto: bool = False,
     ) -> None:
         resource = await require_resource(self.ctx, rid)
         if resource.state is not ResourceState.BANNED:
             raise BadState(f"resource {rid} is not banned")
+        meta = ResourceMeta(resource.meta)
+        meta["unbanned_at"] = _now()
+        meta["unban_reason"] = reason
+        # A manual unban is an operator decision: reset the backoff counter so
+        # the next ban starts from the base TTL again.
+        meta.unban_attempts = meta.unban_attempts + 1 if auto else 0
         patch = ResourcePatch(
             state=ResourceState.VALIDATING,
-            meta_patch={
-                **resource.meta,
-                "unbanned_at": _now(),
-                "unban_reason": reason,
-            },
+            meta_patch=meta,
         )
         await self.state.apply_state(
             rid, patch, expect_state=ResourceState.BANNED, reason="unban"

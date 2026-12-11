@@ -32,6 +32,7 @@ class PeriodicScheduler:
     def __init__(self) -> None:
         self._tasks: dict[str, PeriodicTask] = {}
         self._runners: dict[str, asyncio.Task[Any]] = {}
+        self._retiring: set[asyncio.Task[Any]] = set()
         self._running = False
 
     def add(
@@ -46,6 +47,8 @@ class PeriodicScheduler:
         old = self._runners.pop(name, None)
         if old is not None:
             old.cancel()
+            if not old.done():
+                self._retiring.add(old)
         self._tasks[name] = task
         if self._running and enabled:
             self._start_runner(task)
@@ -79,15 +82,24 @@ class PeriodicScheduler:
         self._running = False
         runners = list(self._runners.values())
         self._runners.clear()
+        retiring = list(self._retiring)
+        self._retiring.clear()
         for runner in runners:
             runner.cancel()
-        if runners:
-            await asyncio.gather(*runners, return_exceptions=True)
+        pending = runners + retiring
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def _start_runner(self, task: PeriodicTask) -> None:
         self._runners[task.name] = asyncio.create_task(self._task_loop(task))
 
     async def _task_loop(self, task: PeriodicTask) -> None:
+        # A replaced runner is cancelled but may still be inside ``run``; wait
+        # for it to finish so two incarnations never overlap.
+        retiring = list(self._retiring)
+        self._retiring.clear()
+        if retiring:
+            await asyncio.gather(*retiring, return_exceptions=True)
         while True:
             await asyncio.sleep(task.interval)
             if not task.enabled:

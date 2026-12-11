@@ -572,7 +572,7 @@ class FakeLeaseClient:
         self.expires_at = expires_at
         self.calls: list[tuple] = []
 
-    def release(self, pool, token, *, outcome=None, used=None, idempotency_key=None):
+    def release(self, pool, token, *, outcome=None, used=None, idempotency_key=None, latency_ms=None):
         self.calls.append(("release", pool, token, outcome, used, idempotency_key))
         return self.release_ok
 

@@ -163,8 +163,9 @@ class RemotePool(Generic[ResourceT]):
         *,
         outcome: UsageOutcome | str | None = None,
         used: int | None = None,
+        latency_ms: float | None = None,
     ) -> bool:
-        """Return a lease and optionally report its outcome and usage."""
+        """Return a lease and optionally report its outcome, usage and latency."""
 
         return await asyncio.to_thread(
             self._client.release,
@@ -172,6 +173,7 @@ class RemotePool(Generic[ResourceT]):
             lease,
             outcome=outcome,
             used=used,
+            latency_ms=latency_ms,
         )
 
     async def renew(
@@ -459,12 +461,17 @@ class SyncRemotePool(Generic[ResourceT]):
         *,
         outcome: UsageOutcome | str | None = None,
         used: int | None = None,
+        latency_ms: float | None = None,
     ) -> bool:
-        """Return a lease and optionally report its outcome and usage."""
+        """Return a lease and optionally report its outcome, usage and latency."""
 
         return bool(
             self._client.release(
-                self.name, lease, outcome=outcome, used=used
+                self.name,
+                lease,
+                outcome=outcome,
+                used=used,
+                latency_ms=latency_ms,
             )
         )
 

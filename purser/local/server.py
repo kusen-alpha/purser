@@ -515,6 +515,7 @@ class _Service:
         def run() -> dict[str, Any]:
             raw_outcome = request.get("outcome")
             used = request.get("used")
+            latency = request.get("latency_ms")
             if raw_outcome is None:
                 outcome = None
             else:
@@ -524,11 +525,21 @@ class _Service:
                     raise BadConfig(
                         f"unknown usage outcome {raw_outcome!r}"
                     ) from exc
+            if latency is None:
+                latency_ms = None
+            else:
+                try:
+                    latency_ms = float(latency)
+                except (TypeError, ValueError) as exc:
+                    raise BadConfig("latency_ms must be a number") from exc
+                if latency_ms < 0:
+                    raise BadConfig("latency_ms must be >= 0")
             result = self._release_token(
                 pool_name,
                 token,
                 outcome,
                 None if used is None else int(used),
+                latency_ms=latency_ms,
             )
             with self._lock:
                 self._released[token] = (
@@ -546,6 +557,8 @@ class _Service:
         token: str,
         outcome: UsageOutcome | None,
         used: int | None,
+        *,
+        latency_ms: float | None = None,
     ) -> dict[str, Any]:
         pool = self._purser.get_pool(pool_name)
         lease = _find_lease(pool, token)
@@ -558,7 +571,7 @@ class _Service:
                 "token": token,
                 "outcome": (outcome or UsageOutcome.OK).value,
             }
-        pool.release(lease, outcome=outcome, used=used)
+        pool.release(lease, outcome=outcome, used=used, latency_ms=latency_ms)
         self._untrack_lease(token)
         return {
             "ok": True,
@@ -663,10 +676,7 @@ class _Service:
 
 
 def _find_lease(pool: SyncPool, token: str) -> SyncLease | None:
-    for lease in pool.leases():
-        if lease.token == token:
-            return lease
-    return None
+    return pool.lease_by_token(token)
 
 
 def _acquire_request(raw: dict[str, Any]) -> AcquireRequest:
@@ -692,7 +702,7 @@ def _clean_pool_config(raw: dict[str, Any]) -> dict[str, Any]:
 
 def _lease_payload(lease: SyncLease) -> dict[str, Any]:
     resource = lease.resource
-    return {
+    data: dict[str, Any] = {
         "token": lease.token,
         "pool": lease.pool,
         "rid": lease.rid,
@@ -708,9 +718,14 @@ def _lease_payload(lease: SyncLease) -> dict[str, Any]:
         "target": lease.target,
         "tracked": lease.tracked,
         "outcome": lease.outcome.value,
-        "payload": lease.payload,
-        "resource": None if resource is None else resource.to_dict(),
     }
+    if resource is None:
+        data["payload"] = lease.payload
+    else:
+        # The resource snapshot already carries the payload; sending both
+        # doubles the wire size of every acquire response.
+        data["resource"] = resource.to_dict()
+    return data
 
 
 def _pool_value(value: Any, pool: SyncPool) -> Any:

@@ -305,7 +305,7 @@ class MemoryStorage(StorageBackend):
                 if resource.slots.used_slots <= 0
                 else ResourceState.DRAINING
             )
-        else:
+        elif resource.state in (ResourceState.ACTIVE, ResourceState.FULL):
             new_state = StateMachine.trigger(
                 resource.state,
                 Event.RELEASE,
@@ -315,6 +315,11 @@ class MemoryStorage(StorageBackend):
                     max_slots=resource.slots.max_slots,
                 ),
             )
+        else:
+            # BANNED/quarantined resources can still hold in-flight slots (a
+            # ban revokes them after flipping the state); return the slots and
+            # keep the state, as the control-plane commit path does.
+            new_state = resource.state
         old_state = resource.state
         resource.state = new_state
         self._reindex(pool, rid, old_state, new_state)

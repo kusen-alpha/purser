@@ -150,6 +150,22 @@ async def test_transition_draining_archives(storage):
 
 
 @pytest.mark.asyncio
+async def test_transition_release_returns_slots_on_a_banned_resource(storage):
+    # A ban revokes in-flight slots after flipping the state, so the release
+    # must return them without leaving BANNED (the state machine has no
+    # RELEASE row for it).
+    banned = make_resource("a", state=ResourceState.BANNED)
+    banned.slots.acquire(1)
+    await storage.put(POOL, banned)
+    result = await storage.transition_release(POOL, "a", 1)
+    assert result.ok and result.state is ResourceState.BANNED
+    res = await storage.get(POOL, "a")
+    assert res is not None
+    assert res.state is ResourceState.BANNED
+    assert res.slots.used_slots == 0
+
+
+@pytest.mark.asyncio
 async def test_reset_usage_reconciliation(storage):
     await storage.put(POOL, make_resource("a", max_slots=2))
     await storage.transition_acquire(POOL, "a", 2)

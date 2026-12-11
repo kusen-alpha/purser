@@ -212,7 +212,7 @@ class LifecycleService:
         # First runtime use: auto-start the Purser so scripts do not need to
         # know about start()/NotStarted.  The lock serializes concurrent
         # acquisitions so two waiters cannot race the Purser-level startup.
-        async with purser._lifecycle_lock:
+        async with purser._get_lifecycle_lock():
             if not purser.started:
                 await purser.start()
         await self.start()

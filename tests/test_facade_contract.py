@@ -58,6 +58,21 @@ _CORE_METHODS = (
     "upsert",
     "generate",
 )
+# Read-side data plane every pool facade must offer, whatever its syntax.
+_READ_PLANE = (
+    "get",
+    "require",
+    "query",
+    "count_matching",
+    "counts",
+    "leases",
+)
+# Batch/token operations only the in-process facades ship today.
+_EXTENDED_PLANE = (
+    "acquire_many",
+    "release_consumer",
+    "lease_by_token",
+)
 _ADMIN_VIEW_METHODS = (
     "apply_defaults",
     "ban",
@@ -112,12 +127,30 @@ def _public_names(cls: type) -> set[str]:
 def test_async_pools_share_the_core_data_plane(cls: type) -> None:
     missing = set(_CORE_METHODS) - _public_names(cls)
     assert not missing, missing
+    missing = set(_READ_PLANE) - _public_names(cls)
+    assert not missing, missing
 
 
 @pytest.mark.parametrize("cls", _SYNC_POOLS)
 def test_sync_pool_matches_the_sync_protocol(cls: type) -> None:
     missing = set(_CORE_METHODS) - _public_names(cls)
     assert not missing, missing
+    missing = set(_READ_PLANE) - _public_names(cls)
+    assert not missing, missing
+
+
+@pytest.mark.parametrize("cls", (ResourcePool, SyncPool, ThreadPool))
+def test_local_pools_expose_batch_and_token_parity(cls: type) -> None:
+    missing = set(_EXTENDED_PLANE) - _public_names(cls)
+    assert not missing, missing
+
+
+@pytest.mark.parametrize("cls", (RemotePool, SyncRemotePool))
+def test_remote_pools_document_their_missing_batch_plane(cls: type) -> None:
+    # Pinned gap: the remote facades have no acquire_many/release_consumer and
+    # no lease_by_token.  Shipping one must consciously update this contract.
+    present = set(_EXTENDED_PLANE) & _public_names(cls)
+    assert not present, present
 
 
 @pytest.mark.parametrize(("pool_cls", "view_cls"), _POOL_ADMIN_VIEWS)
@@ -204,7 +237,7 @@ def test_lease_objects_expose_native_lifecycle() -> None:
     from purser.http.client import HttpLease
     from purser.local.client import RemoteLease, SyncRemoteLease
     from purser.sync_primitives import SyncLease
-    from purser.thread import ThreadLease
+    from purser.thread import ThreadBatchLease, ThreadLease
 
     # Each lease follows the paradigm of the facade that hands it out: async
     # facades yield awaitable leases, sync facades yield blocking ones, so no
@@ -213,6 +246,7 @@ def test_lease_objects_expose_native_lifecycle() -> None:
     assert inspect.iscoroutinefunction(Lease.release)
     assert inspect.iscoroutinefunction(ThreadLease.renew)
     assert inspect.iscoroutinefunction(ThreadLease.release)
+    assert inspect.iscoroutinefunction(ThreadBatchLease.release_all)
     assert inspect.iscoroutinefunction(HttpLease.renew)
     assert inspect.iscoroutinefunction(HttpLease.release)
     assert inspect.iscoroutinefunction(RemoteLease.renew)

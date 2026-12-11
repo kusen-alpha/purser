@@ -132,10 +132,20 @@ class MaintenanceService:
         if self.ctx.cfg.unban_mode == "manual_only":
             return {"periodic_unban": 0}
         now = _now()
+        cap = self.ctx.cfg.unban_max_attempts
         async for resource in self.ctx.storage.scan(self.ctx.name, states={ResourceState.BANNED}):
+            attempts = ResourceMeta(resource.meta).unban_attempts
+            if cap > 0 and attempts >= cap:
+                continue  # flapping resource: wait for a manual unban
             banned_at = resource.meta.banned_at or 0.0
-            if now - banned_at >= self.ctx.cfg.unban_after:
-                await self.admin.unban(resource.id, operator="system", reason="auto unban after ttl")
+            delay = self.ctx.cfg.unban_after * (2 ** min(attempts, 5))
+            if now - banned_at >= delay:
+                await self.admin.unban(
+                    resource.id,
+                    operator="system",
+                    reason="auto unban after ttl",
+                    auto=True,
+                )
                 moved += 1
         return {"periodic_unban": moved}
 

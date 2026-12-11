@@ -36,9 +36,10 @@ purser 只有一个内核，但内核可运行在三种本地运行时中：当�
 | --- | --- | --- | --- |
 | 数据面（`acquire` / `release` / `renew` / `lease`） | 支持 | 支持（阻塞） | 支持（IPC；`SyncRemotePool` 阻塞） |
 | 导入（`upsert` / `generate`） | 支持 | 支持 | 支持（IPC） |
-| 只读目录（`query` / `counts` / `get` / `require` / `count_matching` / `batches` / `leases` / `describe`） | 支持 | 支持 | 支持（IPC） |
+| 只读目录（`query` / `counts` / `get` / `require` / `count_matching` / `leases` / `batches` / `describe`） | 支持（`ThreadPool` 未暴露 `batches` / `describe`） | 支持 | 支持（IPC） |
 | 运维（`pool.admin`） | `ResourcePool` 19 项；`ThreadPool` 仅 `ban` / `unban` | 18 项 | 仅 `ban` / `unban`（其余经 `pool_call` 路由） |
-| 批量获取（`acquire_many`） | `ResourcePool` 支持；`ThreadPool` 未暴露 | 支持 | 未暴露 |
+| 批量获取（`acquire_many`） | `ResourcePool` / `ThreadPool` 支持 | 支持 | 未暴露 |
+| 令牌与消费者运维（`lease_by_token` / `release_consumer`） | 支持 | 支持 | 未暴露 |
 | 报告 / 备份 / 事件（`report_usage` / `backup` / `restore` / `events`） | 属 `Purser` 管理层 | 属 `SyncPurser` 管理层 | 未提供 |
 
 组合租约只在门面层提供：`Purser.bundle()` / `acquire_bundle()`，同步侧 `SyncPurser.acquire_bundle()`；池对象不暴露组合入口。

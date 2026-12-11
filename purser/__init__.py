@@ -161,7 +161,13 @@ from purser.sync import (
     SyncResourceIterator,
     SyncSubscription,
 )
-from purser.thread import SyncThreadPurser, ThreadLease, ThreadPool, ThreadPurser
+from purser.thread import (
+    SyncThreadPurser,
+    ThreadBatchLease,
+    ThreadLease,
+    ThreadPool,
+    ThreadPurser,
+)
 
 __version__ = "0.9.1"
 
@@ -196,6 +202,7 @@ __all__ = [
     "SyncProcessPurser",
     "ThreadPurser",
     "ThreadLease",
+    "ThreadBatchLease",
     "RemotePool",
     "SyncRemotePool",
     "connect",

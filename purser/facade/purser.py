@@ -219,8 +219,21 @@ class Purser:
         self._bundle_service = BundleService(self)
         self._running = False
         self._ever_started = False
-        self._lifecycle_lock = asyncio.Lock()
+        # Created lazily per running loop: a Lock binds to the loop that first
+        # awaits it, so building it here would break the second asyncio.run().
+        self._lifecycle_lock: asyncio.Lock | None = None
+        self._lifecycle_lock_loop: asyncio.AbstractEventLoop | None = None
         self._install_default_adapters(default_adapters)
+
+    def _get_lifecycle_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = self._lifecycle_lock
+        if lock is not None and self._lifecycle_lock_loop is loop:
+            return lock
+        lock = asyncio.Lock()
+        self._lifecycle_lock = lock
+        self._lifecycle_lock_loop = loop
+        return lock
 
     def _install_default_adapters(self, mode: str) -> None:
         """Install the catalog subset selected by ``default_adapters``."""

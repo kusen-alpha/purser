@@ -10,20 +10,45 @@ marshalled to the kernel thread, so no loop-bound object leaks out.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+import contextvars
+import functools
+import os
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from typing import Any, Generic, TypeVar, overload
+from typing import Any, Generic, Literal, TypeVar, cast, overload
 
 from purser.adapters.base import ResourceAdapter
-from purser.core.resource import ResourceT
+from purser.core.resource import Lease, ResourceT, UsageOutcome
 from purser.errors import BadConfig, IsolationConflict
 from purser.isolation import PICKLE_MESSAGE
 from purser.protocols import MISSING
 from purser.sync import SyncLease, SyncPool, SyncPurser
+from purser.sync_primitives import SyncBatchLease
 
 _T = TypeVar("_T")
+_R = TypeVar("_R")
 
-__all__ = ["SyncThreadPurser", "ThreadLease", "ThreadPool", "ThreadPurser"]
+# Waiting acquires/releases can block for a long time; they get their own
+# executor so lease waits never starve the caller loop's default pool.
+_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(32, (os.cpu_count() or 1) * 4),
+    thread_name_prefix="purser-thread",
+)
+
+__all__ = [
+    "SyncThreadPurser",
+    "ThreadBatchLease",
+    "ThreadLease",
+    "ThreadPool",
+    "ThreadPurser",
+]
+
+
+async def _run_blocking(fn: Callable[..., _R], /, *args: Any, **kwargs: Any) -> _R:
+    ctx = contextvars.copy_context()
+    call = functools.partial(ctx.run, fn, *args, **kwargs)
+    return cast(_R, await asyncio.get_running_loop().run_in_executor(_EXECUTOR, call))
 
 
 class _ThreadPoolAdmin:
@@ -35,7 +60,7 @@ class _ThreadPoolAdmin:
     async def ban(self, rid: str, *, reason: str, operator: str = "system") -> None:
         """Ban one resource after a hard failure or operator decision."""
 
-        await asyncio.to_thread(
+        await _run_blocking(
             self._pool._pool.admin.ban, rid, reason=reason, operator=operator
         )
 
@@ -51,7 +76,7 @@ class _ThreadPoolAdmin:
 
         if reason is not None:
             kwargs["reason"] = reason
-        return await asyncio.to_thread(
+        return await _run_blocking(
             self._pool._pool.admin.unban,
             rid,
             operator=operator,
@@ -75,13 +100,13 @@ class ThreadLease(SyncLease[ResourceT]):
         )
 
     async def expired(self, now: float | None = None) -> bool:
-        return await asyncio.to_thread(super().expired, now)
+        return await _run_blocking(super().expired, now)
 
     async def renew(self, *, used: int | None = None) -> float:
-        return await asyncio.to_thread(super().renew, used=used)
+        return await _run_blocking(super().renew, used=used)
 
     async def mark_used(self, n: int = 1) -> int:
-        return await asyncio.to_thread(super().mark_used, n)
+        return await _run_blocking(super().mark_used, n)
 
     async def release(
         self,
@@ -90,7 +115,7 @@ class ThreadLease(SyncLease[ResourceT]):
         used: int | None = None,
         latency_ms: float | None = None,
     ) -> bool:
-        return await asyncio.to_thread(
+        return await _run_blocking(
             super().release,
             outcome=outcome,
             used=used,
@@ -98,7 +123,27 @@ class ThreadLease(SyncLease[ResourceT]):
         )
 
     async def ban(self, *, reason: str) -> bool:
-        return await asyncio.to_thread(super().ban, reason=reason)
+        return await _run_blocking(super().ban, reason=reason)
+
+
+class ThreadBatchLease(Generic[ResourceT]):
+    """Awaitable view of a :class:`~purser.sync_primitives.SyncBatchLease`."""
+
+    def __init__(self, batch: SyncBatchLease[ResourceT]) -> None:
+        self._batch = batch
+
+    @property
+    def leases(self) -> list[ThreadLease[ResourceT]]:
+        return [ThreadLease._from_sync(lease) for lease in self._batch.leases]
+
+    def __len__(self) -> int:
+        return len(self._batch)
+
+    def __iter__(self) -> Iterator[ThreadLease[ResourceT]]:
+        return iter(self.leases)
+
+    async def release_all(self, outcome: UsageOutcome | str = UsageOutcome.OK) -> None:
+        await _run_blocking(self._batch.release_all, outcome)
 
 
 class ThreadPool(Generic[ResourceT]):
@@ -133,22 +178,98 @@ class ThreadPool(Generic[ResourceT]):
     async def upsert(self, records: Any, **kwargs: Any) -> Any:
         """Bulk import dict specs or Resources with dedup and optional validation."""
 
-        return await asyncio.to_thread(self._pool.upsert, records, **kwargs)
+        return await _run_blocking(self._pool.upsert, records, **kwargs)
 
     async def generate(self, specs: Any, **kwargs: Any) -> Any:
         """Build resources from adapter specs and import them with validation."""
 
-        return await asyncio.to_thread(self._pool.generate, specs, **kwargs)
+        return await _run_blocking(self._pool.generate, specs, **kwargs)
 
     async def stats(self) -> Any:
         """Totals, state counts, open resources and health summary."""
 
-        return await asyncio.to_thread(self._pool.stats)
+        return await _run_blocking(self._pool.stats)
+
+    async def get(self, rid: str) -> ResourceT | None:
+        """Return one resource snapshot, or ``None`` when it does not exist."""
+
+        return await _run_blocking(self._pool.get, rid)
+
+    async def require(self, rid: str) -> ResourceT:
+        """Return one resource snapshot or raise ``ResourceNotFound``."""
+
+        return await _run_blocking(self._pool.require, rid)
+
+    async def query(self, **kwargs: Any) -> list[ResourceT]:
+        """List resources matching ``states``/``tags``/``search`` filters."""
+
+        return await _run_blocking(self._pool.query, **kwargs)
+
+    async def count_matching(self, **kwargs: Any) -> int:
+        """Count resources matching the same filters as :meth:`query`."""
+
+        return await _run_blocking(self._pool.count_matching, **kwargs)
+
+    async def counts(self, *, by_name: bool = False) -> dict[Any, int]:
+        """State histogram (or per-state-name counts when ``by_name``)."""
+
+        return await _run_blocking(self._pool.counts, by_name=by_name)
+
+    async def leases(self, rid: str | None = None) -> list[ThreadLease[ResourceT]]:
+        """Live leases, optionally restricted to one resource."""
+
+        leases = await _run_blocking(self._pool.leases, rid)
+        return [ThreadLease._from_sync(lease) for lease in leases]
+
+    async def lease_by_token(self, token: str) -> ThreadLease[ResourceT] | None:
+        """Return one live lease handle, local-first, or ``None``."""
+
+        lease = await _run_blocking(self._pool.lease_by_token, token)
+        if lease is None:
+            return None
+        return ThreadLease._from_sync(lease)
+
+    async def acquire_many(
+        self,
+        n: int,
+        *,
+        req: Any = None,
+        mode: Literal["atomic", "best_effort"] = "atomic",
+        n_min: int | None = None,
+        timeout: float | None = None,
+    ) -> ThreadBatchLease[ResourceT]:
+        """Acquire up to ``n`` leases in one batch."""
+
+        batch = await _run_blocking(
+            self._pool.acquire_many,
+            n,
+            req=req,
+            mode=mode,
+            n_min=n_min,
+            timeout=timeout,
+        )
+        return ThreadBatchLease(batch)
+
+    async def release_consumer(
+        self,
+        consumer: str,
+        *,
+        outcome: UsageOutcome | str = UsageOutcome.OK,
+        operator: str = "system",
+    ) -> list[Lease[ResourceT]]:
+        """Release every live lease held by ``consumer``."""
+
+        return await _run_blocking(
+            self._pool.release_consumer,
+            consumer,
+            outcome=outcome,
+            operator=operator,
+        )
 
     async def acquire(self, req: Any = None, **kwargs: Any) -> ThreadLease[ResourceT]:
         """Acquire one lease; the call blocks a worker thread, not the loop."""
 
-        lease = await asyncio.to_thread(self._pool.acquire, req, **kwargs)
+        lease = await _run_blocking(self._pool.acquire, req, **kwargs)
         return ThreadLease._from_sync(lease)
 
     async def release(
@@ -160,7 +281,7 @@ class ThreadPool(Generic[ResourceT]):
     ) -> bool:
         """Return a lease and optionally report its outcome and usage."""
 
-        return await asyncio.to_thread(
+        return await _run_blocking(
             self._pool.release, lease, outcome=outcome, used=used
         )
 
@@ -169,7 +290,7 @@ class ThreadPool(Generic[ResourceT]):
     ) -> float:
         """Extend one lease and return its new ``expires_at``."""
 
-        return await asyncio.to_thread(self._pool.renew, lease, used=used)
+        return await _run_blocking(self._pool.renew, lease, used=used)
 
     @asynccontextmanager
     async def lease(
@@ -221,7 +342,7 @@ class ThreadPurser:
         return self._closed or bool(self._sync.closed)
 
     async def register_adapter(self, adapter: Any) -> None:
-        await asyncio.to_thread(self._sync.register_adapter, adapter)
+        await _run_blocking(self._sync.register_adapter, adapter)
 
     @overload
     async def create_pool(
@@ -254,7 +375,7 @@ class ThreadPurser:
         profile: Any = None,
         **overrides: Any,
     ) -> ThreadPool[Any]:
-        pool = await asyncio.to_thread(
+        pool = await _run_blocking(
             self._sync.create_pool,
             name,
             kind,
@@ -297,7 +418,7 @@ class ThreadPurser:
     ) -> ThreadPool[Any]:
         """Return pool ``name``, creating it with ``kind`` when absent."""
 
-        pool = await asyncio.to_thread(
+        pool = await _run_blocking(
             self._sync.ensure_pool,
             name,
             kind,
@@ -316,7 +437,7 @@ class ThreadPurser:
     async def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
         """Return an existing pool, or ``default`` / raise ``PoolNotFound``."""
 
-        result = await asyncio.to_thread(self._sync.get_pool, name, default=default)
+        result = await _run_blocking(self._sync.get_pool, name, default=default)
         if not isinstance(result, SyncPool):
             return result
         return ThreadPool(result)
@@ -328,26 +449,26 @@ class ThreadPurser:
         return {name: ThreadPool(pool) for name, pool in self._sync.pools.items()}
 
     async def pool_names(self) -> list[str]:
-        return await asyncio.to_thread(self._sync.pool_names)
+        return await _run_blocking(self._sync.pool_names)
 
     async def delete_pool(
         self, name: str, *, force: bool = False, operator: str = "system"
     ) -> dict[str, Any]:
-        return await asyncio.to_thread(
+        return await _run_blocking(
             self._sync.delete_pool, name, force=force, operator=operator
         )
 
     async def start(self) -> None:
         if self.closed:
             raise RuntimeError("ThreadPurser is closed")
-        await asyncio.to_thread(self._sync.start)
+        await _run_blocking(self._sync.start)
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
         if self._owned:
-            await asyncio.to_thread(self._sync.close)
+            await _run_blocking(self._sync.close)
 
     async def __aenter__(self) -> ThreadPurser:
         await self.start()

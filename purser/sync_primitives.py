@@ -16,7 +16,7 @@ import logging
 import threading
 from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
 from purser.core.resource import Lease, ResourceT, UsageOutcome
 from purser.facade import coerce_usage_outcome
@@ -29,6 +29,9 @@ logger = logging.getLogger("purser.sync")
 
 T = TypeVar("T")
 
+# Marks the payload/resource of a proxy whose snapshot is taken on first read.
+_UNSNAPSHOTTED: Any = object()
+
 
 class SyncLease(Generic[ResourceT]):
     """Thread-safe view of an authoritative :class:`~purser.core.resource.Lease`.
@@ -36,7 +39,8 @@ class SyncLease(Generic[ResourceT]):
     ``token`` and the other identity fields are read-only.  ``used`` and
     ``outcome`` are written through to the kernel object on the loop thread;
     ``expires_at`` / ``heartbeat_at`` reflect heartbeat renewals instead of a
-    stale copy.  Resource and payload are snapshots taken at acquire time.
+    stale copy.  Resource and payload are snapshotted on first access, so a
+    caller that never reads them pays no deep copy.
     """
 
     __slots__ = ("_owner", "_sync_pool", "_lease", "_payload", "_resource", "_released")
@@ -44,8 +48,8 @@ class SyncLease(Generic[ResourceT]):
     _owner: SyncPurser
     _sync_pool: SyncPool[Any]
     _lease: Lease[ResourceT]
-    _payload: dict[str, Any] | None
-    _resource: ResourceT
+    _payload: Any
+    _resource: Any
     _released: bool
 
     def __init__(
@@ -53,8 +57,8 @@ class SyncLease(Generic[ResourceT]):
         owner: SyncPurser,
         sync_pool: SyncPool[Any],
         lease: Lease[ResourceT],
-        payload: dict[str, Any] | None,
-        resource: ResourceT,
+        payload: Any = _UNSNAPSHOTTED,
+        resource: Any = _UNSNAPSHOTTED,
     ) -> None:
         object.__setattr__(self, "_owner", owner)
         object.__setattr__(self, "_sync_pool", sync_pool)
@@ -139,7 +143,11 @@ class SyncLease(Generic[ResourceT]):
     # -- snapshots --------------------------------------------------------
     @property
     def payload(self) -> dict[str, Any] | None:
-        return self._payload
+        value = self._payload
+        if value is _UNSNAPSHOTTED:
+            value = copy.deepcopy(self._lease.payload)
+            self._payload = value
+        return cast("dict[str, Any] | None", value)
 
     @payload.setter
     def payload(self, value: dict[str, Any] | None) -> None:
@@ -149,7 +157,11 @@ class SyncLease(Generic[ResourceT]):
 
     @property
     def resource(self) -> ResourceT:
-        return self._resource
+        value = self._resource
+        if value is _UNSNAPSHOTTED:
+            value = copy.deepcopy(self._lease.resource)
+            self._resource = value
+        return cast("ResourceT", value)
 
     # -- helpers ----------------------------------------------------------
     @property
@@ -371,9 +383,13 @@ class _LoopProxy:
         return copy.deepcopy(args), copy.deepcopy(kwargs)
 
     def __getattr__(self, name: str) -> Any:
+        if name.startswith("__") or name in ("_owner", "_target", "_copy_results", "_copy_inputs"):
+            raise AttributeError(name)
         member = self._owner._call_sync(lambda: getattr(self._target, name))
         if not callable(member):
             return self._owner._call_sync(lambda: self._result(member))
+        # Methods are resolved once and cached on the instance; only live
+        # values and properties keep costing a kernel round-trip per read.
         if inspect.iscoroutinefunction(member):
 
             def async_method(*args: Any, **kwargs: Any) -> Any:
@@ -387,6 +403,7 @@ class _LoopProxy:
 
                 return self._owner._submit(run)
 
+            setattr(self, name, async_method)
             return async_method
 
         def sync_method(*args: Any, **kwargs: Any) -> Any:
@@ -395,6 +412,7 @@ class _LoopProxy:
                 lambda: self._result(member(*call_args, **call_kwargs))
             )
 
+        setattr(self, name, sync_method)
         return sync_method
 
     def __repr__(self) -> str:

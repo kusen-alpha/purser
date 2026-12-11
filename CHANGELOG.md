@@ -18,8 +18,17 @@
 
 - 租约新增 `ban(reason=..., operator="system")`：以 `UsageOutcome.BANNED` 归还租约、把资源转为 `BANNED`，并撤销该资源上其他仍存活的租约。归还保持幂等，`release()` 之后再 `ban()` 仍会退役资源；资源已经是 `BANNED` / `ARCHIVED` 时返回 `False`。`Lease`、`StatelessLease`、`RemoteLease`、`SyncLease`、`SyncRemoteLease` 与池入口 `pool.ban(lease, ...)` 均提供。HTTP 租约仍不支持租约级封禁（抛 `NotImplementedError`，改用 `pool.admin.ban`）。
 - 本地调度新增 `ban` RPC：`LocalSchedulerClient.ban()`；worker 侧 token 已丢失时按 `rid` 退役资源并保持幂等。
+- `ThreadPool` 补齐只读目录与批量数据面：`get` / `require` / `query` / `count_matching` / `counts` / `leases` / `lease_by_token` / `acquire_many` / `release_consumer`，与 `ResourcePool` 同名同语义；`acquire_many` 返回新导出的 `ThreadBatchLease`（`release_all()` 为协程）。
+- `ThreadPurser` / `ThreadPool` 的阻塞调用改由专属 `ThreadPoolExecutor`（`purser-thread`）承接，长时间等待的 `acquire` / `release` 不再占用 asyncio 默认执行器。
+- 本地调度服务端的 token 查询改走 `ResourcePool.lease_by_token()`（本地租约优先），不再每次遍历协调平面。
 
 ### 修复
+
+- serve 循环改为事件驱动：空闲时等待入队唤醒（0.5 秒兜底），有等待者时保持 0.1 秒节拍；新等待者入队后立即得到一次服务轮，不再固定轮询。
+- 远程租约响应复用资源快照：调度端返回 `resource` 时省略重复的 `payload`（wire 体积约减半），客户端在只含 resource 的响应中从其 payload 回填；`SyncLease.payload` 改为首次读取时快照。
+- `SyncLease` 的 resource 仍在获取时完成快照：不可复制的资源在 acquire 阶段失败并触发补偿，而不是在首次属性读取时抛出。
+- `ThreadPurser` 的 `_LoopProxy` 方法解析结果缓存在实例上，只有属性读取仍按次往返。
+- worker 门面缓存 `_WORKER_INSTANCES` 设 64 上限：关闭的句柄自动清理，超限按插入序淘汰并告警；进程结束仍应调用 `close_worker()` 显式关闭。
 
 - `pool.close()` 与进行中的 `acquire()` 竞态：关闭开始时先把池标记为关闭，入队前的分配/计数阶段计入在途分配，关闭方在拆除存储前等待其结束；未入队就被关闭的调用统一抛 `PoolExhausted`。此前这类调用可能读到已关闭的 SQLite 连接（`sqlite3.ProgrammingError`），或在 `fail_all` 之后才入队而空等到自身超时。指定资源的 `rid=` 获取同样在每轮读取前检查关闭状态。
 

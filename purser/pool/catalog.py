@@ -26,11 +26,13 @@ from purser.core.state import ResourceState
 from purser.core.views import PoolStats
 from purser.errors import BadConfig, VersionConflict
 from purser.facade._helpers import (
-    _IMPORT_RESERVED,
     _RESTORE_IDLE_STATES,
     _RESTORE_TRANSIENT_META,
-    _apply_import_fields,
     _now,
+)
+from purser.facade._imports import (
+    _IMPORT_RESERVED,
+    _apply_import_fields,
     _optional_float,
     _optional_int,
     _record_value,

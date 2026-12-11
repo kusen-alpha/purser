@@ -254,6 +254,7 @@ class SyncPurser:
         timeout: float | None = None,
         *,
         allow_closing: bool = False,
+        on_abandon: Callable[[], None] | None = None,
     ) -> T:
         with self._call_scope(allow_closing=allow_closing):
             raw = factory()
@@ -272,11 +273,17 @@ class SyncPurser:
                 try:
                     return future.result(timeout)
                 except concurrent.futures.TimeoutError:
+                    # Tell the coroutine the caller gave up before cancelling it
+                    # so whatever it already committed can be compensated.
+                    if on_abandon is not None:
+                        on_abandon()
                     future.cancel()
                     if future.done() and not future.cancelled():
                         return future.result()
                     raise TimeoutError("purser sync call timed out") from None
                 except concurrent.futures.CancelledError as exc:
+                    if on_abandon is not None:
+                        on_abandon()
                     raise RuntimeError("purser sync call cancelled") from exc
             finally:
                 self._untrack(future)

@@ -22,6 +22,9 @@ class WaitQueue:
         self.active_acquires = 0
         self.idle = asyncio.Event()
         self.idle.set()
+        # Set whenever a waiter joins the heap so an idle serve loop wakes up
+        # instead of sleeping out its backoff interval.
+        self.wake = asyncio.Event()
 
     def __len__(self) -> int:
         return len(self.heap)
@@ -29,6 +32,10 @@ class WaitQueue:
     def next_seq(self) -> int:
         self.seq += 1
         return self.seq
+
+    def push(self, handle: _WaitHandle) -> None:
+        heapq.heappush(self.heap, handle)
+        self.wake.set()
 
     @property
     def busy(self) -> bool:

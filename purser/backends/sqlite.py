@@ -694,7 +694,7 @@ class SqliteStorage(StorageBackend):
                         if resource.slots.used_slots <= 0
                         else ResourceState.DRAINING
                     )
-                else:
+                elif resource.state in (ResourceState.ACTIVE, ResourceState.FULL):
                     new_state = StateMachine.trigger(
                         resource.state,
                         Event.RELEASE,
@@ -704,6 +704,12 @@ class SqliteStorage(StorageBackend):
                             max_slots=resource.slots.max_slots,
                         ),
                     )
+                else:
+                    # BANNED/quarantined resources can still hold in-flight
+                    # slots (a ban revokes them after flipping the state);
+                    # return the slots and keep the state, as the control-plane
+                    # commit path does.
+                    new_state = resource.state
                 resource.state = new_state
                 if self._update_row(pool, rid, resource, expected=expected):
                     loaded = self._load_sync(pool, rid)

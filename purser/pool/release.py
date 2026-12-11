@@ -157,23 +157,24 @@ class ReleaseService:
                 await self.ctx.adapter.before_release(before, lease)
             except Exception as exc:
                 self.ctx.guard_error("before_release", exc)
-        # A waiter must not observe the gap between coordination removal and
-        # the durable slot return, otherwise a lower-priority waiter can take
-        # the slot while the higher-priority head is still being served.
-        async with self.leases._serve_lock:
-            if lease.token in self._degraded_tokens:
-                self._degraded_tokens.discard(lease.token)
-                removed: Lease | None = lease
-            else:
-                try:
-                    removed = await self.ctx.coordination.unregister_lease(
-                        self.ctx.name, lease.token
-                    )
-                except BackendUnavailable as exc:
-                    if not self._degraded("unregister_lease", exc):
-                        raise
-                    removed = lease
-            if removed is not None:
+        # Release the coordination token first; only the durable slot return
+        # below must exclude a running serve pass, otherwise a later-priority
+        # waiter in that batch could take the slot the higher-priority head is
+        # about to be granted.
+        if lease.token in self._degraded_tokens:
+            self._degraded_tokens.discard(lease.token)
+            removed: Lease | None = lease
+        else:
+            try:
+                removed = await self.ctx.coordination.unregister_lease(
+                    self.ctx.name, lease.token
+                )
+            except BackendUnavailable as exc:
+                if not self._degraded("unregister_lease", exc):
+                    raise
+                removed = lease
+        if removed is not None:
+            async with self.leases._serve_lock:
                 try:
                     result = await self.ctx.storage.transition_release(
                         self.ctx.name, lease.rid, lease.slots

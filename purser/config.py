@@ -178,6 +178,9 @@ class PoolConfig:
 
     unban_mode: UnbanMode = UnbanMode.MIXED
     unban_after: float = 86400.0  # BANNED -> VALIDATING after this TTL (auto)
+    # Hard cap on consecutive auto-unbans; ``0`` means unlimited.  Each cycle
+    # doubles the effective TTL (up to 32x) so a flapping resource backs off.
+    unban_max_attempts: int = 5
     quarantine: QuarantinePolicy = field(default_factory=QuarantinePolicy)
     # What an absolute expiry does to the resource: flip it to
     # ``suspended`` or treat it like quota exhaustion (``quota``).
@@ -352,6 +355,12 @@ class PoolConfig:
             raise BadConfig("quota_cooldown must be a finite number >= 0")
         if not math.isfinite(self.unban_after) or self.unban_after < 0:
             raise BadConfig("unban_after must be finite and >= 0")
+        if (
+            not isinstance(self.unban_max_attempts, int)
+            or isinstance(self.unban_max_attempts, bool)
+            or self.unban_max_attempts < 0
+        ):
+            raise BadConfig("unban_max_attempts must be an integer >= 0")
         if not isinstance(self.validate_workers, int) or self.validate_workers < 1:
             raise BadConfig("validate_workers must be an integer >= 1")
         if not isinstance(self.site_failure_max, int) or self.site_failure_max < 1:

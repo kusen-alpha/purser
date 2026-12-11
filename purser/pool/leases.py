@@ -86,6 +86,7 @@ class LeaseService:
         self._stateless_leases: OrderedDict[str, StatelessLease] = OrderedDict()
         self._idem_inflight: dict[str, asyncio.Future[Lease]] = {}
         self._rate_buckets: dict[str, _TokenBucket] = {}
+        self._rate_locks: dict[str, asyncio.Lock] = {}
         # Tokens granted while coordination was degraded (fail_open): they were
         # never registered remotely, so their teardown must stay local too.
         self._degraded_tokens: set[str] = set()
@@ -159,10 +160,12 @@ class LeaseService:
         self._admin_ban = admin_ban
 
     def _attach(self, lease: Lease) -> Lease:
-        assert self._release_cb is not None
+        release = self._release_cb
+        if release is None:
+            raise RuntimeError("lease services are not wired: release callback missing")
         lease._bind(
             renew=self._renew_cb or self.control.renew,
-            release=self._release_cb,
+            release=release,
             ban=self.ban,
         )
         return lease
@@ -172,12 +175,15 @@ class LeaseService:
 
     def reset_rate_limits(self) -> None:
         self._rate_buckets.clear()
+        self._rate_locks.clear()
 
     async def _revoke(
         self, rid: str, *, operator: str, reason: str, token: str | None = None
     ) -> Any:
-        assert self._revoker is not None
-        return await self._revoker(
+        revoker = self._revoker
+        if revoker is None:
+            raise RuntimeError("lease services are not wired: revoker missing")
+        return await revoker(
             rid, operator=operator, reason=reason, token=token
         )
 
@@ -193,6 +199,7 @@ class LeaseService:
                 logger.exception("reaper loop failed for pool %s", self.ctx.name)
 
     _SERVE_INTERVAL = 0.1
+    _SERVE_IDLE_INTERVAL = 0.5
 
     async def serve_loop(self) -> None:
         """One serving loop per pool; every waiter is granted here.
@@ -201,10 +208,22 @@ class LeaseService:
         heap is drained in priority order by this task, so a burst of waiters
         cannot stampede the storage plane, and a release on another instance
         is picked up on the next tick instead of by a per-waiter full scan.
+        With an empty heap the loop sleeps on the queue's wake event instead
+        of spinning at the serving cadence.
         """
 
         while True:
-            await asyncio.sleep(self._SERVE_INTERVAL)
+            if self.wait_queue.heap:
+                await asyncio.sleep(self._SERVE_INTERVAL)
+            else:
+                try:
+                    await asyncio.wait_for(
+                        self.wait_queue.wake.wait(), self._SERVE_IDLE_INTERVAL
+                    )
+                except asyncio.TimeoutError:
+                    pass
+                finally:
+                    self.wait_queue.wake.clear()
             try:
                 await self.serve_waiters()
             except asyncio.CancelledError:
@@ -269,7 +288,10 @@ class LeaseService:
                     future.set_result(replayed)
                     return replayed
                 acquisition_task = asyncio.current_task()
-                assert acquisition_task is not None
+                if acquisition_task is None:
+                    raise RuntimeError(
+                        "idempotent acquire must run inside an asyncio task"
+                    )
                 claim_keeper = asyncio.create_task(
                     self._keep_idempotency_claim(key, claim_owner, acquisition_task)
                 )
@@ -393,6 +415,16 @@ class LeaseService:
             self._rate_buckets[key] = bucket
         return bucket
 
+    def _rate_lock(self, consumer: str | None) -> asyncio.Lock:
+        key = consumer or ""
+        lock = self._rate_locks.get(key)
+        if lock is None:
+            if len(self._rate_locks) >= 4096:
+                self._rate_locks.pop(next(iter(self._rate_locks)))
+            lock = asyncio.Lock()
+            self._rate_locks[key] = lock
+        return lock
+
     async def _admit_rate(self, request: AcquireRequest) -> None:
         """Token-bucket admission for ``scheduler="token_bucket"``."""
 
@@ -402,20 +434,23 @@ class LeaseService:
         bucket = self._rate_bucket(request.consumer)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0.0, timeout)
-        while True:
-            now = loop.time()
-            if bucket.ready(now):
-                bucket.consume(now)
-                return
-            wait = bucket.wait_time(now)
-            remaining = deadline - now
-            if remaining <= 0:
-                raise PoolExhausted(
-                    f"pool {self.ctx.name} rate limited for consumer "
-                    f"{request.consumer!r} (rate_limit={self.ctx.cfg.rate_limit}/s, "
-                    f"retry after {wait:.2f}s)"
-                )
-            await asyncio.sleep(min(wait, remaining))
+        # Waiters on one bucket queue on this lock, so the token goes to the
+        # earliest arrival instead of whichever sleeper wakes first.
+        async with self._rate_lock(request.consumer):
+            while True:
+                now = loop.time()
+                if bucket.ready(now):
+                    bucket.consume(now)
+                    return
+                wait = bucket.wait_time(now)
+                remaining = deadline - now
+                if remaining <= 0:
+                    raise PoolExhausted(
+                        f"pool {self.ctx.name} rate limited for consumer "
+                        f"{request.consumer!r} (rate_limit={self.ctx.cfg.rate_limit}/s, "
+                        f"retry after {wait:.2f}s)"
+                    )
+                await asyncio.sleep(min(wait, remaining))
 
     async def _acquire_request(self, request: AcquireRequest) -> Lease:
         timeout = request.timeout if request.timeout is not None else self.ctx.cfg.wait_timeout
@@ -670,6 +705,7 @@ class LeaseService:
             enqueued_at=loop.time(),
         )
         heapq.heappush(self.wait_queue.heap, handle)
+        self.wait_queue.wake.set()
         return handle
 
     async def serve_waiters(self, limit: int = 64) -> int:
@@ -772,7 +808,8 @@ class LeaseService:
 
     async def _acquire_directed(self, req: AcquireRequest, timeout: float) -> Lease:
         rid = req.rid
-        assert rid is not None
+        if rid is None:
+            raise BadConfig("directed acquire requires a resource id")
         deadline = time.monotonic() + timeout
         stateless = self.ctx.cfg.acquire_mode == "stateless"
         control: bool | None = None

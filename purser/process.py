@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import os
 import threading
 from collections.abc import Iterable, Iterator, Mapping
@@ -147,11 +148,16 @@ def _as_spec(target: Any) -> AdapterSpec:
 
 # -- process-cached worker handles ----------------------------------------
 
+logger = logging.getLogger("purser")
+
 _WORKER_LOCK = threading.Lock()
 _WORKER_INSTANCES: dict[
     tuple[int, type, SchedulerAddress, tuple[tuple[str, type[Resource]], ...]],
     Any,
 ] = {}
+# A long-lived process that talks to rotating scheduler addresses would
+# otherwise keep one client (and its sockets) per address forever.
+_WORKER_INSTANCE_CAP = 64
 
 
 def _worker_key(
@@ -178,9 +184,23 @@ def _worker_handle(
         handle = _WORKER_INSTANCES.get(key)
         if handle is not None and not handle.closed:
             return cast(_W, handle)
+        _prune_worker_instances_locked()
         handle = cls(address=resolved, resource_types=resource_types)
         _WORKER_INSTANCES[key] = handle
         return handle
+
+
+def _prune_worker_instances_locked() -> None:
+    for key in [key for key, handle in _WORKER_INSTANCES.items() if handle.closed]:
+        _WORKER_INSTANCES.pop(key, None)
+    while len(_WORKER_INSTANCES) >= _WORKER_INSTANCE_CAP:
+        key = next(iter(_WORKER_INSTANCES))
+        _WORKER_INSTANCES.pop(key)
+        logger.warning(
+            "evicting cached worker handle for %s; call close_worker() at "
+            "process teardown to close handles explicitly",
+            key[2],
+        )
 
 
 def _drop_worker_handles(cls: type[_W]) -> list[_W]:

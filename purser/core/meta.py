@@ -320,6 +320,20 @@ class ResourceMeta(dict[str, Any]):
             self["top_ups"] = int(value)
 
     @property
+    def unban_attempts(self) -> int:
+        """Auto-unban cycles since the last manual unban or successful use."""
+
+        value = self.get("unban_attempts")
+        return 0 if value is None else int(value)
+
+    @unban_attempts.setter
+    def unban_attempts(self, value: int | None) -> None:
+        if value is None:
+            self.pop("unban_attempts", None)
+        else:
+            self["unban_attempts"] = int(value)
+
+    @property
     def switched_at(self) -> float | None:
         return self._float("switched_at")
 
