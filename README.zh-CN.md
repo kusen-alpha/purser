@@ -2,83 +2,154 @@
 
 # Purser
 
-通用资源调度库：把任意可租用对象统一为资源，按状态、健康度、配额与公平性规则完成**获取（acquire）、验活（validate）、封禁（ban）与归还（release）**。
+**面向 Python 的通用资源调度库。**
 
-遵循三条设计原则：
+将任意可租用对象——代理、账号、浏览器会话、API 密钥、连接——纳入受管资源池，统一提供显式生命周期状态、健康验证、配额、公平分配与租约。Purser 保持调度内核通用，资源差异由可插拔适配器承载。
 
-- **通用内核 + 适配器插件**：内核只关心状态机、调度、租约与后端一致性，不同资源的类型差异全部收敛到 `ResourceAdapter` 插件。
-- **异步优先**：全链路 `asyncio`，单事件循环内零锁竞争。
-- **后端可插拔**：存储面（`memory` / `sqlite` / `mysql`）与协调面（`memory` / `redis`）独立选择；`memory` 开箱即用，`redis` 提供多进程共享租约与唤醒，切换后端不需要修改业务代码。
+[![CI](https://github.com/kusen-alpha/purser/actions/workflows/ci.yml/badge.svg)](https://github.com/kusen-alpha/purser/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Docs](https://img.shields.io/badge/docs-kusen--alpha.github.io%2Fpurser-0f766e)](https://kusen-alpha.github.io/purser/)
 
-## 快速开始（嵌入式）
+## 为什么选择 Purser
+
+- **通用内核，适配器插件。** 内核负责状态机、调度、租约与后端一致性；资源特定的行为收敛在 `ResourceAdapter` 中。
+- **异步优先。** 完整数据路径构建在 `asyncio` 之上，单事件循环、常见路径无锁竞争。
+- **后端可插拔。** 存储面（`memory`、`sqlite`、`mysql`）与协调面（`memory`、`redis`）可独立选择；从内存演进到持久化或多实例部署无需修改业务代码。
+- **词汇清晰统一。** 资源按显式状态流转；调用方通过 `acquire`、`validate`、`ban` 与 `release` 操作租约。
+- **默认安全。** 租约 TTL、心跳、配额、健康检查与审计轨迹让故障可恢复、可追踪。
+
+## 快速开始
+
+要求 Python 3.10+。
 
 ```bash
-python -m venv .venv
-.venv/Scripts/pip install pypurser   # 分发名 pypurser，导入名 purser
+pip install pypurser   # 分发名：pypurser；导入名：purser
 ```
 
-安装会自动带上 `cryptography`（密文字段）、`typing_extensions`（Python < 3.13）与 Windows 下的 `tzdata`；嵌入式内核与 `memory` 后端开箱即用。
-其余能力所需库按需自行安装（Redis 协调 `pip install "redis>=5"`、MySQL 存储 `pip install aiomysql`、
-HTTP 门面 `pip install httpx`、服务端 `pip install fastapi uvicorn`），未安装且未使用不受影响。
+从源码检出安装时使用 `pip install -e .`。
+
+核心安装已包含载荷加密支持，并可使用 `memory` 后端离线运行。可选能力按需安装依赖：
+
+| 能力 | 安装方式 |
+| --- | --- |
+| Redis 协调 | `pip install "redis>=5"` |
+| MySQL 存储 | `pip install aiomysql` |
+| REST API 与 Web 控制台 | `pip install fastapi uvicorn` |
+| HTTP 门面 | `pip install httpx` |
+
+下面的示例创建账号池、导入两个资源并租用一个：
 
 ```python
 import asyncio
-from purser import Purser
 
-async def main():
+from purser import AcquireRequest, Purser
+
+
+async def main() -> None:
     ps = Purser()
-    pool = await ps.create_pool(name="proxies", kind="proxy")
+    pool = await ps.create_pool(name="accounts", kind="account")
     await pool.upsert(
-        records=[{"host": "1.2.3.4", "port": 8080, "country": "US", "tags": ["http"]}]
+        records=[
+            {"id": "a1", "username": "alice"},
+            {"id": "a2", "username": "bob"},
+        ]
     )
 
-    async with pool.lease(consumer="crawler-a", tags=["http"]) as lease:
-        res = lease.resource  # acquire 时加载的类型化快照，无需再次读取存储
-        print(res.host, res.port, res.country, res.extra)  # 8080 已是 int
+    async with pool.lease(AcquireRequest(consumer="worker-a")) as lease:
+        print(lease.rid, lease.resource.username)
+
+    print(await pool.counts(by_name=True))
+    await ps.close()
+
 
 asyncio.run(main())
 ```
 
-> 示例会真实探测 `example.com`：`1.2.3.4:8080` 无法通过验活。想离线验证流程，
-> 参照 [examples/quickstart.py](examples/quickstart.py) 注册一个 `validate()`
-> 恒为 OK 的自定义 `ResourceAdapter`。
+内置 `account` 资源默认采用人工验活，可离线使用；内置 `proxy` 资源会执行真实网络探测。`acquire()` 与 `lease()` 首次调用时自动启动运行时；使用 `await ps.close()`（或 `async with ps:`）完成清理。
 
-至此完成：首次 `acquire` 会自动启动运行时，结束时用 `await ps.close()`（或
-`async with ps:`）做清理。池默认 `acquire_mode="stateless"`：`acquire()` 返回
-`StatelessLease`（`Lease` 子类，`tracked=False`），取样不占槽位，`lease()` 退出时只反馈
-用量与 `outcome`，无需归还；需要槽位、互斥或消费者上限时建池传 `acquire_mode="lease"`，
-返回 `Lease`（`tracked=True`）。手动路径用 `await pool.acquire(consumer=...)` +
-`await pool.release(lease)`（stateless 下 `release` 可省略，只用于反馈）。
+池默认使用 `acquire_mode="stateless"`：租约不占用槽位，上下文管理器只反馈用量与结果。需要槽位上限、互斥或消费者并发上限时，使用 `acquire_mode="lease"`。
 
-低频管理操作（封禁、排空、强制撤销、维护任务）统一放在 `pool.admin` 命名空间，
-让数据面只保留 acquire / lease / release / renew 几个动词：
+## 核心模型
+
+| 关注点 | Purser 提供的能力 |
+| --- | --- |
+| 资源模型 | 类型化 `Resource` 子类与 `ResourceAdapter` 插件，支持自定义验活与生成钩子。 |
+| 生命周期 | 显式状态：`NEW`、`VALIDATING`、`IDLE`、`ACTIVE`、`FULL`、`QUARANTINED`、`SUSPENDED`、`QUOTA_EXHAUSTED`、`BANNED`、`LOST`、`DRAINING`、`ARCHIVED`。 |
+| 调度 | 标签、槽位、配额、健康度、优先级与公平性控制、隔离、冷却与过期策略。 |
+| 租约 | TTL、心跳续租、用量结果分类、强制撤销以及异常退出后的自动回收。 |
+| 运维 | `pool.admin` 提供封禁、退役、验活、维护任务、报表、备份与审计。 |
+
+Purser 区分两个独立平面：
+
+| 面 | 职责 | 后端 |
+| --- | --- | --- |
+| 存储面 | 持久化资源目录、生命周期状态与审计数据 | `memory`、`sqlite`、`mysql` |
+| 协调面 | 在途租约、心跳与唤醒 | `memory`、`redis` |
+
+## 自定义资源
+
+在 `Resource` 子类上声明类型化字段，并实现对应适配器。下面的离线适配器返回确定性验活结果，无需网络即可运行：
 
 ```python
-await pool.admin.ban(rid="p2", reason="dead upstream")
-await pool.admin.drain(rid="p3", reason="rotate")
+from dataclasses import dataclass
+from typing import Annotated
+
+from purser import HealthReport, PayloadField, Resource, ResourceAdapter
+
+
+@dataclass
+class LocalResource(Resource):
+    kind: str = "local"
+    host: Annotated[str | None, PayloadField(default="127.0.0.1")] = None
+    port: Annotated[int | None, PayloadField(coerce=int, default=80)] = None
+
+
+class LocalAdapter(ResourceAdapter[LocalResource]):
+    resource_class = LocalResource
+    default_slots = 2
+
+    async def validate(self, resource: Resource) -> HealthReport:
+        return HealthReport.ok(latency_ms=1.0)
+```
+
+通过 `await ps.register_adapter(LocalAdapter())` 注册适配器，或将类直接传入 `create_pool(name="local", kind=LocalAdapter)`。随后获取类型化资源：
+
+```python
+ps = Purser(maintenance_enabled=False)
+pool = await ps.create_pool(name="local", kind=LocalAdapter)
+await pool.upsert(
+    records=[
+        {"id": "r1", "tags": ["us-east"], "host": "10.0.0.1", "port": 9001},
+        {"id": "r2", "tags": ["eu-west"], "host": "10.0.0.2"},
+    ]
+)
+
+async with pool.lease(AcquireRequest(consumer="worker-a", tags=["us-east"])) as lease:
+    print(lease.rid, lease.resource.host, lease.resource.port)
+
+await ps.close()
+```
+
+`host`、`port`、`country`、`province`、`city` 等声明字段会合并进 `payload` 并作为类型属性暴露；未声明键作为自定义载荷保留，可通过 `resource.extra` 访问。
+
+导入验活默认使用 `auto`：小批量在导入时同步验活，大批量转入后台验活。可显式设置 `import_validate="on_import" | "batch" | "none"` 获得确定行为；`none` 会将资源保留在 `NEW`，直到调用 `await pool.admin.validate(rid=...)`。
+
+## 租约与管理
+
+管理操作位于 `pool.admin`，使数据面聚焦于 `acquire`、`lease`、`release` 与 `renew`：
+
+```python
+await pool.admin.ban(rid="r2", reason="dead upstream")
+await pool.admin.drain(rid="r3", reason="rotate")
 await pool.admin.maintain(name="validating_gc")
 ```
 
-> `tags` 是用户标签，只用于调度筛选；`host` / `port` / `country` / `province` /
-> `city` / `district` 等是类型化字段，读取时自动合并进 `payload`。字典导入中未
-> 声明的键不会丢弃，而是作为自定义 payload 保存，可通过 `Resource.extra` 读取。
-> 字段声明与规范化规则见 [Python API 契约](docs/reference/python-api/resources.md)。
+错误对象提供 `code` 与 `retryable` 属性；可导入 `is_retryable` 驱动重试循环。`release(..., outcome=...)` 同时接受 `UsageOutcome` 与字符串值（如 `"banned"`）。
 
-> 导入验活默认 `auto`：≤10 条记录在导入时同步验活（导入返回即可用），更多记录
-> 自动转后台任务（导入立即返回，首次 `acquire()` 等待验活完成）。需要固定行为时
-> 显式传 `import_validate="on_import" | "batch" | "none"`；`none` 只入库，
-> 资源停在 `NEW`，要用 `await pool.admin.validate(rid=<id>)` 手动验活。详见
-> [导入与验活](docs/guides/import-and-validate.md)。
+## 多进程
 
-> `close()` 之后再 acquire 会抛 `NotStarted`（可从顶层导入）；同一进程内重启
-> 不受支持，新建一个 `Purser` 即可。
-
-### 同机多进程：`ProcessPurser`
-
-调度进程持有唯一的 `Purser`；worker 进程用 `SyncProcessPurser.worker(address)` /
-`ProcessPurser.worker(address)` 取得进程级缓存的门面，再 `ensure_pool()` 取池。池对象覆盖数据面与
-只读目录（`acquire`/`lease`/`release`/`renew`/`stats`/`query`/`counts`/`get` 等；IPC 调用在线程池中
-执行，不阻塞事件循环）：
+调度进程持有唯一的 `Purser`；工作进程通过 `ProcessPurser.worker(address)` 或 `SyncProcessPurser.worker(address)` 获取缓存的进程级门面，并用 `ensure_pool()` 访问资源池。池对象覆盖数据面与只读目录（`acquire`、`lease`、`release`、`renew`、`stats`、`query`、`counts`、`get`），IPC 调用在线程池中执行，不阻塞事件循环。
 
 ```python
 import asyncio
@@ -89,14 +160,14 @@ from multiprocessing import freeze_support
 from purser import AcquireRequest, ProcessPurser, SyncProcessPurser
 
 
-def task(seed: int, address) -> str:            # worker 进程
+def task(seed: int, address) -> str:
     ps = SyncProcessPurser.worker(address)
     pool = ps.ensure_pool(name="proxies", kind="proxy")
     with pool.lease(req=AcquireRequest(consumer=f"w{seed}")) as lease:
         return lease.rid
 
 
-async def main() -> None:                       # 父进程
+async def main() -> None:
     async with ProcessPurser() as ps:
         pool = await ps.create_pool(name="proxies", kind="proxy")
         await pool.upsert(records=[{"host": "1.2.3.4", "port": 8080}])
@@ -106,81 +177,103 @@ async def main() -> None:                       # 父进程
 
 
 if __name__ == "__main__":
-    freeze_support()                            # Windows / spawn 必需
+    freeze_support()  # Windows / spawn 必需
     asyncio.run(main())
 ```
 
-`worker(address, resource_types={"proxy": ProxyResource})` 后，跨进程的 `lease.resource` 会恢复为
-类型化对象（未注册时是通用 `Resource`）。所有租约对象都满足 `LeaseView` 协议的核心成员
-（`token` / `pool` / `rid` / `payload` / `resource` / `used` / `outcome` / `expired()`，
-另有 `consumer` / `slots` / `started_at` / `expires_at` / `priority` / `trace_id` / `target` / `tracked` 等），
-异步、同步、远端三种视图可以共用同一段只读代码。
+`worker(address, resource_types={"proxy": ProxyResource})` 会在跨进程时把 `lease.resource` 恢复为已注册的类型类。所有租约视图都满足 `LeaseView` 协议（`token`、`pool`、`rid`、`payload`、`resource`、`used`、`outcome`、`expired()` 等），异步、同步与远程代码可共享同一套只读逻辑。
 
-`release(..., outcome=...)` 同时接受 `UsageOutcome` 与字符串值（如 `"banned"`）。异常对象带
-`code` 与 `retryable`，可直接用 `from purser import is_retryable` 驱动重试。
-
-## 服务模式（REST API + Web UI）
+## 服务模式
 
 ```bash
 pip install pypurser
-pip install fastapi uvicorn   # 服务端依赖，按需自行安装
+pip install fastapi uvicorn   # 可选服务端依赖
 purser serve --host 0.0.0.0 --port 8000
 # 或
 python -m purser.launcher serve
 ```
 
-打开 http://127.0.0.1:8000 进入控制台。建池、导入、验活、租约、审计、报表与备份都在控制台完成；
-自动化任务直接调用 REST API（`/docs` 为 OpenAPI 文档）。
+浏览器打开 `http://127.0.0.1:8000` 使用内置控制台：创建资源池、导入与验活资源、查看租约与审计、管理备份。自动化程序可直接调用 REST API；OpenAPI 文档位于 `/docs`。
 
 ## 部署与配置
 
-`purser serve` 由环境变量与命令行参数驱动，无需手写 FastAPI 装配：
+`purser serve` 通过环境变量与 CLI 参数配置：
 
 ```bash
-# 单机持久化：sqlite 存主数据 + 内存做调度
+# 单机：SQLite 持久化 + 内存调度
 export PURSER_STORAGE=sqlite
 export PURSER_SQLITE_PATH=/var/lib/purser/purser.db
 export PURSER_AUDIT_PATH=/var/lib/purser/audit.db
 purser serve --host 0.0.0.0 --port 8000
 
-# 多实例：sqlite/mysql 存主数据 + redis 做跨实例调度
+# 多实例：SQLite/MySQL 存储 + Redis 协调
 export PURSER_COORDINATION=redis
 export PURSER_REDIS_URL=redis://localhost:6379
-# mysql 另加：PURSER_STORAGE=mysql PURSER_MYSQL_URL=mysql://user:pass@host/db
+# MySQL 存储追加：PURSER_STORAGE=mysql PURSER_MYSQL_URL=mysql://user:pass@host/db
 
-# 也可以用命令行参数覆盖环境变量
+# CLI 参数优先于环境变量
 purser serve --storage sqlite --sqlite-path ./purser.db --coordination redis --redis-url redis://localhost:6379
 ```
 
-嵌入式用法一致：
+嵌入式 API 接受相同配置：
 
 ```python
-# 单机持久化：sqlite 存主数据 + 内存做调度
-ps = Purser(storage="sqlite", coordination="memory",
-            sqlite_path="/var/lib/purser/purser.db", audit_path="/var/lib/purser/purser.db")
-
-# 多实例：sqlite/mysql 存主数据 + redis 做跨实例调度
-ps = Purser(storage="sqlite", coordination="redis",
-            sqlite_path="/var/lib/purser/purser.db",
-            redis_url="redis://localhost:6379")
+ps = Purser(
+    storage="sqlite",
+    coordination="redis",
+    sqlite_path="/var/lib/purser/purser.db",
+    redis_url="redis://localhost:6379",
+)
 ```
 
-库分两个平面：**存储层**（资源主数据、状态、审计，sqlite/mysql，重启不丢）与**协调层**
-（运行期租约、心跳、唤醒，memory/redis）。池级调度参数可按需传字段
-（`await ps.create_pool(name="proxies", kind="proxy", acquire_mode="lease", lease_ttl=120)`），也可用 `profile="validated"`
-等场景预设；完整字段与合并顺序见[配置](docs/reference/configuration.md)。注意多实例下 Redis 必须开启持久化，不能当纯缓存使用。
+池级调度参数可作为字段传入，也可通过 `profile="validated"` 等预设选择：
 
-## 更多文档
+```python
+await ps.create_pool(
+    name="demo",
+    kind="local",
+    acquire_mode="lease",
+    lease_ttl=120,
+    profile="validated",
+)
+```
 
-文档站按“上手 / 教程 / 指南 / 参考”组织：
+多实例部署应为 Redis 启用持久化，而非仅作为纯缓存使用。全部字段与合并顺序见[配置参考](docs/reference/configuration.md)；部署加固见[生产检查清单](docs/guides/production-checklist.md)。
 
-- [文档首页](docs/index.md)：安装、两个快速开始与按角色划分的文档地图。
-- 指南：[资源可用性判定](docs/guides/availability.md)、[租约生命周期](docs/guides/lease-lifecycle.md)、[导入与验活](docs/guides/import-and-validate.md)、[多实例部署](docs/guides/multi-instance.md)、[门面选择](docs/guides/facades.md)。
-- 参考：[Python API](docs/reference/python-api/index.md)、[REST API](docs/reference/rest-api/index.md)、[配置](docs/reference/configuration.md)、[内置资源适配器](docs/reference/resource-adapters.md)、[错误处理](docs/reference/errors.md)、[状态机](docs/reference/state-machine.md)。
+## 文档导航
 
-本地构建：
+完整文档：**https://kusen-alpha.github.io/purser/**
+
+| 目标 | 入口 |
+| --- | --- |
+| 首次上手 | [安装](docs/getting-started/install.md) -> [嵌入式快速开始](docs/getting-started/quickstart-async.md) |
+| 教程 | [代理池](docs/tutorials/proxy-pool.md)、[账号 + 代理组合租约](docs/tutorials/account-proxy-bundle.md)、[从脚本到服务](docs/tutorials/script-to-service.md) |
+| 核心语义 | [资源可用性](docs/guides/availability.md)、[租约生命周期](docs/guides/lease-lifecycle.md)、[导入与验活](docs/guides/import-and-validate.md)、[状态机](docs/reference/state-machine.md) |
+| 服务与运维 | [服务快速开始](docs/getting-started/quickstart-service.md)、[Web 控制台](docs/guides/web-console.md)、[运维操作](docs/guides/operations.md)、[多实例部署](docs/guides/multi-instance.md) |
+| 集成方式 | [门面](docs/guides/facades.md)、[同步门面](docs/guides/sync-facade.md)、[多进程](docs/guides/multiprocessing.md)、[自定义适配器](docs/guides/custom-resource-adapter.md) |
+| 参考 | [Python API](docs/reference/python-api/index.md)、[REST API](docs/reference/rest-api/index.md)、[配置](docs/reference/configuration.md)、[错误](docs/reference/errors.md)、[错误码](docs/reference/error-codes.md) |
+| 安全 | [安全指南](docs/guides/security.md)、[安全策略](SECURITY.md) |
+
+## 开发与贡献
 
 ```bash
+pip install -e . -r requirements-dev.txt
+
+ruff check .
+mypy purser
+pytest -q
+
 pip install -r requirements-docs.txt
-mkdocs serve -a 127.0.0.1:8001   # http://127.0.0.1:8001，避免与 purser serve 的 8000 端口冲突
+mkdocs build --strict
 ```
+
+代码约定、矩阵测试与发布流程见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [docs/contributing/](docs/contributing/index.md)。
+
+## 生态
+
+- [pcrawl](https://github.com/kusen-alpha/pcrawl) — 原生支持 purser 租约的 Scrapy 风格采集运行时
+- [crawlflow](https://github.com/kusen-alpha/crawlflow) — 支持持久化状态与 REST 控制面的可嵌入工作流编排
+
+## 许可证
+
+MIT
