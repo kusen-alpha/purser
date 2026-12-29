@@ -1269,7 +1269,7 @@ class ConfigStore:
                 """,
                 (pool, instance_id, version, manifest_id, status, now),
             )
-            return bool(cur.rowcount == 1 and version > previous_version)
+            return bool(cur.rowcount > 0 and version > previous_version)
 
     async def record_applied(
         self,

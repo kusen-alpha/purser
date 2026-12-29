@@ -470,18 +470,20 @@ async def test_poller_acknowledge_pool_and_run_error_paths(control) -> None:
     adapter = V2Adapter()
     draft = await store.create_draft(pool, _config(), created_by="a", adapter=adapter)
     await store.publish(pool, draft.version, expected_current_version=0, adapter=adapter)
-    poller = ConfigPoller(store, pool, "p1", interval=0.01, jitter=0, adapter=adapter)
+    poller = ConfigPoller(store, pool, "p1", interval=5.0, jitter=0, adapter=adapter)
     with pytest.raises(BadConfig, match="another pool"):
         await poller.acknowledge(SimpleNamespace(head={"pool": "other"}))
     poller._validate_snapshot(SimpleNamespace(manifest=None))
 
     attempts = 0
+    failed = asyncio.Event()
     applied = asyncio.Event()
 
     async def apply(snapshot) -> None:
         nonlocal attempts
         attempts += 1
         if attempts == 1:
+            failed.set()
             raise RuntimeError("transient apply failure")
         applied.set()
 
@@ -489,10 +491,17 @@ async def test_poller_acknowledge_pool_and_run_error_paths(control) -> None:
     try:
         with pytest.raises(BadConfig, match="already running"):
             poller.start(apply)
+        await asyncio.wait_for(failed.wait(), timeout=2)
+        poller.wake()
         await asyncio.wait_for(applied.wait(), timeout=2)
+        for _ in range(200):
+            if poller.applied_version == draft.version:
+                break
+            await asyncio.sleep(0.01)
     finally:
         await poller.stop()
     assert task.done() and attempts >= 2
+    assert poller.applied_version == draft.version
 
     cancelling = ConfigPoller(
         store, pool, "p2", interval=0.01, jitter=0, adapter=adapter
