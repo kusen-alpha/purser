@@ -211,8 +211,10 @@ def test_lifecycle_crud_and_events(sync_backend, pool_name):
     done = threading.Event()
 
     def callback(event) -> None:
+        if event.data.get("consumer") != "event-c":
+            return
         seen.append(event.type)
-        if "lease_released" in seen:
+        if {"lease_acquired", "lease_released"} <= set(seen):
             done.set()
 
     subscription = ps.subscribe(callback)

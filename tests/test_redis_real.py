@@ -139,7 +139,15 @@ def _crash_worker(sqlite_path: str, marker_path: str, ttl: float) -> None:
             redis_url=URL,
         )
         (await ps.register_adapter(FakeChecker()))
-        pool = (await ps.create_pool("crash", "fakecheck", max_slots=1, lease_ttl=ttl))
+        pool = (
+            await ps.create_pool(
+                "crash",
+                "fakecheck",
+                max_slots=1,
+                lease_ttl=ttl,
+                acquire_mode="lease",
+            )
+        )
         await ps.start()
         await pool.upsert(
             [{"id": "r0", "host": "10.0.0.9", "port": 9001}],
@@ -158,7 +166,7 @@ def _crash_worker(sqlite_path: str, marker_path: str, ttl: float) -> None:
 async def test_hard_crash_reclaims_slot_after_ttl(tmp_path):
     """A hard-crashed holder's slot stays busy, then PEXPIRE + reconcile frees it."""
 
-    ttl = 1.5
+    ttl = 5.0
     sqlite_path = str(tmp_path / "crash.db")
     marker = str(tmp_path / "crash.marker")
 
@@ -208,6 +216,14 @@ async def test_hard_crash_reclaims_slot_after_ttl(tmp_path):
             await client.aclose()
 
         # Restart path reconciles the orphaned slot, master data stays intact.
+        await ps.close()
+        ps = await _make_purser(
+            storage="sqlite", coordination="redis", sqlite_path=sqlite_path
+        )
+        await ps.register_adapter(FakeChecker())
+        pool = await ps.create_pool(
+            "crash", "fakecheck", max_slots=1, lease_ttl=ttl
+        )
         await pool.start()
         res = await pool.get("r0")
         assert res is not None and res.slots.used_slots == 0

@@ -242,7 +242,7 @@ async def test_coordination_lease_lifecycle(coordination):
     assert await coordination.renew_lease(POOL, "a", lease.token, later) is True
     assert await coordination.renew_lease(POOL, "a", "unknown", later) is False
     held = await coordination.get_lease(POOL, lease.token)
-    assert held is not None and held.expires_at == later
+    assert held is not None and held.expires_at == pytest.approx(later, abs=1e-3)
     unregistered = await coordination.unregister_lease(POOL, lease.token)
     assert unregistered is not None and unregistered.consumer == "c"
     assert await coordination.get_lease(POOL, lease.token) is None

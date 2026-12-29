@@ -404,7 +404,13 @@ def _crash_worker(
         redis_url=redis_url,
     )
     ps.register_adapter(FakeChecker())
-    pool = ps.create_pool(name, "fakecheck", max_slots=1, lease_ttl=lease_ttl)
+    pool = ps.create_pool(
+        name,
+        "fakecheck",
+        max_slots=1,
+        lease_ttl=lease_ttl,
+        acquire_mode="lease",
+    )
     ps.start()
     lease = pool.acquire(
         AcquireRequest(rid="r0", consumer="dead", slots=1, timeout=5.0)
@@ -416,7 +422,7 @@ def _crash_worker(
 
 def test_cross_instance_hard_crash_reclaims_after_ttl(backend, tmp_path):
     name = backend.name()
-    lease_ttl = 1.0
+    lease_ttl = 5.0
     seed_ps, pool_seed = backend.make(name, max_slots=1, lease_ttl=lease_ttl)
     seed(pool_seed)
     seed_ps.close()

@@ -139,16 +139,19 @@ async def test_redis_register_failure_rolls_back_slot(tmp_path):
 
     # The same endpoint must stay pinned across the restart, so the outage is
     # injected on the client instead of pointing at a different Redis.
-    pool_bad._coordination._client.hset = refuse
+    client = pool_bad._coordination._client
+    real_eval = client.eval
+    client.eval = refuse
     try:
         with pytest.raises(PurserError):
             await pool_bad.acquire(
-                AcquireRequest(consumer="c", slots=1, timeout=0.6)
+                AcquireRequest(rid="r0", consumer="c", slots=1, timeout=0.6)
             )
         res = await pool_bad.get("r0")
         assert res is not None and res.slots.used_slots == 0, "rollback leaked a slot"
         assert res.state.value in ("idle", "active")
     finally:
+        client.eval = real_eval
         await ps_bad.close()
 
     # The same storage recovers cleanly once coordination is reachable again.
