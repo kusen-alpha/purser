@@ -356,28 +356,6 @@ class Purser:
             )
         raise BadConfig(f"unknown coordination {cfg.coordination!r}")
 
-    @overload
-    async def create_pool(
-        self,
-        name: str,
-        kind: type[ResourceAdapter[ResourceT]],
-        *,
-        config: PoolConfig | Mapping[str, Any] | None = None,
-        profile: str | Mapping[str, Any] | None = None,
-        **overrides: Any,
-    ) -> ResourcePool[ResourceT]: ...
-
-    @overload
-    async def create_pool(
-        self,
-        name: str,
-        kind: str,
-        *,
-        config: PoolConfig | Mapping[str, Any] | None = None,
-        profile: str | Mapping[str, Any] | None = None,
-        **overrides: Any,
-    ) -> ResourcePool[Any]: ...
-
     def _create_pool(
         self,
         name: str,
@@ -459,6 +437,28 @@ class Purser:
         pool.bus.publish("pool_created", name)
         return pool
 
+    @overload
+    async def create_pool(
+        self,
+        name: str,
+        kind: type[ResourceAdapter[ResourceT]],
+        *,
+        config: PoolConfig | Mapping[str, Any] | None = None,
+        profile: str | Mapping[str, Any] | None = None,
+        **overrides: Any,
+    ) -> ResourcePool[ResourceT]: ...
+
+    @overload
+    async def create_pool(
+        self,
+        name: str,
+        kind: str,
+        *,
+        config: PoolConfig | Mapping[str, Any] | None = None,
+        profile: str | Mapping[str, Any] | None = None,
+        **overrides: Any,
+    ) -> ResourcePool[Any]: ...
+
     async def create_pool(
         self,
         name: str,
@@ -477,12 +477,6 @@ class Purser:
             name, kind, config=config, profile=profile, **overrides
         )
 
-    @overload
-    async def get_pool(self, name: str, *, default: _T) -> ResourcePool[Any] | _T: ...
-
-    @overload
-    async def get_pool(self, name: str, *, default: Any = MISSING) -> ResourcePool[Any]: ...
-
     def _get_pool(self, name: str, *, default: Any = MISSING) -> Any:
         """Return an existing pool, or ``default`` / raise ``PoolNotFound``.
 
@@ -497,6 +491,12 @@ class Purser:
         if default is MISSING:
             raise PoolNotFound(f"pool {name!r} does not exist")
         return default
+
+    @overload
+    async def get_pool(self, name: str, *, default: _T) -> ResourcePool[Any] | _T: ...
+
+    @overload
+    async def get_pool(self, name: str, *, default: Any = MISSING) -> ResourcePool[Any]: ...
 
     async def get_pool(self, name: str, *, default: Any = MISSING) -> Any:
         """Return an existing pool, or ``default`` / raise ``PoolNotFound``."""

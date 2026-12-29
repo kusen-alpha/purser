@@ -99,16 +99,16 @@ class ThreadLease(SyncLease[ResourceT]):
             lease._resource,
         )
 
-    async def expired(self, now: float | None = None) -> bool:
+    async def expired(self, now: float | None = None) -> bool:  # type: ignore[override]
         return await _run_blocking(super().expired, now)
 
-    async def renew(self, *, used: int | None = None) -> float:
+    async def renew(self, *, used: int | None = None) -> float:  # type: ignore[override]
         return await _run_blocking(super().renew, used=used)
 
-    async def mark_used(self, n: int = 1) -> int:
+    async def mark_used(self, n: int = 1) -> int:  # type: ignore[override]
         return await _run_blocking(super().mark_used, n)
 
-    async def release(
+    async def release(  # type: ignore[override]
         self,
         *,
         outcome: Any = None,
@@ -122,7 +122,7 @@ class ThreadLease(SyncLease[ResourceT]):
             latency_ms=latency_ms,
         )
 
-    async def ban(self, *, reason: str) -> bool:
+    async def ban(self, *, reason: str) -> bool:  # type: ignore[override]
         return await _run_blocking(super().ban, reason=reason)
 
 

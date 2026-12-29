@@ -109,8 +109,8 @@ class HttpLease(Lease):
         result = await self._pool().renew(
             self, used=used, idempotency_key=idempotency_key
         )
-        self.expires_at = result["expires_at"]
-        self.used = result["used"]
+        self.expires_at = float(result["expires_at"])
+        self.used = int(result["used"])
         return self.expires_at
 
     async def release(

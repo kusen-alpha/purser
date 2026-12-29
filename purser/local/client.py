@@ -126,8 +126,8 @@ class _RemoteLeaseSnapshot(Generic[ResourceT]):
     """State and reads shared by the async and blocking worker-side leases.
 
     The scheduler renews the lease independently; ``expires_at`` here is the
-    value returned by the last acquire/renew, so :meth:`expired` is advisory
-    unless you renew the snapshot yourself.
+    value returned by the last acquire/renew, so ``expired()`` on the concrete
+    lease is advisory unless you renew the snapshot yourself.
     """
 
     __slots__ = (
@@ -290,10 +290,10 @@ class _RemoteLeaseSnapshot(Generic[ResourceT]):
         self._outcome = value if isinstance(value, UsageOutcome) else UsageOutcome(value)
 
     # -- local bookkeeping ------------------------------------------------
-    def expired(self, now: float | None = None) -> bool:
+    def _expired(self, now: float | None = None) -> bool:
         return (now or time.time()) >= self._expires_at
 
-    def mark_used(self, n: int = 1) -> int:
+    def _mark_used(self, n: int = 1) -> int:
         _check_usage_step(n)
         _check_use_limit(self._used, n, self._use_limit, self._token)
         self._used += n
@@ -317,10 +317,10 @@ class RemoteLease(_RemoteLeaseSnapshot[ResourceT]):
     __slots__ = ()
 
     async def expired(self, now: float | None = None) -> bool:
-        return (now or time.time()) >= self._expires_at
+        return self._expired(now)
 
     async def mark_used(self, n: int = 1) -> int:
-        return super().mark_used(n)
+        return self._mark_used(n)
 
     async def renew(self, *, used: int | None = None) -> float:
         expires_at = await asyncio.to_thread(
@@ -377,6 +377,12 @@ class SyncRemoteLease(_RemoteLeaseSnapshot[ResourceT]):
     """Blocking worker-side lease for ``SyncRemotePool`` and sync workers."""
 
     __slots__ = ()
+
+    def expired(self, now: float | None = None) -> bool:
+        return self._expired(now)
+
+    def mark_used(self, n: int = 1) -> int:
+        return self._mark_used(n)
 
     def renew(self, *, used: int | None = None) -> float:
         expires_at = self._client.renew(

@@ -682,8 +682,9 @@ class LeaseService:
             if remaining <= 0:
                 break
             try:
-                return await asyncio.wait_for(
-                    asyncio.shield(handle.future), remaining
+                return cast(
+                    Lease,
+                    await asyncio.wait_for(asyncio.shield(handle.future), remaining),
                 )
             except asyncio.TimeoutError:
                 if handle.future.done():  # delivered right at the deadline

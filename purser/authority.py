@@ -46,6 +46,7 @@ import json
 import logging
 import os
 import socket
+import sys
 import time
 import uuid
 from typing import Any
@@ -244,7 +245,7 @@ class RedisAuthority(PoolAuthority):
 
 
 def _try_lock(fd: int) -> bool:
-    if os.name == "nt":
+    if sys.platform == "win32":
         import msvcrt
 
         os.lseek(fd, _LOCK_OFFSET, os.SEEK_SET)
@@ -264,7 +265,7 @@ def _try_lock(fd: int) -> bool:
 
 
 def _unlock(fd: int) -> None:
-    if os.name == "nt":
+    if sys.platform == "win32":
         import msvcrt
 
         os.lseek(fd, _LOCK_OFFSET, os.SEEK_SET)

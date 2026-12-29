@@ -35,6 +35,7 @@ print(ps.metrics.render_prometheus())
 | `lease_total` | 签发一条占用槽位的租约 | 成功获取量 |
 | `lease_untracked_total` | `acquire_mode="stateless"` 签发取样租约 | 无占用取样量 |
 | `release_total` | 成功归还一条租约 | 归还量 |
+| `lease_banned_total` | `ban()` 成功退役资源且资源此前未处于 `BANNED` / `ARCHIVED` 状态 | 封禁操作次数 |
 | `lease_lost_total` | 协调端 token 消失或心跳被拒 | 租约丢失量 |
 | `acquire_replayed` | 幂等键命中已存活租约 | 重放量，过高说明客户端重试频繁 |
 | `preempt_total` | 高优先级抢占成功 | 抢占次数 |
