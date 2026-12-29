@@ -6,7 +6,7 @@
 # Optional runtime libraries exercised by the suite.
 redis>=5
 aiomysql>=0.2
-fakeredis>=2
+fakeredis[lua]>=2
 httpx>=0.27
 # Starlette >=1.7 TestClient prefers httpx2; httpx alone triggers a
 # StarletteDeprecationWarning at import time.

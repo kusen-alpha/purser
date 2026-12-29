@@ -81,7 +81,7 @@ jobs:
 
           async def main() -> None:
               ps = Purser()
-              pool = ps.create_pool("p", "proxy")
+              pool = await ps.create_pool("p", "proxy")
               async with pool.lease(AcquireRequest(consumer="c")):
                   pass
           PY
@@ -92,7 +92,7 @@ jobs:
           PY
           output=$(mypy --strict reveal.py 2>&1 || true)
           echo "$output"
-          echo "$output" | grep -q 'purser.facade.Purser'
+          echo "$output" | grep -q 'purser.facade.purser.Purser'
           mypy --strict consumer.py
 
   test:

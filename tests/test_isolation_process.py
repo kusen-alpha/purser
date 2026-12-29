@@ -106,7 +106,8 @@ def test_fork_inherited_purser_rejected():
     proc.start()
     sender.close()
     try:
-        name, message = receiver.recv(timeout=10)
+        assert receiver.poll(10), "child process did not respond within 10s"
+        name, message = receiver.recv()
         proc.join(timeout=10)
     finally:
         receiver.close()
@@ -127,7 +128,8 @@ def test_fork_inherited_pool_rejected():
     proc.start()
     sender.close()
     try:
-        name, message = receiver.recv(timeout=10)
+        assert receiver.poll(10), "child process did not respond within 10s"
+        name, message = receiver.recv()
         proc.join(timeout=10)
     finally:
         receiver.close()
@@ -147,7 +149,8 @@ def test_fork_child_can_create_own_purser():
     proc.start()
     sender.close()
     try:
-        outcome = receiver.recv(timeout=10)
+        assert receiver.poll(10), "child process did not respond within 10s"
+        outcome = receiver.recv()
         proc.join(timeout=10)
     finally:
         receiver.close()
