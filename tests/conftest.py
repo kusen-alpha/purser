@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import urllib.parse
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -72,6 +73,30 @@ class FakeChecker(ResourceAdapter):
         return HealthReport.ok(latency_ms=self.latency_ms)
 
 
+def _isolate_worker_redis() -> None:
+    """Give each xdist worker its own Redis DB so per-test flushes do not race."""
+    url = os.environ.get("PURSER_TEST_REDIS_URL")
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "")
+    if not url or not worker.startswith("gw"):
+        return
+    if os.environ.get("PURSER_TEST_REDIS_SCOPED") == worker:
+        return
+    try:
+        index = int(worker[2:])
+    except ValueError:
+        return
+    parts = urllib.parse.urlsplit(url)
+    db = parts.path.lstrip("/")
+    if not db.isdigit():
+        return
+    scoped = (int(db) - index) % 16
+    os.environ["PURSER_TEST_REDIS_URL"] = urllib.parse.urlunsplit(
+        parts._replace(path=f"/{scoped}")
+    )
+    os.environ["PURSER_TEST_REDIS_SCOPED"] = worker
+
+
+_isolate_worker_redis()
 REAL_REDIS_URL = os.environ.get("PURSER_TEST_REDIS_URL")
 
 # PURSUER_TEST_MATRIX=fast keeps one in-process combination; the default runs

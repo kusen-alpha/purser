@@ -669,7 +669,7 @@ class ConfigStore:
         async with storage._conn.cursor(storage._dict_cursor()) as cur:
             await cur.execute(
                 "SELECT * FROM pool_config_versions "
-                "WHERE pool = %s AND config_hash = %s AND adapter_manifest_id IS %s",
+                "WHERE pool = %s AND config_hash = %s AND adapter_manifest_id <=> %s",
                 (pool, digest, manifest_id),
             )
             existing = await cur.fetchone()

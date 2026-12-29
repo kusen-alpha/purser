@@ -12,6 +12,7 @@ import json
 import os
 import sqlite3
 import uuid
+from types import SimpleNamespace
 
 import fakeredis
 import pytest
@@ -467,15 +468,17 @@ async def test_reverse_marker_treats_hardlink_as_same_storage(tmp_path):
     client = fakeredis.aioredis.FakeRedis()
     co = RedisCoordination(client=client, key_prefix="purser")
     original = tmp_path / "db.sqlite"
-    storage_a = SqliteStorage(path=str(original))
     alias = tmp_path / "alias.sqlite"
+    original.touch()
     try:
         os.link(original, alias)
     except OSError:
-        await storage_a.close()
         await client.aclose()
         pytest.skip("hardlinks are not supported on this filesystem")
-    storage_b = SqliteStorage(path=str(alias))
+    # The binding only reads the storage path/inode; opening two SQLite
+    # connections on a hardlinked WAL database is invalid on Linux.
+    storage_a = SimpleNamespace(_path=str(original))
+    storage_b = SimpleNamespace(_path=str(alias))
     first = RedisStorageBinding(co, "p", "sqlite", storage_a)
     try:
         await first.claim()
@@ -491,8 +494,6 @@ async def test_reverse_marker_treats_hardlink_as_same_storage(tmp_path):
         assert await client.exists(_marker_key("p")) == 0
     finally:
         await first.release()
-        await storage_a.close()
-        await storage_b.close()
         await client.aclose()
 
 
